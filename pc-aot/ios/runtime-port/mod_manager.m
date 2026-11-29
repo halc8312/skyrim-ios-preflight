@@ -1435,14 +1435,18 @@ static NSString *FileDigest(NSString *path) {
     for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) [s appendFormat:@"%02x", d[i]];
     return s;
 }
-static BOOL ImportSpaceAvailable(uint64_t bytes) {
+static NSNumber *AvailableVolumeCapacity(void) {
     NSString *path = Base();
     NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
     id capacity = nil;
     if (![url getResourceValue:&capacity forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:NULL] ||
         ![capacity isKindOfClass:NSNumber.class] || [capacity longLongValue] < 0)
         capacity = [NSFileManager.defaultManager attributesOfFileSystemForPath:path error:NULL][NSFileSystemFreeSize];
-    if (![capacity isKindOfClass:NSNumber.class] || [capacity longLongValue] < 0) {
+    return [capacity isKindOfClass:NSNumber.class] && [capacity longLongValue] >= 0 ? capacity : nil;
+}
+static BOOL ImportSpaceAvailable(uint64_t bytes) {
+    NSNumber *capacity = AvailableVolumeCapacity();
+    if (!capacity) {
         Notice(T(@"Could not check the free space for this MOD.", @"このMODの追加に必要な空き容量を確認できませんでした。"));
         return NO;
     }
@@ -3156,7 +3160,12 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
             free(paths);
             if (!estimate) { MeshFail(T(@"The game's mesh archives could not be read.", @"ゲームのメッシュ用アーカイブを読めませんでした。")); return; }
             uint64_t need = (uint64_t)((level >= 2 ? 1.1 : 0.6) * (double)estimate) + (500ull << 20);
-            if (need > FreeBytes()) {
+            NSNumber *capacity = AvailableVolumeCapacity();
+            if (!capacity) {
+                MeshFail(T(@"Could not check the free space for this MOD.", @"このMODの追加に必要な空き容量を確認できませんでした。"));
+                return;
+            }
+            if (need > capacity.unsignedLongLongValue) {
                 MeshFail([NSString stringWithFormat:T(@"Not enough free space: about %@ is needed.", @"空き容量が足りません。約%@必要です。"),
                           [NSByteCountFormatter stringFromByteCount:(long long)need countStyle:NSByteCountFormatterCountStyleFile]]);
                 return;
@@ -3183,7 +3192,7 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
         int rc = skyrim_meshpack_run(&job, &result);
         free(paths);
         double seconds = NSDate.date.timeIntervalSince1970 - started;
-        uint64_t free_mb = FreeBytes() >> 20;
+        uint64_t free_mb = AvailableVolumeCapacity().unsignedLongLongValue >> 20;
         fprintf(stderr, "IOS_MESHOPT summary level=%d merge=%d files=%zu changed=%zu kept=%zu rejected=%zu unreadable=%zu skipped_bsa=%lu seconds=%.0f free_mb=%llu\n",
                 level, merge ? 1 : 0, result.files, result.written, result.unchanged, result.rejected, result.unreadable,
                 (unsigned long)(5 - archives.count), seconds, (unsigned long long)free_mb);

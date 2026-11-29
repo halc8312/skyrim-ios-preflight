@@ -27,7 +27,7 @@ xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$device_sdk" -
     -I"$port" -Wall -Wextra -Werror -fsyntax-only mod_dll_probe.m
 xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$device_sdk" -fmodules -fobjc-arc \
     -DSKYRIM_IOS_SKSE_DLL_PROBE=1 -DSKYRIM_IOS_CLASSIC_SKSE=1 -I"$here" -I"$root/ios/private-abi" \
-    -I"$root/experiments/skse-cosave" -fsyntax-only "$root/ios/runtime-port/mod_manager.m"
+    -I"$port" -I"$root/experiments/skse-cosave" -fsyntax-only "$root/ios/runtime-port/mod_manager.m"
 for source in inspect records; do
     xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$device_sdk" \
         -std=c11 -O2 -Wall -Wextra -Werror -c "$root/experiments/skse-cosave/$source.c" -o "$work/cosave-$source.o"
