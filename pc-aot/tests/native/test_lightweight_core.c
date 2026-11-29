@@ -204,6 +204,39 @@ static void test_render_cap(void) {
     CHECK(skyrim_light_read(PREFS, "Display", "iSize W", "1206", NULL, buf, sizeof buf) == NULL);
 }
 
+static void test_grids_are_independent_of_the_mode(void) {
+    char buf[48];
+    skyrim_light_set_mode(0);
+    skyrim_light_set_grids(0);
+    CHECK(skyrim_light_read(PREFS, "General", "uGridsToLoad", "5", NULL, buf, sizeof buf) == NULL);
+    CHECK(skyrim_light_write_is_echo(PREFS, "General", "uGridsToLoad", "3") == 0);
+    skyrim_light_set_grids(1);
+    CHECK(skyrim_light_grids() == 1);
+    /* mode 0 + fewer cells: only the two cell keys move, nothing else */
+    CHECK(strcmp(skyrim_light_read(INI, "General", "uGridsToLoad", "5", NULL, buf, sizeof buf), "3") == 0);
+    CHECK(skyrim_light_write_is_echo(INI, "General", "uGridsToLoad", "3") == 1);
+    CHECK(skyrim_light_write_is_echo(INI, "General", "uGridsToLoad", "5") == 0);
+    CHECK(skyrim_light_read(INI, "General", "uGridsToLoad", "3", NULL, buf, sizeof buf) == NULL);          /* already 3 or fewer */
+    CHECK(skyrim_light_read(INI, "General", "uGridsToLoad", "2", NULL, buf, sizeof buf) == NULL);
+    CHECK(strcmp(skyrim_light_read(INI, "General", "uGridsToLoad", NULL, NULL, buf, sizeof buf), "3") == 0);   /* registered default is 5 */
+    CHECK(strcmp(skyrim_light_read(INI, "General", "uExterior Cell Buffer", "36", NULL, buf, sizeof buf), "16") == 0);
+    CHECK(skyrim_light_read(INI, "General", "uExterior Cell Buffer", NULL, NULL, buf, sizeof buf) == NULL);    /* no trusted default: not invented */
+    CHECK(strcmp(skyrim_light_read(INI, "General", "uExterior Cell Buffer", NULL, "36", buf, sizeof buf), "16") == 0);
+    CHECK(skyrim_light_read(INI, "General", "uExterior Cell Buffer", "9", NULL, buf, sizeof buf) == NULL);
+    CHECK(skyrim_light_read(PREFS, "Display", "fShadowDistance", "8000", NULL, buf, sizeof buf) == NULL);
+    CHECK(skyrim_light_read(PREFS, "Display", "iSize H", "1206", NULL, buf, sizeof buf) == NULL);
+    CHECK(skyrim_light_read("/var/mobile/Other.ini", "General", "uGridsToLoad", "5", NULL, buf, sizeof buf) == NULL);
+    skyrim_light_log_summary();
+    /* with a lightweight level on as well, both apply; with the cells switch off again only the level does */
+    skyrim_light_set_mode(3);
+    CHECK(skyrim_light_read(PREFS, "Display", "fShadowDistance", "8000", NULL, buf, sizeof buf) != NULL);
+    CHECK(skyrim_light_read(INI, "General", "uGridsToLoad", "5", NULL, buf, sizeof buf) != NULL);
+    skyrim_light_set_grids(0);
+    CHECK(skyrim_light_read(INI, "General", "uGridsToLoad", "5", NULL, buf, sizeof buf) == NULL);
+    CHECK(skyrim_light_read(PREFS, "Display", "fShadowDistance", "8000", NULL, buf, sizeof buf) != NULL);
+    skyrim_light_set_mode(0);
+}
+
 static void test_trial_keys_only_in_4(void) {
     static const char *const trial[][2] = {{"bDeferredShadows", "1"}, {"bFloatPointRenderTarget", "1"},
                                            {"bImageSpaceEffects", "1"}, {"bSimpleLighting", "0"}};
@@ -306,6 +339,7 @@ int main(void) {
     test_mode(4);
     test_render_cap();
     test_trial_keys_only_in_4();
+    test_grids_are_independent_of_the_mode();
     test_selection_rules();
     test_threads();
     test_exempt_last();

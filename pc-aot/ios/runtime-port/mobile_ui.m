@@ -147,13 +147,17 @@ static void logDiagnosticSettings(void) {
      * The language result record separately reports the actual pack fallback. */
     const char *keys[] = {"fps", "thermal", "language", "verbose", "hud", "resolution",
         "texture", "anisotropy", "fxaa", "msaa", "shadow", "shadowDistance", "grass",
-        "objects", "water", "decals", "autosave", "game_text", "game_voices", "lightweight"};
+        "objects", "water", "decals", "autosave", "game_text", "game_voices", "lightweight", "grids", "meshopt", "meshoptMerge"};
     for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; ++i) {
         NSString *key = [NSString stringWithUTF8String:keys[i]];
         BOOL live = i <= SKYRIM_DIAG_SETTING_LANGUAGE || i == SKYRIM_DIAG_SETTING_HUD;
         double fallback = (i >= SKYRIM_DIAG_SETTING_TEXTURE && i <= SKYRIM_DIAG_SETTING_AUTOSAVE) ? -1 :
             i == SKYRIM_DIAG_SETTING_HUD ? 1 : 0;
         NSNumber *n = (live ? settings : startup)[key];
+        /* The mesh optimization choices live with the MOD manager (NSUserDefaults), not in the settings dictionary. */
+        if (i == SKYRIM_DIAG_SETTING_MESHOPT) n = [NSUserDefaults.standardUserDefaults objectForKey:@"meshopt-level"];
+        else if (i == SKYRIM_DIAG_SETTING_MESHOPT_MERGE) n = @([NSUserDefaults.standardUserDefaults boolForKey:@"meshopt-merge"]);
+        if (![n isKindOfClass:NSNumber.class]) n = nil;
         double v = n ? n.doubleValue : fallback;
         if (isfinite(v) && fabs(v) <= 1e9)
             fprintf(stderr, "IOS_DIAG_SETTING key=%u value=%.6f\n", i, v);
@@ -202,6 +206,11 @@ static NSDictionary *lightweightRow(void) {
         @"labels":@[L(@"Off", @"オフ"),L(@"Light", @"軽量"),L(@"Lighter", @"さらに軽量"),L(@"Maximum (large quality loss)", @"最大限（画質が大きく下がる）"),
                     L(@"Maximum + experimental (may break the picture)", @"最大限＋試験（表示が崩れることがある）")]};
 }
+/* Fewer cells loaded around the player (uGridsToLoad 3): its own opt-in row, independent of lightweight mode. */
+static NSDictionary *gridsRow(void) {
+    return @{@"key":@"grids", @"title":L(@"Load fewer cells (experimental)", @"読み込む範囲を狭める（試験）"), @"values":@[@0,@1], @"default":@0,
+        @"labels":@[L(@"Off", @"オフ"),L(@"On (3 cells)", @"オン（3マス）")]};
+}
 static NSArray<NSDictionary *> *shaderRows(void) {
     NSArray *titles = @[L(@"Parallel shader preparation", @"シェーダー準備を並列化"),
         L(@"Prioritize gameplay preparation", @"プレイ中に必要な準備を優先"),
@@ -243,6 +252,7 @@ void skyrim_mobile_initialize(const char *profile) {
         if (choice && ![row[@"values"] containsObject:choice]) [settings removeObjectForKey:row[@"key"]];
     }
     if (![lightweightRow()[@"values"] containsObject:@(value(@"lightweight",0))]) [settings removeObjectForKey:@"lightweight"];
+    if (![gridsRow()[@"values"] containsObject:@(value(@"grids",0))]) [settings removeObjectForKey:@"grids"];
     if (![@[@0,@24,@30,@40,@60] containsObject:@(value(@"fps",0))]) [settings removeObjectForKey:@"fps"];
     if (![@[@0,@1] containsObject:@(value(@"language",0))]) [settings removeObjectForKey:@"language"];
     if (![@[@0,@1] containsObject:@(value(@"game_text",0))]) [settings removeObjectForKey:@"game_text"];
@@ -287,6 +297,8 @@ void skyrim_mobile_initialize(const char *profile) {
      * it off nothing below this point has any effect. */
     NSNumber *lightweight = startup[@"lightweight"];
     skyrim_light_set_mode([lightweight isKindOfClass:NSNumber.class] ? lightweight.intValue : 0);
+    NSNumber *grids = startup[@"grids"];
+    skyrim_light_set_grids([grids isKindOfClass:NSNumber.class] && grids.intValue == 1);
 }
 static BOOL applyGameLanguageProfile(const char *gameDirectory) {
     NSString *folder = [profilePath stringByAppendingPathComponent:@"Documents/My Games/Skyrim"];
@@ -803,7 +815,7 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
 - (void)viewWillDisappear:(BOOL)animated { shaderSettingsPermission(NO); [super viewWillDisappear:animated]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 9; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    return section==0 ? 4 : section==1 ? 5 : section==2 ? graphicsRows().count+2 : section==3 ? 2 : section==5 ? 3 : section==6 ? shaderRows().count : 1;
+    return section==0 ? 4 : section==1 ? 5 : section==2 ? graphicsRows().count+3 : section==3 ? 2 : section==5 ? 3 : section==6 ? shaderRows().count : 1;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
     return @[L(@"Frame rate & temperature", @"フレームレートと発熱"),L(@"Touch controls", @"タッチ操作"),L(@"Graphics — applies after restart", @"画質 — 次回起動から反映"),L(@"Control layout", @"ボタン配置"),L(@"Saving — applies after restart", @"保存 — 次回起動から反映"),@"Language",L(@"Shader trials — applies after restart", @"シェーダー改善の比較 — 次回起動から反映"),L(@"Diagnostics", @"診断"),L(@"MOD — applies after restart", @"MOD — 次回起動から反映")][section];
@@ -855,6 +867,7 @@ static NSString *unevenCadenceNote(void) {
         @{@"key":@"game_voices",@"title":L(@"Game voices — after restart", @"ゲームの音声 — 次回起動"),@"values":@[@0,@1],@"labels":@[@"English",@"日本語"]}
     ][p.row];
     if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+1) return lightweightRow();
+    if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+2) return gridsRow();
     if (p.section==2 && p.row) return graphicsRows()[p.row-1];
     return nil;
 }
@@ -948,6 +961,10 @@ static NSString *unevenCadenceNote(void) {
                 [overlay message:L(@"Autosave setting saved. Applies after restart.", @"自動保存の設定を保存しました。次回起動から反映します")];
             if ([row[@"key"] isEqualToString:@"lightweight"])
                 [overlay message:L(@"Lightweight mode saved. Applies after restart.", @"軽量モードを保存しました。次回起動から反映します")];
+            if ([row[@"key"] isEqualToString:@"grids"])
+                [overlay message:choice.intValue ? L(@"Saved. Applies after restart. Back up your saves first: far-away events may not run, and going back to Off can misplace things in a save made with fewer cells.",
+                                                     @"保存しました。次回起動から反映します。先にセーブのバックアップを作ってください。遠くの出来事が動かないことがあり、狭いまま作ったセーブをオフに戻すと物の位置がずれることがあります。")
+                                                 : L(@"Saved. Applies after restart.", @"保存しました。次回起動から反映します")];
             if (p.section==6)
                 [overlay message:L(@"Shader option saved. Applies after restart.", @"シェーダー設定を保存しました。次回起動から反映します")];
             if (p.section==5 && p.row) {

@@ -157,7 +157,8 @@ def project(work, sdl_prefix, archive_prefix):
         "mobile_ui.m", "mobile_core.c", "lightweight_core.c", "game_language.c", "diagnostic_upload.m",
         "performance_metrics.c", "present_pacing_core.c", "lock_metrics.c", "mod_manager.m", "mod_fomod.m",
         "mod_browser.m", "mod_plugins.c", "mod_archive.c", "mod_deploy.c",
-        "mod_analyze.c", "mod_optimize.c", "mod_libarchive.c", "mod_translate.swift",
+        "mod_analyze.c", "mod_optimize.c", "mesh_opt_core.c", "mesh_opt_verify.c", "bsa_classic.c", "mesh_pack.c",
+        "mod_libarchive.c", "mod_translate.swift",
     ]
     dll_enabled = os.environ.get("SKYRIM_IOS_SKSE_DLL_PROBE") == "1"
     dll_sources = [DLL_PROBE / p for p in [

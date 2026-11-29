@@ -23,9 +23,16 @@ class ModArchiveTests(unittest.TestCase):
         flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror"]
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        probe = subprocess.run([cc, "-x", "c", "-", "-lz", "-o", os.devnull], input="#include <zlib.h>\nint main(void){return 0;}",
+                               capture_output=True, text=True)
+        # A test machine with the zlib runtime but no headers (WSL) uses the tests' tiny stand-in header.
+        zlib = ["-lz"] if probe.returncode == 0 else ["-I", str(ROOT / "tests/native/zlib_shim"), "-l:libz.so.1"]
+        # inflateInit2 and friends are not in the stand-in: those machines skip this class
+        if probe.returncode != 0:
+            raise unittest.SkipTest("zlib headers required (the stand-in header only covers uncompress)")
         subprocess.run([cc, *flags, "-I", str(PORT), str(PORT / "mod_archive.c"), str(PORT / "mod_deploy.c"),
                         str(PORT / "mod_plugins.c"), str(ROOT / "tests/native/test_mod_archive.c"),
-                        "-lz", "-o", str(cls.bin)], check=True, timeout=120)
+                        *zlib, "-o", str(cls.bin)], check=True, timeout=120)
 
     @classmethod
     def tearDownClass(cls):
@@ -145,6 +152,28 @@ class ModArchiveTests(unittest.TestCase):
         self.assertEqual((view / "Data/Textures/Sky.dds").read_bytes(), b"orig-sky")
         self.assertFalse((view / "Data/B.esp").exists())
         self.assertFalse(Path(str(view) + ".old").exists())
+
+    def test_deploy_leaves_out_the_paths_listed_next_to_a_package(self):
+        game = self.dir / "game-x"; (game / "Data").mkdir(parents=True)
+        (game / "Data/Skyrim.esm").write_bytes(b"esm")
+        gen = self.dir / "gen" / "Data"; (gen / "meshes/x").mkdir(parents=True)
+        (gen / "meshes/x/a.nif").write_bytes(b"generated-a")
+        (gen / "meshes/x/b.nif").write_bytes(b"generated-b")
+        (gen / "meshes/x/c.nif").write_bytes(b"generated-c")
+        (self.dir / "gen/exclude.txt").write_text("meshes/x/A.NIF\nmeshes/x/c.nif\n\n")
+        mod = self.dir / "mod-x" / "Data"; (mod / "meshes/x").mkdir(parents=True)
+        (mod / "meshes/x/c.nif").write_bytes(b"mod-c")
+        view = self.dir / "view-x"; conflicts = self.dir / "conflicts-x.tsv"
+        out = self.run_driver("deploy", game, view, conflicts, "key-x", gen, mod)
+        self.assertIn("deploy 0  matches 1", out)
+        self.assertFalse((view / "Data/meshes/x/a.nif").exists())              # listed (case-insensitively): not placed
+        self.assertEqual((view / "Data/meshes/x/b.nif").read_bytes(), b"generated-b")
+        self.assertEqual((view / "Data/meshes/x/c.nif").read_bytes(), b"mod-c")    # the MOD's own file is placed by the MOD
+        self.assertNotIn("meshes/x/c.nif\t0\t1", conflicts.read_text().splitlines())   # and no conflict is recorded for the listed one
+        # without the list the generated file is placed (and then replaced by the later MOD)
+        (self.dir / "gen/exclude.txt").unlink()
+        out = self.run_driver("deploy", game, view, conflicts, "key-y", gen, mod)
+        self.assertTrue((view / "Data/meshes/x/a.nif").exists())
 
 
 if __name__ == "__main__":

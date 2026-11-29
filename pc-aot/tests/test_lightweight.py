@@ -102,7 +102,7 @@ class CoreTests(unittest.TestCase):
                 schema.line(line)
         for line in ('IOS_GRAPHICS override_count=27 resolution=956x440 lightweight=5',
                      'IOS_GRAPHICS override_count=27 resolution=956x440 lightweight=1 extra=1',
-                     'IOS_DIAG_SETTING key=20 value=1',
+                     'IOS_DIAG_SETTING key=23 value=1',
                      'IOS_LIGHT read file=prefs section=Display key=iSize H from=1206.0000 src=ini to=540',
                      'IOS_LIGHT summary mode=5 keys=1 read=1 changed=1 exempt=0 unread=',
                      'IOS_LIGHT summary mode=4 keys=1 read=1 changed=1 exempt=0 unread=' + ','.join(['bSimpleLighting'] * 102),
@@ -209,11 +209,11 @@ class OffPathAndWiringTests(unittest.TestCase):
         source = text(PORT / 'mobile_ui.m')
         rows = source[source.index('static NSArray<NSDictionary *> *graphicsRows(void) {'):source.index('/* Lightweight mode: its own row')]
         self.assertNotIn('lightweight', rows)
-        self.assertIn('section==2 ? graphicsRows().count+2 :', source)
+        self.assertIn('section==2 ? graphicsRows().count+3 :', source)
         self.assertIn('if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+1) return lightweightRow();', source)
         self.assertIn('@"values":@[@0,@1,@2,@3,@4], @"default":@0', source)
         self.assertIn('[lightweightRow()[@"values"] containsObject:@(value(@"lightweight",0))]', source)
-        self.assertIn('"game_text", "game_voices", "lightweight"}', source)
+        self.assertIn('"game_text", "game_voices", "lightweight", "grids", "meshopt", "meshoptMerge"}', source)
         # The presets still pair graphicsRows() with their tuples by position.
         self.assertEqual(len(re.findall(r'\{[0-9.,]+\}', source[source.index('const double v[5][11]'):source.index('NSArray *rows=graphicsRows();')])), 5)
         self.assertEqual(len(re.findall(r'@\{@"key":', rows)), 11)

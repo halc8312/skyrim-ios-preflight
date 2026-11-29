@@ -20,9 +20,11 @@ PART, SHAPES, SKINNED = 1, 2, 4
 
 
 class Stats(ctypes.Structure):
-    _fields_ = [(n, ctypes.c_uint) for n in ('shapes', 'partitions', 'reordered', 'kept_worse', 'skipped_blend',
-                                              'skipped_other', 'unreadable')] + \
-               [(n, ctypes.c_double) for n in ('triangles', 'acmr_before', 'acmr_after')]
+    _fields_ = [(n, ctypes.c_uint) for n in ("shapes", "partitions", "reordered", "kept_worse", "skipped_blend",
+                                              "skipped_other", "unreadable")] + \
+               [(n, ctypes.c_double) for n in ("triangles", "acmr_before", "acmr_after")] + \
+               [(n, ctypes.c_uint) for n in ("vertex_reordered", "colors_removed", "welded_vertices", "degenerate_removed", "merged_shapes")] + \
+               [(n, ctypes.c_double) for n in ("vertices_before", "vertices_after")]
 
 
 def compiler(case):

@@ -29,6 +29,12 @@ int skyrim_light_mode(void);
  * iSize W / iSize H are lowered to it, never written to the ini. */
 void skyrim_light_set_render_size_cap(int width, int height);
 
+/* Separate opt-in (independent of the mode): the game reads uGridsToLoad as 3 and uExterior Cell Buffer
+ * as 16 at most. Fewer cells around the player: less CPU and memory, nearer far-away detail. Startup only;
+ * off (the default) changes nothing. */
+void skyrim_light_set_grids(int on);
+int skyrim_light_grids(void);
+
 /* Highest render height the mode allows: 0 (no limit) off, 900, 720, 540, 540. */
 int skyrim_light_render_height_cap(void);
 

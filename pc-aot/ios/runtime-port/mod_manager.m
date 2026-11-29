@@ -32,6 +32,11 @@
 #include "mod_analyze.h"
 #include "mod_optimize.h"
 #include "mod_install.h"
+#include "mesh_pack.h"
+#include "mesh_opt_core.h"
+#include "bsa_classic.h"
+#include <limits.h>
+#include <unistd.h>
 #ifdef SKYRIM_HAVE_LIBARCHIVE
 #include "mod_libarchive.h"
 #endif
@@ -316,6 +321,8 @@ static NSString *HexDigest(NSData *data) {
     for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) [s appendFormat:@"%02x", d[i]];
     return s;
 }
+static NSString *gameFolderPath;                       /* the game folder of this launch (set in skyrim_mods_prepare_game) */
+static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids);
 static NSArray<NSString *> *EnabledPackageIds(NSDictionary *profile) {
     NSMutableArray *ids = [NSMutableArray array];
     for (NSDictionary *row in profile[@"packages"])
@@ -325,8 +332,13 @@ static NSArray<NSString *> *EnabledPackageIds(NSDictionary *profile) {
 
 NSString *skyrim_mods_prepare_game(NSString *game) {
     EnsureState();
+    gameFolderPath = [game copy];
     NSMutableDictionary *profile = RunningProfile();
-    NSArray *ids = launchWithoutMods ? @[] : EnabledPackageIds(profile);
+    NSMutableArray *idList = [(launchWithoutMods ? @[] : EnabledPackageIds(profile)) mutableCopy];
+    /* The app-generated mesh package goes first (lowest priority) and only while it matches the game files. */
+    NSString *meshNotice = launchWithoutMods ? nil : MeshPrepareLaunch(idList);
+    if (meshNotice) launchNotice = meshNotice;
+    NSArray *ids = idList;
     launchHasPackages = ids.count > 0;
     launchPluginListFailed = NO;
     if (launchWithoutMods) launchPlugins = @[];
@@ -1280,7 +1292,286 @@ static NSArray<NSString *> *ReportLines(NSDictionary *package) {
 @property(nonatomic, strong) NSDictionary<NSString *, NSString *> *summaries;   /* computed once per reload */
 @property(nonatomic) BOOL pickingFolder, pickingList;
 @end
-enum { HubProfile, HubMods, HubAdd, HubTools, HubOptimize, HubSafety, HubShare, HubCount };
+/* ---- mesh optimization (an app-generated package built from the player's own game files) ---------- */
+/* The player's own BSA archives are read (never changed) and an optimized copy of the meshes is written as a MOD
+ * package. It draws the same picture: only the order of triangles / vertices changes (and, in the "all" level,
+ * white vertex colours and duplicate vertices go). Every file is checked by an independent verifier before it is
+ * kept; a file that fails or does not improve is simply left out, so the game keeps using the original. */
+static const unsigned kMeshOptVersion = 1;
+static NSString *const kMeshStateKey = @"meshopt-state-v1";
+static atomic_int meshPhase;                      /* 0 idle, 1 running, 2 paused, 3 failed */
+static atomic_int meshCancel;
+static atomic_ulong meshDone, meshTotal;
+static NSString *meshFailure;                     /* main thread */
+
+static NSString *MeshDataFolder(void) {
+    char resolved[PATH_MAX];
+    if (!gameFolderPath || skyrim_plugin_child_path(gameFolderPath.fileSystemRepresentation, "Data", resolved, sizeof resolved) != 1) return nil;
+    return [NSString stringWithUTF8String:resolved];
+}
+/* The archives the game applies for the base game and its official add-ons, lowest priority first. */
+static NSArray<NSString *> *MeshArchives(void) {
+    NSString *data = MeshDataFolder();
+    if (!data) return @[];
+    NSArray *have = [NSFileManager.defaultManager contentsOfDirectoryAtPath:data error:NULL];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *wanted in @[@"Skyrim - Meshes.bsa", @"Update.bsa", @"Dawnguard.bsa", @"HearthFires.bsa", @"Dragonborn.bsa"])
+        for (NSString *name in have)
+            if ([name caseInsensitiveCompare:wanted] == NSOrderedSame) { [out addObject:[data stringByAppendingPathComponent:name]]; break; }
+    NSString *first = out.firstObject.lastPathComponent;
+    return first && [first caseInsensitiveCompare:@"Skyrim - Meshes.bsa"] == NSOrderedSame ? out : @[];
+}
+static NSString *MeshInputsKey(NSArray<NSString *> *archives) {
+    NSMutableString *s = [NSMutableString stringWithFormat:@"meshopt|v%u", kMeshOptVersion];
+    for (NSString *a in archives) {
+        NSDictionary *at = [NSFileManager.defaultManager attributesOfItemAtPath:a error:NULL];
+        [s appendFormat:@"|%@|%llu|%.0f", a.lastPathComponent.lowercaseString, (unsigned long long)at.fileSize, at.fileModificationDate.timeIntervalSince1970];
+    }
+    return HexDigest([s dataUsingEncoding:NSUTF8StringEncoding]);
+}
+static int MeshLevel(void) { id v = [NSUserDefaults.standardUserDefaults objectForKey:@"meshopt-level"]; int n = [v isKindOfClass:NSNumber.class] ? [v intValue] : 0; return n >= 1 && n <= 2 ? n : 0; }
+static BOOL MeshMerge(void) { return [NSUserDefaults.standardUserDefaults boolForKey:@"meshopt-merge"]; }
+static unsigned MeshTargets(int level, BOOL merge) {
+    unsigned t = SKYRIM_MESHOPT_PARTITIONS | SKYRIM_MESHOPT_SKINNED_SHAPES | SKYRIM_MESHOPT_PARTITION_VERTICES;
+    if (level >= 2) t |= SKYRIM_MESHOPT_SHAPES | SKYRIM_MESHOPT_STATIC_VERTICES | SKYRIM_MESHOPT_WHITE_COLORS | SKYRIM_MESHOPT_WELD;
+    if (level >= 2 && merge) t |= SKYRIM_MESHOPT_MERGE;
+    return t;
+}
+static BOOL IsMeshPackage(NSDictionary *p) { return [p[@"generated"] isEqual:@"meshopt"]; }
+static NSDictionary *MeshState(void) {
+    id s = [NSUserDefaults.standardUserDefaults dictionaryForKey:kMeshStateKey];
+    return [s isKindOfClass:NSDictionary.class] ? s : nil;
+}
+static void MeshSetState(NSDictionary *s) {
+    if (s) [NSUserDefaults.standardUserDefaults setObject:s forKey:kMeshStateKey];
+    else [NSUserDefaults.standardUserDefaults removeObjectForKey:kMeshStateKey];
+}
+static void MeshChanged(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:@"SKMeshOptChanged" object:nil]; });
+}
+static NSMutableDictionary *InstalledMeshPackage(void) {
+    for (NSMutableDictionary *p in InstalledPackages()) if (IsMeshPackage(p)) return p;
+    return nil;
+}
+/* Text for the settings row. */
+static NSString *MeshStatusText(void) {
+    int phase = atomic_load(&meshPhase);
+    unsigned long done = atomic_load(&meshDone), total = atomic_load(&meshTotal);
+    if (phase == 1) return [NSString stringWithFormat:T(@"Building %lu / %lu", @"作成中 %lu / %lu"), done, total];
+    if (phase == 3) return meshFailure ?: T(@"Failed", @"失敗しました");
+    NSDictionary *st = MeshState();
+    if (phase == 2 || [st[@"phase"] isEqual:@"paused"])
+        return [NSString stringWithFormat:T(@"Paused %lu / %lu — tap to continue", @"一時停止 %lu / %lu — タップで続きから"), done ?: [st[@"done"] unsignedLongValue], total ?: [st[@"total"] unsignedLongValue]];
+    NSDictionary *pkg = InstalledMeshPackage();
+    if (!pkg) return T(@"Off", @"オフ");
+    NSArray *archives = MeshArchives();
+    BOOL stale = !archives.count || ![MeshInputsKey(archives) isEqual:pkg[@"meshoptInputs"]] || [pkg[@"meshoptVersion"] unsignedIntValue] != kMeshOptVersion;
+    NSString *kind = [pkg[@"meshoptLevel"] intValue] >= 2 ? T(@"All", @"すべて") : T(@"Standard", @"標準");
+    if (stale) return [NSString stringWithFormat:T(@"%@ — rebuild needed (the game files changed)", @"%@ — 作り直しが必要（ゲームのファイルが変わりました）"), kind];
+    return [NSString stringWithFormat:T(@"%@ — built (%@ files)", @"%@ — 作成済み（%@ファイル）"), kind, pkg[@"files"] ?: @0];
+}
+
+static int MeshProgress(void *ctx, size_t done, size_t total, const char *path) {
+    (void)ctx; (void)path;
+    atomic_store(&meshDone, done);
+    atomic_store(&meshTotal, total);
+    if (done % 50 == 0 || done == total) MeshChanged();
+    return atomic_load(&meshCancel);
+}
+static dispatch_queue_t MeshQueue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("SkyrimIOS.mesh-optimize", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
+    return q;
+}
+static void MeshFail(NSString *message) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        meshFailure = message;
+        atomic_store(&meshPhase, 3);
+        MeshSetState(nil);
+        [UIApplication.sharedApplication setIdleTimerDisabled:NO];
+        [NSNotificationCenter.defaultCenter postNotificationName:@"SKMeshOptChanged" object:nil];
+        skyrim_mobile_show_notice(message);
+    });
+}
+/* Removes every generated package (disk and profiles). Main thread. */
+static void MeshRemoveGenerated(void) {
+    for (NSMutableDictionary *p in [InstalledPackages() copy]) {
+        if (!IsMeshPackage(p)) continue;
+        NSString *pid = p[@"id"];
+        skyrim_remove_tree(PackageDir(pid).fileSystemRepresentation);
+        for (NSMutableDictionary *profile in Profiles()) {
+            NSMutableArray *keep = [NSMutableArray array];
+            for (NSDictionary *row in profile[@"packages"]) if (![row[@"id"] isEqual:pid]) [keep addObject:row];
+            profile[@"packages"] = keep;
+        }
+    }
+    InvalidatePackages();
+}
+/* Builds (or resumes) the optimized package. Any thread; work runs on the mesh queue. */
+static void MeshStart(int level, BOOL merge, BOOL resume) {
+    if (atomic_load(&meshPhase) == 1) return;
+    NSArray<NSString *> *archives = MeshArchives();
+    if (!archives.count) { skyrim_mobile_show_notice(T(@"The game's mesh archive (Skyrim - Meshes.bsa) was not found.", @"ゲームのメッシュ用アーカイブ（Skyrim - Meshes.bsa）が見つかりません。")); return; }
+    NSString *inputs = MeshInputsKey(archives);
+    NSDictionary *old = MeshState();
+    NSString *buildKey = [NSString stringWithFormat:@"%@|%d|%d", inputs, level, merge ? 1 : 0];
+    NSString *staging = nil;
+    if (resume && [old[@"buildKey"] isEqual:buildKey] && [NSFileManager.defaultManager fileExistsAtPath:old[@"staging"] ?: @""]) staging = old[@"staging"];
+    if (!staging && [old[@"staging"] length]) skyrim_remove_tree([old[@"staging"] fileSystemRepresentation]);
+    meshFailure = nil;
+    atomic_store(&meshCancel, 0);
+    atomic_store(&meshPhase, 1);
+    atomic_store(&meshDone, 0); atomic_store(&meshTotal, 0);
+    [UIApplication.sharedApplication setIdleTimerDisabled:YES];
+    MeshChanged();
+    dispatch_async(MeshQueue(), ^{
+        NSString *dir = staging;
+        if (!dir) {
+            const char **paths = calloc(archives.count, sizeof *paths);
+            if (!paths) { MeshFail(T(@"Not enough memory.", @"メモリが足りません。")); return; }
+            for (NSUInteger i = 0; i < archives.count; ++i) paths[i] = archives[i].fileSystemRepresentation;
+            uint64_t estimate = skyrim_meshpack_estimate(paths, archives.count);
+            free(paths);
+            if (!estimate) { MeshFail(T(@"The game's mesh archives could not be read.", @"ゲームのメッシュ用アーカイブを読めませんでした。")); return; }
+            uint64_t need = (uint64_t)((level >= 2 ? 1.1 : 0.6) * (double)estimate) + (500ull << 20);
+            if (need > FreeBytes()) {
+                MeshFail([NSString stringWithFormat:T(@"Not enough free space: about %@ is needed.", @"空き容量が足りません。約%@必要です。"),
+                          [NSByteCountFormatter stringFromByteCount:(long long)need countStyle:NSByteCountFormatterCountStyleFile]]);
+                return;
+            }
+            dir = NewStaging();
+            if (!dir) { MeshFail(T(@"Could not create the work folder.", @"作業用のフォルダを作れませんでした。")); return; }
+        }
+        NSString *out = [dir stringByAppendingPathComponent:@"Data"], *progress = [dir stringByAppendingPathComponent:@"progress.tsv"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MeshSetState(@{@"phase":@"running", @"buildKey":buildKey, @"staging":dir, @"level":@(level), @"merge":@(merge)});
+        });
+        const char **paths = calloc(archives.count, sizeof *paths);
+        if (!paths) { MeshFail(T(@"Not enough memory.", @"メモリが足りません。")); return; }
+        for (NSUInteger i = 0; i < archives.count; ++i) paths[i] = archives[i].fileSystemRepresentation;
+        SkyrimMeshPack job;
+        memset(&job, 0, sizeof job);
+        job.archives = paths; job.narchives = archives.count;
+        job.out_dir = out.fileSystemRepresentation; job.state_path = progress.fileSystemRepresentation;
+        job.nif_targets = MeshTargets(level, merge); job.bto_targets = SKYRIM_MESHOPT_SHAPES;
+        job.threads = 2; job.progress = MeshProgress;
+        SkyrimMeshPackResult result;
+        NSTimeInterval started = NSDate.date.timeIntervalSince1970;
+        int rc = skyrim_meshpack_run(&job, &result);
+        free(paths);
+        double seconds = NSDate.date.timeIntervalSince1970 - started;
+        uint64_t free_mb = FreeBytes() >> 20;
+        fprintf(stderr, "IOS_MESHOPT summary level=%d merge=%d files=%zu changed=%zu kept=%zu rejected=%zu unreadable=%zu skipped_bsa=%lu seconds=%.0f free_mb=%llu\n",
+                level, merge ? 1 : 0, result.files, result.written, result.unchanged, result.rejected, result.unreadable,
+                (unsigned long)(5 - archives.count), seconds, (unsigned long long)free_mb);
+        if (rc) { MeshFail(T(@"The mesh archives could not be processed.", @"メッシュ用アーカイブを処理できませんでした。")); return; }
+        if (result.cancelled) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                atomic_store(&meshPhase, 2);
+                MeshSetState(@{@"phase":@"paused", @"buildKey":buildKey, @"staging":dir, @"level":@(level), @"merge":@(merge),
+                               @"done":@(result.done), @"total":@(result.files)});
+                [UIApplication.sharedApplication setIdleTimerDisabled:NO];
+                [NSNotificationCenter.defaultCenter postNotificationName:@"SKMeshOptChanged" object:nil];
+            });
+            return;
+        }
+        /* all candidates handled: publish what was written (resumed files count too) */
+        unlink(progress.fileSystemRepresentation);
+        unsigned long long files = 0, bytes = 0;
+        NSDirectoryEnumerator *en = [NSFileManager.defaultManager enumeratorAtPath:out];
+        for (NSString *rel in en) { (void)rel; if ([en.fileAttributes[NSFileType] isEqual:NSFileTypeRegular]) { ++files; bytes += en.fileAttributes.fileSize; } }
+        if (!files) {
+            skyrim_remove_tree(dir.fileSystemRepresentation);
+            MeshFail(T(@"Nothing could be improved.", @"改善できるファイルがありませんでした。"));
+            return;
+        }
+        NSString *pid = NSUUID.UUID.UUIDString;
+        NSMutableDictionary *package = [@{@"id":pid, @"name":T(@"Vanilla mesh optimization (generated)", @"バニラのメッシュの最適化（自動生成）"),
+            @"archive":@"generated", @"sha256":@"", @"imported":@(NSDate.date.timeIntervalSince1970), @"generated":@"meshopt",
+            @"meshoptInputs":inputs, @"meshoptLevel":@(level), @"meshoptMerge":@(merge), @"meshoptVersion":@(kMeshOptVersion),
+            @"files":@(files), @"bytes":@(bytes), @"dataPrefix":@"", @"plugins":@[],
+            @"meshopt":@{@"rejected":@(result.rejected), @"unreadable":@(result.unreadable), @"unchanged":@(result.unchanged), @"seconds":@(seconds)}} mutableCopy];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            EnsureState();
+            MeshRemoveGenerated();
+            if (!WriteJSON(package, [dir stringByAppendingPathComponent:@"package.json"]) ||
+                rename(dir.fileSystemRepresentation, PackageDir(pid).fileSystemRepresentation)) {
+                skyrim_remove_tree(dir.fileSystemRepresentation);
+                MeshFail(T(@"Could not save the optimized meshes.", @"最適化したメッシュを保存できませんでした。"));
+                return;
+            }
+            InvalidatePackages();
+            NSMutableDictionary *p = SelectedProfile();
+            [p[@"packages"] insertObject:[@{@"id":pid, @"on":@YES} mutableCopy] atIndex:0];
+            SaveState();
+            MeshSetState(nil);
+            atomic_store(&meshPhase, 0);
+            [UIApplication.sharedApplication setIdleTimerDisabled:NO];
+            [NSNotificationCenter.defaultCenter postNotificationName:@"SKModsChanged" object:nil];
+            [NSNotificationCenter.defaultCenter postNotificationName:@"SKMeshOptChanged" object:nil];
+            skyrim_mobile_show_notice([NSString stringWithFormat:T(@"Optimized meshes are ready (%llu files). Fully close and reopen the app to use them.",
+                @"最適化したメッシュができました（%llu ファイル）。アプリを完全終了して開き直すと使われます。"), files]);
+        });
+    });
+}
+/* Pause when the app leaves the foreground (iOS stops background work); it resumes from where it was. */
+static void MeshObserveLifecycle(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
+            usingBlock:^(NSNotification *n) { (void)n; if (atomic_load(&meshPhase) == 1) atomic_store(&meshCancel, 1); }];
+    });
+}
+
+/* Per-launch: the generated package goes first (lowest priority: everything else wins), only while it matches the
+ * game files, and it never places a path that another enabled MOD ships inside a BSA of its own. */
+static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) {
+    NSMutableArray *generated = [NSMutableArray array], *others = [NSMutableArray array];
+    for (NSString *pid in ids) {
+        NSDictionary *p = LoadPackage(pid);
+        if (IsMeshPackage(p)) [generated addObject:pid]; else [others addObject:pid];
+    }
+    if (!generated.count) return nil;
+    NSString *notice = nil;
+    NSArray *archives = MeshArchives();
+    NSString *inputs = archives.count ? MeshInputsKey(archives) : nil;
+    NSMutableArray *usable = [NSMutableArray array];
+    for (NSString *pid in generated) {
+        NSDictionary *p = LoadPackage(pid);
+        if (inputs && [inputs isEqual:p[@"meshoptInputs"]] && [p[@"meshoptVersion"] unsignedIntValue] == kMeshOptVersion) [usable addObject:pid];
+        else notice = T(@"The optimized meshes are out of date (the game files changed), so they were not used. Rebuild them in Settings > MOD.",
+                        @"最適化したメッシュは、ゲームのファイルが変わったため使いませんでした。設定のMODから作り直してください。");
+    }
+    NSMutableSet<NSString *> *taken = [NSMutableSet set];
+    for (NSString *pid in others) {
+        NSString *data = [PackageDir(pid) stringByAppendingPathComponent:@"Data"];
+        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:data error:NULL]) {
+            if (![name.pathExtension.lowercaseString isEqualToString:@"bsa"]) continue;
+            SkyrimBsa *bsa = NULL;
+            if (skyrim_bsa_open([data stringByAppendingPathComponent:name].fileSystemRepresentation, &bsa) != 0) continue;
+            for (size_t i = 0; i < skyrim_bsa_count(bsa); ++i) {
+                const char *n = skyrim_bsa_name(bsa, i);
+                size_t len = n ? strlen(n) : 0;
+                if (len > 4 && (!strcmp(n + len - 4, ".nif") || !strcmp(n + len - 4, ".bto"))) [taken addObject:@(n)];
+            }
+            skyrim_bsa_close(bsa);
+        }
+    }
+    for (NSString *pid in usable) {
+        NSString *file = [PackageDir(pid) stringByAppendingPathComponent:@"exclude.txt"];
+        NSString *text = [[taken.allObjects sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@"\n"];
+        [[text stringByAppendingString:@"\n"] writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
+    fprintf(stderr, "IOS_MESHOPT deploy package=1 active=%d stale=%d filtered=%lu\n", usable.count ? 1 : 0,
+            usable.count < generated.count ? 1 : 0, (unsigned long)taken.count);
+    [ids removeAllObjects];
+    [ids addObjectsFromArray:usable];
+    [ids addObjectsFromArray:others];
+    return notice;
+}
+
+enum { HubProfile, HubMods, HubAdd, HubTools, HubOptimize, HubMesh, HubSafety, HubShare, HubCount };
 enum {
     HubOrderRow, HubConflictRow, HubSavesRow,
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
@@ -1297,6 +1588,7 @@ enum {
     self.tableView.estimatedRowHeight = 60; self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:T(@"Reorder", @"並べ替え") style:UIBarButtonItemStylePlain target:self action:@selector(toggleReorder)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:@"SKModsChanged" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(meshChanged) name:@"SKMeshOptChanged" object:nil];
     [self reload];
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
@@ -1348,6 +1640,7 @@ enum {
     case HubAdd: return 3;
     case HubTools: return HubToolCount;
     case HubOptimize: return 2;
+    case HubMesh: return 2;
     case HubShare: return 2;
     default: return 1;
     }
@@ -1355,7 +1648,8 @@ enum {
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s {
     (void)t;
     return @[T(@"Profile", @"プロファイル"), T(@"MODs — lower ones win", @"MOD — 下にあるほど優先"), T(@"Add", @"追加"),
-             T(@"Details", @"詳細"), T(@"Automatic optimization", @"自動最適化"), T(@"Safety", @"安全"), T(@"Share", @"共有")][s];
+             T(@"Details", @"詳細"), T(@"Automatic optimization", @"自動最適化"), T(@"Mesh optimization (same picture)", @"メッシュの最適化（画質はそのまま）"),
+             T(@"Safety", @"安全"), T(@"Share", @"共有")][s];
 }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
     (void)t;
@@ -1366,6 +1660,8 @@ enum {
     if (s == HubAdd) return T(@"You can also share a zip from Safari or the Files app to SkyrimIOS.", @"Safariや「ファイル」アプリからzipをSkyrimIOSへ共有しても追加できます。");
     if (s == HubOptimize) return T(@"Applied to each MOD when it is added: oversized textures are reduced, Special Edition textures and archives are converted for the 2011 engine, and missing mipmaps are rebuilt. Your original download is not changed. Applies to MODs added from now on.",
         @"MODを追加するときに自動で行います：大きすぎるテクスチャの縮小、SE用テクスチャとBSAの2011年版向け変換、縮小版（ミップマップ）の作成。元のダウンロードファイルは変更しません。これから追加するMODに適用されます。");
+    if (s == HubMesh) return T(@"Makes an optimized copy of the game's meshes from your own game files, inside the app: only the order of triangles and vertices changes (and, for All, unused colour data and duplicate vertices go), so the picture is the same with less GPU work. Standard takes a few minutes and about 1.3 GB; All about 2.6 GB. Keep the app open while it runs. The original files are never changed; turn it off to delete the copy. Every file is checked, and any file that does not pass is left as it was. Merging shapes (experimental, All only) also reduces draw calls but changes how the files are laid out.",
+        @"お使いのゲームのファイルから、アプリの中で最適化したメッシュを作ります。三角形と頂点の並び順だけを変える（「すべて」では使われない色の情報と重複した頂点も除く）ので、見た目は同じまま、GPUの負担が減ります。「標準」は数分・約1.3GB、「すべて」は約2.6GBです。作っている間はアプリを開いたままにしてください。元のファイルは変更しません。オフにすると作ったものを削除します。すべてのファイルを検査し、通らなかったものは元のまま使います。「形をまとめる」（試験、すべてのときだけ）は描画の命令も減らしますが、ファイルの作りが変わります。");
     if (s == HubSafety) return T(@"If a launch with MODs ends unexpectedly, the app asks what to do at the next launch.", @"MODありの起動が途中で終了した場合、次回起動時に対応を選べます。");
     if (s == HubShare) return T(@"The MOD list file contains names and checksums only, not MOD files or saves.", @"構成ファイルにはMODの名前と識別情報だけが入り、MOD本体やセーブは含まれません。");
     return nil;
@@ -1436,6 +1732,20 @@ enum {
             c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
         break;
+    case HubMesh:
+        if (p.row == 0) {
+            c.textLabel.text = T(@"Optimize meshes", @"メッシュの最適化");
+            c.detailTextLabel.text = MeshStatusText();
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            c.accessibilityIdentifier = @"mod-mesh-optimize";
+        } else {
+            c.textLabel.text = T(@"Merge same-material shapes (experimental)", @"同じ材質の形をまとめる（試験）");
+            c.detailTextLabel.text = T(@"Only with \"All\"", @"「すべて」のときだけ");
+            UISwitch *toggle = [UISwitch new]; toggle.on = MeshMerge();
+            [toggle addTarget:self action:@selector(meshMergeToggled:) forControlEvents:UIControlEventValueChanged];
+            c.accessoryView = toggle; c.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+        break;
     case HubSafety: {
         c.textLabel.text = T(@"Start without MODs next time", @"次回はMODなしで起動");
         UISwitch *toggle = [UISwitch new]; toggle.on = [state[@"safeNext"] boolValue];
@@ -1464,6 +1774,66 @@ enum {
         }
     }
     [self changed:nil];
+}
+- (void)meshChanged { [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:HubMesh] withRowAnimation:UITableViewRowAnimationNone]; }
+- (void)meshMergeToggled:(UISwitch *)toggle { [NSUserDefaults.standardUserDefaults setBool:toggle.on forKey:@"meshopt-merge"]; }
+- (void)confirmMeshBuild:(int)level resume:(BOOL)resume {
+    BOOL merge = level >= 2 && MeshMerge();
+    NSArray *archives = MeshArchives();
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    for (NSString *a in archives) [paths addObject:a];
+    const char **c = calloc(paths.count ? paths.count : 1, sizeof *c);
+    for (NSUInteger i = 0; i < paths.count; ++i) c[i] = paths[i].fileSystemRepresentation;
+    uint64_t estimate = paths.count ? skyrim_meshpack_estimate(c, paths.count) : 0;
+    free(c);
+    long long need = (long long)((level >= 2 ? 1.1 : 0.6) * (double)estimate) + (500ll << 20);
+    NSString *message = [NSString stringWithFormat:T(@"This reads your game's meshes and writes an optimized copy inside the app (about %@ of space, a few minutes). Keep the app open and the screen on. Your original files are not changed. It applies after you fully close and reopen the app.",
+        @"お使いのゲームのメッシュを読み、アプリの中に最適化したコピーを作ります（空き容量 約%@、数分）。アプリを開いたまま、画面を点けたままにしてください。元のファイルは変更しません。アプリを完全終了して開き直すと反映されます。"),
+        [NSByteCountFormatter stringFromByteCount:need countStyle:NSByteCountFormatterCountStyleFile]];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:resume ? T(@"Continue", @"続きから再開") : (level >= 2 ? T(@"Build \"All\"", @"「すべて」を作成") : T(@"Build \"Standard\"", @"「標準」を作成"))
+        message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:T(@"Cancel", @"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:T(@"Start", @"開始") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        (void)a;
+        [NSUserDefaults.standardUserDefaults setInteger:level forKey:@"meshopt-level"];
+        MeshObserveLifecycle();
+        MeshStart(level, merge, resume);
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)chooseMesh:(NSIndexPath *)p {
+    int phase = atomic_load(&meshPhase);
+    NSDictionary *st = MeshState();
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:T(@"Optimize meshes", @"メッシュの最適化")
+        message:MeshStatusText() preferredStyle:UIAlertControllerStyleActionSheet];
+    if (phase == 1) {
+        [sheet addAction:[UIAlertAction actionWithTitle:T(@"Pause", @"一時停止") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { (void)a; atomic_store(&meshCancel, 1); }]];
+    } else {
+        if (phase == 2 || [st[@"phase"] isEqual:@"paused"]) {
+            int level = [st[@"level"] intValue] >= 2 ? 2 : 1;
+            [sheet addAction:[UIAlertAction actionWithTitle:T(@"Continue", @"続きから再開") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { (void)a; [self confirmMeshBuild:level resume:YES]; }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:T(@"Standard — moving bodies and distant objects (about 1.3 GB)", @"標準 — 動く体と遠景の物（約1.3GB）") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { (void)a; [self confirmMeshBuild:1 resume:NO]; }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:T(@"All — also buildings and objects (about 2.6 GB)", @"すべて — 建物や物も（約2.6GB）") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { (void)a; [self confirmMeshBuild:2 resume:NO]; }]];
+        if (InstalledMeshPackage() || st) {
+            [sheet addAction:[UIAlertAction actionWithTitle:T(@"Turn off and delete", @"オフにして削除") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+                (void)a;
+                NSString *staging = MeshState()[@"staging"];
+                if (staging.length) skyrim_remove_tree(staging.fileSystemRepresentation);
+                MeshSetState(nil);
+                atomic_store(&meshPhase, 0); atomic_store(&meshDone, 0); atomic_store(&meshTotal, 0);
+                MeshRemoveGenerated();
+                [NSUserDefaults.standardUserDefaults setInteger:0 forKey:@"meshopt-level"];
+                SaveState();
+                [NSNotificationCenter.defaultCenter postNotificationName:@"SKModsChanged" object:nil];
+                [self meshChanged];
+                skyrim_mobile_show_notice(T(@"Turned off. Fully close and reopen the app to apply.", @"オフにしました。アプリを完全終了して開き直すと反映されます。"));
+            }]];
+        }
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:T(@"Cancel", @"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = [self.tableView cellForRowAtIndexPath:p];
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 - (void)optimizeToggled:(UISwitch *)toggle { [NSUserDefaults.standardUserDefaults setBool:!toggle.on forKey:@"mods-optimize-off"]; }
 - (void)chooseLimit:(NSIndexPath *)p {
@@ -1612,6 +1982,9 @@ enum {
         break;
     case HubOptimize:
         if (p.row == 1) [self chooseLimit:p];
+        break;
+    case HubMesh:
+        if (p.row == 0) [self chooseMesh:p];
         break;
     case HubShare:
         if (p.row) [self pick:@[UTTypeJSON] folder:NO list:YES];

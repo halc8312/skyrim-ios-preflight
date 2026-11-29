@@ -114,6 +114,10 @@ static LightKey table[] = {
      * the game from SkyrimPrefs.ini like any other key; nothing is written. */
     K("Display", "iSize W", -1, NA, NA, NA, NA),
     K("Display", "iSize H", -1, NA, NA, NA, NA),
+    /* Cells kept loaded around the player (a separate opt-in, see skyrim_light_set_grids): the limit comes
+     * from that switch, not from the mode. The buffer has no registered default we trust: never invented. */
+    K("General", "uGridsToLoad", -1, NA, NA, NA, 5),
+    K("General", "uExterior Cell Buffer", -1, NA, NA, NA, NA),
 };
 #undef K
 #undef T
@@ -121,6 +125,10 @@ static LightKey table[] = {
 
 static atomic_int mode_value;
 static atomic_int size_cap_w, size_cap_h;      /* 0 = none */
+static atomic_int grids_value;                 /* 1 = load fewer cells (uGridsToLoad 3, buffer 16), independent of the mode */
+
+void skyrim_light_set_grids(int on) { atomic_store_explicit(&grids_value, on ? 1 : 0, memory_order_relaxed); }
+int skyrim_light_grids(void) { return atomic_load_explicit(&grids_value, memory_order_relaxed); }
 
 void skyrim_light_set_render_size_cap(int width, int height) {
     atomic_store_explicit(&size_cap_w, width > 0 && width < 100000 ? width : 0, memory_order_relaxed);
@@ -139,10 +147,13 @@ int skyrim_light_render_height_cap(void) {
 }
 
 static double limit_for(const LightKey *k, int mode) {
+    if (!strcmp(k->key, "uGridsToLoad")) return skyrim_light_grids() ? 3.0 : NAN;
+    if (!strcmp(k->key, "uExterior Cell Buffer")) return skyrim_light_grids() ? 16.0 : NAN;
     if (!strcmp(k->key, "iSize W") || !strcmp(k->key, "iSize H")) {
         const int v = atomic_load_explicit(k->key[6] == 'W' ? &size_cap_w : &size_cap_h, memory_order_relaxed);
         return v > 0 ? (double)v : NAN;
     }
+    if (mode <= 0) return NAN;
     return mode == 1 ? k->light : mode == 2 ? k->lighter : mode == 3 ? k->maximum : k->trial;
 }
 
@@ -201,7 +212,7 @@ static void format_value(const LightKey *k, double v, char *buf, size_t size) {
 const char *skyrim_light_read(const char *file, const char *section, const char *key,
                               const char *current, const char *fallback, char *buf, size_t size) {
     const int mode = skyrim_light_mode();
-    if (!mode) return NULL;
+    if (!mode && !skyrim_light_grids()) return NULL;
     if (!buf || size < 16 || !target_file(file)) return NULL;
     LightKey *k = find(section, key);
     if (!k || k->exempt) return NULL;
@@ -243,7 +254,7 @@ const char *skyrim_light_read(const char *file, const char *section, const char 
 }
 
 int skyrim_light_write_is_echo(const char *file, const char *section, const char *key, const char *value) {
-    if (!skyrim_light_mode() || !target_file(file)) return 0;
+    if ((!skyrim_light_mode() && !skyrim_light_grids()) || !target_file(file)) return 0;
     LightKey *k = find(section, key);
     if (!k || !atomic_load_explicit(&k->last_valid, memory_order_acquire)) return 0;
     double written;
@@ -279,7 +290,7 @@ void skyrim_light_log_summary(void) {
         }
         if (atomic_load_explicit(&k->changed, memory_order_relaxed)) ++changed;
     }
-    if (!mode) { keys = read = changed = 0; unread[0] = 0; }
+    if (!mode && !skyrim_light_grids()) { keys = read = changed = 0; unread[0] = 0; }
     fprintf(stderr, "IOS_LIGHT summary mode=%d keys=%u read=%u changed=%u exempt=%u unread=%s\n",
             mode, keys, read, changed, exempt, unread);
 }

@@ -915,3 +915,16 @@
 !/pc-aot/ios/runtime-port/mesh_opt_core.c
 !/pc-aot/tests/test_mesh_opt.py
 !/pc-aot/tests/native/test_mesh_opt_core.c
+!/pc-aot/ios/runtime-port/mesh_opt_verify.h
+!/pc-aot/ios/runtime-port/mesh_opt_verify.c
+!/pc-aot/ios/runtime-port/bsa_classic.h
+!/pc-aot/ios/runtime-port/bsa_classic.c
+!/pc-aot/ios/runtime-port/mesh_pack.h
+!/pc-aot/ios/runtime-port/mesh_pack.c
+!/pc-aot/tests/test_mesh_opt2.py
+!/pc-aot/tests/test_mesh_pack.py
+!/pc-aot/tests/bsa_fixture.py
+!/pc-aot/tests/native/mesh_pack_cli.c
+!/pc-aot/tests/native/deploy_exclude_driver.c
+!/pc-aot/tests/native/zlib_shim/
+!/pc-aot/tests/native/zlib_shim/zlib.h
