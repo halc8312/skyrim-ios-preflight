@@ -10,6 +10,96 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class MobileCoreTests(unittest.TestCase):
+    def test_controller_readiness_uses_the_existing_open_mapped_devices(self):
+        cc = shutil.which(os.environ.get("CC", "cc"))
+        if not cc:
+            self.skipTest("C compiler required; run on WSL/Mac")
+        runtime = (ROOT / "ios/runtime-port/ios_runtime.c").read_text()
+        start = runtime.index("static int controller_has_game_controls(")
+        end = runtime.index("void skyrim_ios_set_window(", start)
+        fixture = r'''
+#include <assert.h>
+#include <stddef.h>
+
+typedef int SDL_JoystickID;
+typedef enum {
+    SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+    SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+    SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_BACK,
+    SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+    SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+    SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
+    SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y
+} SDL_GameControllerButton;
+typedef enum {
+    SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY,
+    SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY,
+    SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT
+} SDL_GameControllerAxis;
+typedef struct {
+    int open, attached, virtual_device;
+    unsigned buttons, axes;
+} SDL_GameController;
+static SDL_GameController devices[2];
+static int count, locked;
+
+static void SDL_LockJoysticks(void) { assert(!locked++); }
+static void SDL_UnlockJoysticks(void) { assert(locked-- == 1); }
+static int SDL_NumJoysticks(void) { assert(locked); return count; }
+static int SDL_JoystickGetDeviceInstanceID(int index) { assert(locked); return index + 10; }
+static SDL_GameController *SDL_GameControllerFromInstanceID(int instance) {
+    assert(locked);
+    return devices[instance - 10].open ? &devices[instance - 10] : NULL;
+}
+static int SDL_GameControllerGetAttached(SDL_GameController *device) { assert(locked); return device->attached; }
+static int SDL_JoystickIsVirtual(int index) { assert(locked); return devices[index].virtual_device; }
+static int SDL_GameControllerHasButton(SDL_GameController *device, SDL_GameControllerButton button) {
+    assert(locked);
+    return !!(device->buttons & (1u << button));
+}
+static int SDL_GameControllerHasAxis(SDL_GameController *device, SDL_GameControllerAxis axis) {
+    assert(locked);
+    return !!(device->axes & (1u << axis));
+}
+''' + runtime[start:end] + r'''
+int main(void) {
+    const SDL_GameController full = {1, 1, 0, 0x3fff, 0x3f};
+    assert(!skyrim_ios_controller_ready());
+    count = 1;
+    devices[0] = full;
+    devices[0].open = 0;
+    assert(!skyrim_ios_controller_ready());
+    devices[0] = full;
+    assert(skyrim_ios_controller_ready());
+    devices[0].virtual_device = 1;
+    assert(!skyrim_ios_controller_ready());
+    devices[0] = full;
+    devices[0].buttons &= ~(1u << SDL_CONTROLLER_BUTTON_BACK);
+    assert(!skyrim_ios_controller_ready());
+    count = 2;
+    devices[1] = full;
+    assert(!skyrim_ios_controller_ready());
+    devices[0].attached = 0;
+    assert(skyrim_ios_controller_ready());
+    devices[1].axes &= ~(1u << SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+    assert(!skyrim_ios_controller_ready());
+    devices[1] = full;
+    assert(skyrim_ios_controller_ready());
+    devices[1].attached = 0;
+    assert(!skyrim_ios_controller_ready() && !locked);
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="native-controller-") as tmp:
+            source = Path(tmp) / "controller.c"
+            binary = Path(tmp) / "controller"
+            source.write_text(fixture, encoding="utf-8")
+            flags = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+            if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
+                flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            subprocess.run([cc, *flags, str(source), "-o", str(binary)],
+                           check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=15)
+
     def test_startup_uses_window_pixels_before_metal_drawable_exists(self):
         cc = shutil.which(os.environ.get("CC", "cc"))
         if not cc:

@@ -522,6 +522,18 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertTrue(canHit(move));
     XCTAssertTrue(canHit(save));
     XCTAssertEqualObjects(toggle.label, @"Show menu controls");
+    XCUIElement *controller = self.app.buttons[@"native-menu-controller"];
+    XCUIElement *keyboard = self.app.buttons[@"skyrim-pad-keyboard"];
+    [controller tap];
+    XCTAssertFalse(move.exists);
+    XCTAssertFalse(toggle.exists);
+    XCTAssertTrue(canHit(settings));
+    XCTAssertTrue(canHit(save));
+    XCTAssertTrue(canHit(keyboard));
+    XCTAssertEqualObjects(input.label, @"0");
+    [controller tap];
+    XCTAssertTrue(canHit(move));
+    XCTAssertTrue(canHit(toggle));
     [self.app terminate];
     self.app.launchArguments = previous;
 }

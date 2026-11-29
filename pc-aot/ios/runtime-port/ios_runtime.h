@@ -12,6 +12,7 @@ void skyrim_ios_render_submitted(unsigned width, unsigned height);
 int skyrim_ios_render_size_submitted(unsigned width, unsigned height);
 void skyrim_ios_set_window(void *window);
 void skyrim_ios_pump_events(void);
+int skyrim_ios_controller_ready(void);
 void skyrim_ios_drawable_size(int *width, int *height);
 int skyrim_ios_window_pixel_size(int *width, int *height);
 void skyrim_ios_present_phase(unsigned phase);

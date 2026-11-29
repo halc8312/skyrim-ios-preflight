@@ -733,10 +733,10 @@ static void postFocus(uint64_t token, double x, double y) { (void)token; (void)x
 static void cancelFocus(void) {}
 #endif
 #if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_IOS_TOUCH_MENU_FIXTURE)
-static const NSInteger touchSettingRows = 6;
+static const NSInteger touchSettingRows = 7;
 static SkyrimTouchMenu touchMenuState(void) { return skyrim_loading_menu_touch_state(); }
 #else
-static const NSInteger touchSettingRows = 5;
+static const NSInteger touchSettingRows = 6;
 static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 #endif
 @interface SKPadControl : UIView
@@ -761,6 +761,7 @@ static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 @property(nonatomic) BOOL editing;
 @property(nonatomic) uint32_t touchMenus;
 @property(nonatomic) BOOL touchMenusEnabled, listNavigation, showCompactPad;
+@property(nonatomic) BOOL controllerControlsHidden;
 @property(nonatomic,strong) UILabel *hud;
 @property(nonatomic,strong) UILabel *notice;
 @property(nonatomic) NSTimeInterval noticeUntil;
@@ -777,6 +778,7 @@ static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 - (void)endLayout;
 - (void)refreshLanguage;
 - (void)updateTouchMenu;
+- (void)updateControllerOverlay;
 - (BOOL)compactMenu;
 - (void)logLayout;
 @end
@@ -1103,7 +1105,7 @@ static NSString *unevenCadenceNote(void) {
     if (section==7) return L(@"Send performance, settings and numeric error records from this launch and the previous launch to your paired PC. Game data and saves are excluded. Open the game system menu first; keep the PC awake and Tailscale connected. After receipt, tell us in the chat that you sent it.",
         @"今回と前回の起動の性能・設定・エラー番号を、登録した自分のPCへ送ります。ゲームデータやセーブは送りません。先にゲームのシステムメニューを開き、PCを起動してTailscaleを接続してください。送信できたら、このチャットで知らせてください。");
     if (section==0) { NSString *base = L(@"FPS is a limit, not a target guarantee. A 30 FPS limit can reduce heat. Thermal protection caps FPS at 30 / 24 when iOS reports serious / critical heat. Detailed logs apply after restart.", @"FPSは上限です。発熱を抑えるなら30を目安に。自動抑制はiOSが高温を報告した時に30／24へ上限を下げます。詳細ログは次回起動から反映。"); NSString *note = unevenCadenceNote(); return note ? [base stringByAppendingFormat:@"\n%@", note] : base; }
-    if (section==1 && touchSettingRows > 5 && value(@"menuTouch",1) != 0)
+    if (section==1 && touchSettingRows > 6 && value(@"menuTouch",1) != 0)
         return L(@"Tap the gamepad icon in a menu to switch between the usual and compact layouts.",
                  @"メニュー内のゲームパッドのアイコンで、通常の配置とコンパクトな配置を切り替えられます。");
     if (section==1) return L(@"Drag outside the buttons to look. Use the arrows and LB / RB to navigate menus, and LT / RT for the left and right hands. Hold L+R to use both hands together.", @"ボタン以外をドラッグして視点移動。十字キーとLB／RBでメニュー移動、LT／RTで左右の手を操作します。「両手」を長押しすると左右の手を同時に使えます。");
@@ -1147,6 +1149,8 @@ static NSString *unevenCadenceNote(void) {
        @{@"key":@"deadzone",@"title":L(@"Movement deadzone", @"移動スティックの遊び"),@"values":@[@0,@.05,@.10,@.15,@.2,@.3],@"default":@.1},
        @{@"key":@"size",@"title":L(@"Control size", @"ボタンの大きさ"),@"values":@[@.8,@1,@1.2,@1.4],@"default":@1},
        @{@"key":@"opacity",@"title":L(@"Control opacity", @"ボタンの不透明度"),@"values":@[@.25,@.4,@.6,@.8,@1],@"default":@.8},
+       @{@"key":@"hideTouchWithController",@"title":L(@"Hide touch controls with a controller", @"コントローラー接続時にタッチ操作を隠す"),
+         @"values":@[@0,@1],@"labels":@[L(@"Off", @"オフ"),L(@"On", @"オン")],@"default":@1},
        @{@"key":@"menuTouch",@"title":L(@"Menu layout switch", @"メニューのボタン配置切替"),@"values":@[@0,@1],@"labels":@[L(@"Off", @"オフ"),L(@"On", @"オン")],@"default":@1},
        @{@"key":@"menuFocus",@"title":L(@"Tap to highlight an item or spell (trial, after restart)",
                                       @"持ち物・魔法をタップで選択（試験機能・次回起動）"),
@@ -1378,6 +1382,7 @@ static NSString *unevenCadenceNote(void) {
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside]; [self addSubview:b]; return b;
 }
 - (void)refreshLanguage {
+    [self updateControllerOverlay];
     self.touchMenusEnabled=value(@"menuTouch",1)!=0;
     if (!self.touchMenusEnabled && self.showCompactPad) {
         [self clearInput];
@@ -1433,6 +1438,7 @@ static NSString *unevenCadenceNote(void) {
         self.menuPadButton.accessibilityIdentifier=@"skyrim-pad-layout";
         self.settingsButton.accessibilityIdentifier=@"skyrim-pad-settings";
         self.saveButton.accessibilityIdentifier=@"skyrim-pad-save";
+        self.keyboardButton.accessibilityIdentifier=@"skyrim-pad-keyboard";
         self.menuPadButton.hidden=YES;
         [self refreshLanguage];
         self.hud=[UILabel new]; self.hud.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
@@ -1445,7 +1451,16 @@ static NSString *unevenCadenceNote(void) {
     }
     return self;
 }
-- (BOOL)compactMenu { return self.touchMenus && self.touchMenusEnabled && self.showCompactPad && !self.editing; }
+- (BOOL)compactMenu {
+    return self.touchMenus && self.touchMenusEnabled && self.showCompactPad && !self.editing && !self.controllerControlsHidden;
+}
+- (void)updateControllerOverlay {
+    const BOOL hide = !self.editing && value(@"hideTouchWithController",1)!=0 && skyrim_ios_controller_ready();
+    if (hide == self.controllerControlsHidden) return;
+    [self clearInput];
+    self.controllerControlsHidden = hide;
+    [self setNeedsLayout];
+}
 - (void)updateTouchMenu {
     SkyrimTouchMenu state = self.editing ? (SkyrimTouchMenu){0} : touchMenuState();
     if (state.menus == self.touchMenus) return;
@@ -1457,7 +1472,7 @@ static NSString *unevenCadenceNote(void) {
     [self setNeedsLayout];
 }
 - (void)toggleMenuPad {
-    if (!self.touchMenusEnabled || !self.touchMenus || self.editing) return;
+    if (!self.touchMenusEnabled || !self.touchMenus || self.editing || self.controllerControlsHidden) return;
     [self clearInput];
     self.showCompactPad=!self.showCompactPad;
     [self refreshLanguage];
@@ -1484,7 +1499,8 @@ static NSString *unevenCadenceNote(void) {
     const BOOL compact=[self compactMenu];
     CGFloat base=clamp(area.size.height*.13,40,58)*clamp(value(@"size",1),.8,1.4);
     for (SKPadControl *c in self.controls) {
-        c.hidden=NO;
+        c.hidden=self.controllerControlsHidden;
+        if (c.hidden) continue;
         c.menuStyle=compact;
         c.alpha=self.editing ? 1 : clamp(value(@"opacity",.8),.25,1);
         [c setNeedsDisplay];
@@ -1502,7 +1518,7 @@ static NSString *unevenCadenceNote(void) {
     self.keyboardButton.frame=CGRectMake(area.origin.x+58,y,44,44);
     self.settingsButton.hidden=NO;
     self.settingsButton.frame=CGRectMake(CGRectGetMaxX(area)-50,y,44,44);
-    self.menuPadButton.hidden=!self.touchMenusEnabled || !self.touchMenus || self.editing;
+    self.menuPadButton.hidden=!self.touchMenusEnabled || !self.touchMenus || self.editing || self.controllerControlsHidden;
     self.menuPadButton.frame=CGRectMake(CGRectGetMaxX(area)-100,y,44,44);
     self.saveButton.hidden=self.keyboardButton.hidden=compact;
     self.hud.hidden=compact || value(@"hud",1)==0;
@@ -1571,7 +1587,7 @@ static NSString *unevenCadenceNote(void) {
 }
 - (BOOL)isGamePicturePoint:(CGPoint)point { return [self mapGamePicturePoint:point x:NULL y:NULL]; }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (self.editing || self.lookFinger) return;
+    if (self.editing || self.controllerControlsHidden || self.lookFinger) return;
     UITouch *touch = touches.anyObject;
     CGPoint point = [touch locationInView:self];
     uint64_t token=0;
@@ -1766,8 +1782,9 @@ void skyrim_mobile_tick(void) {
     /* No state capture/draw through the game's graphics pipeline. */
     if(overlay.superview.subviews.lastObject!=overlay) [overlay.superview bringSubviewToFront:overlay];
     [overlay updateTouchMenu];
-    static uint64_t lastFrames,logFrames;static NSTimeInterval lastTime,lastLog,lastSaveCheck,lastCacheCheck;
+    static uint64_t lastFrames,logFrames;static NSTimeInterval lastTime,lastLog,lastSaveCheck,lastCacheCheck,lastControllerCheck;
     NSTimeInterval now=mobileTime();
+    if (now-lastControllerCheck>=.1) { lastControllerCheck=now; [overlay updateControllerOverlay]; }
     if(now-lastTime<.5) return;
     if (now-lastCacheCheck>=5) { lastCacheCheck=now; checkpointWhileSettingsVisible(); }
     uint64_t frames=__atomic_load_n(&frameCount,__ATOMIC_RELAXED);

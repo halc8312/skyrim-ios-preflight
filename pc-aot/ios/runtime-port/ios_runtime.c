@@ -66,6 +66,42 @@ static void update_drawable(void) {
         fprintf(stderr, "IOS_DRAWABLE pixels=%dx%d main_thread=1\n", w, h);
 }
 
+static int controller_has_game_controls(SDL_GameController *controller) {
+    static const SDL_GameControllerButton buttons[] = {
+        SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+        SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+        SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_BACK,
+        SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+        SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+        SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
+        SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
+    };
+    for (size_t i = 0; i < sizeof buttons / sizeof buttons[0]; ++i)
+        if (!SDL_GameControllerHasButton(controller, buttons[i])) return 0;
+    for (SDL_GameControllerAxis axis = SDL_CONTROLLER_AXIS_LEFTX;
+         axis <= SDL_CONTROLLER_AXIS_TRIGGERRIGHT; ++axis)
+        if (!SDL_GameControllerHasAxis(controller, axis)) return 0;
+    return 1;
+}
+
+int skyrim_ios_controller_ready(void) {
+    int ready = 0;
+    SDL_LockJoysticks();
+    const int count = SDL_NumJoysticks();
+    for (int index = 0; index < count; ++index) {
+        SDL_JoystickID instance = SDL_JoystickGetDeviceInstanceID(index);
+        if (instance < 0) continue;
+        SDL_GameController *controller = SDL_GameControllerFromInstanceID(instance);
+        if (!controller || !SDL_GameControllerGetAttached(controller)) continue;
+        /* The existing XInput adapter opens SDL controllers. It chooses slot
+         * zero by attach order, so require every open candidate to be usable. */
+        ready = !SDL_JoystickIsVirtual(index) && controller_has_game_controls(controller);
+        if (!ready) break;
+    }
+    SDL_UnlockJoysticks();
+    return ready;
+}
+
 void skyrim_ios_set_window(void *window) {
     if (!pthread_main_np()) { fprintf(stderr, "FATAL UIKit window off main thread\n"); abort(); }
     skyrim_lifecycle_initialize();

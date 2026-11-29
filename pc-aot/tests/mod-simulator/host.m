@@ -26,17 +26,27 @@ static NSURL *directory(NSSearchPathDirectory kind) {
 /* This target supplies the guest's observed inventory state. Layout, gesture
  * handling and the generated XInput button come from the shipping overlay. */
 static BOOL fixtureListMenu;
+static BOOL fixtureControllerConnected;
+int skyrim_ios_controller_ready(void) { return fixtureControllerConnected; }
 SkyrimTouchMenu skyrim_loading_menu_touch_state(void) {
     return fixtureListMenu ? (SkyrimTouchMenu){.menus = 1u << 2, .list_navigation = true} : (SkyrimTouchMenu){0};
 }
 @interface SKOverlay : UIView
 @property(nonatomic, readonly) UITouch *lookFinger;
+- (void)updateControllerOverlay;
 @end
 @interface SKFixtureMenuOverlay : SKOverlay
 @property(nonatomic, strong) UILabel *inputReadout;
 @property(nonatomic, strong) UILabel *touchReadout;
 @end
 @implementation SKFixtureMenuOverlay
+- (void)toggleFixtureController:(UIButton *)sender {
+    (void)sender;
+    if (!fixtureControllerConnected) skyrim_mobile_button(SKYRIM_PAD_A, 1);
+    fixtureControllerConnected = !fixtureControllerConnected;
+    [self updateControllerOverlay];
+    self.inputReadout.text = [NSString stringWithFormat:@"%u", (unsigned)skyrim_mobile_pad().buttons];
+}
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesBegan:touches withEvent:event];
     CGPoint p = [touches.anyObject locationInView:self];
@@ -193,6 +203,13 @@ static void copyFixture(NSURL *source, NSURL *destination) {
         touch.accessibilityIdentifier = @"native-menu-touch";
         [root.view addSubview:touch];
         pad.touchReadout = touch;
+        UIButton *controller = [UIButton buttonWithType:UIButtonTypeSystem];
+        [controller setTitle:@"Toggle test controller" forState:UIControlStateNormal];
+        controller.accessibilityIdentifier = @"native-menu-controller";
+        controller.frame = CGRectMake(CGRectGetMidX(root.view.bounds)-90, CGRectGetHeight(root.view.bounds)-60, 180, 44);
+        controller.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
+        [controller addTarget:pad action:@selector(toggleFixtureController:) forControlEvents:UIControlEventTouchUpInside];
+        [root.view addSubview:controller];
         [self.window makeKeyAndVisible];
         [root.view layoutIfNeeded];
         CGPoint middle = CGPointMake(CGRectGetMidX(root.view.bounds), CGRectGetMidY(root.view.bounds));
