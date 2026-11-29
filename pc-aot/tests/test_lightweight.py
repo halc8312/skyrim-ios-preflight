@@ -211,7 +211,9 @@ class OffPathAndWiringTests(unittest.TestCase):
         self.assertNotIn('lightweight', rows)
         self.assertIn('section==2 ? graphicsRows().count+3 :', source)
         self.assertIn('if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+1) return lightweightRow();', source)
-        self.assertIn('@"values":@[@0,@1,@2,@3,@4], @"default":@0', source)
+        # The fifth step (Maximum + experimental) froze the game after loading on a device; no screen path selects mode 4.
+        self.assertIn('@"values":@[@0,@1,@2,@3], @"default":@0', source)
+        self.assertIn('lightweight.intValue >= 0 && lightweight.intValue <= 3 ? lightweight.intValue : 0', source)
         self.assertIn('[lightweightRow()[@"values"] containsObject:@(value(@"lightweight",0))]', source)
         self.assertIn('"game_text", "game_voices", "lightweight", "grids", "meshopt", "meshoptMerge"}', source)
         # The presets still pair graphicsRows() with their tuples by position.

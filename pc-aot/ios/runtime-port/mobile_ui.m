@@ -202,9 +202,11 @@ static NSArray<NSDictionary *> *graphicsRows(void) {
 /* Lightweight mode: its own row, deliberately not part of graphicsRows() (the presets map
  * that list by position). It never writes the game's ini files; see lightweight_core.h. */
 static NSDictionary *lightweightRow(void) {
-    return @{@"key":@"lightweight", @"title":L(@"Lightweight mode", @"軽量モード"), @"values":@[@0,@1,@2,@3,@4], @"default":@0,
-        @"labels":@[L(@"Off", @"オフ"),L(@"Light", @"軽量"),L(@"Lighter", @"さらに軽量"),L(@"Maximum (large quality loss)", @"最大限（画質が大きく下がる）"),
-                    L(@"Maximum + experimental (may break the picture)", @"最大限＋試験（表示が崩れることがある）")]};
+    return @{@"key":@"lightweight", @"title":L(@"Lightweight mode", @"軽量モード"), @"values":@[@0,@1,@2,@3], @"default":@0,
+        @"labels":@[L(@"Off", @"オフ"),L(@"Light", @"軽量"),L(@"Lighter", @"さらに軽量"),L(@"Maximum (large quality loss)", @"最大限（画質が大きく下がる）")]};
+    /* The old fifth step (Maximum + experimental) is removed from the screen: on a device it froze the game
+     * after loading (2026-11-29). The core still knows mode 4 and its trial keys (lightweight_core.c) so the
+     * cause can be bisected, but nothing here can select it. */
 }
 /* Fewer cells loaded around the player (uGridsToLoad 3): its own opt-in row, independent of lightweight mode. */
 static NSDictionary *gridsRow(void) {
@@ -296,7 +298,7 @@ void skyrim_mobile_initialize(const char *profile) {
      * When it is on it takes priority over the graphics rows and presets (build 46); with
      * it off nothing below this point has any effect. */
     NSNumber *lightweight = startup[@"lightweight"];
-    skyrim_light_set_mode([lightweight isKindOfClass:NSNumber.class] ? lightweight.intValue : 0);
+    skyrim_light_set_mode([lightweight isKindOfClass:NSNumber.class] && lightweight.intValue >= 0 && lightweight.intValue <= 3 ? lightweight.intValue : 0);
     NSNumber *grids = startup[@"grids"];
     skyrim_light_set_grids([grids isKindOfClass:NSNumber.class] && grids.intValue == 1);
 }
