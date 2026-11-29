@@ -373,9 +373,51 @@ static void map_free(Map *m) {
     free(m->s);
 }
 
+/* Paths a package must not place (one lower-case relative path per line in <package root>/../exclude.txt). The
+ * generated mesh package uses it to stay out of the way of meshes that a MOD ships inside its own BSA: loose files
+ * would otherwise beat the archive. */
+typedef struct { char **paths; size_t n; } Exclude;
+static int exclude_cmp(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
+static void exclude_load(const char *package_root, Exclude *x) {
+    x->paths = NULL; x->n = 0;
+    char path[4200];
+    if (snprintf(path, sizeof path, "%s/../exclude.txt", package_root) >= (int)sizeof path) return;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    size_t cap = 0;
+    char line[2048];
+    while (fgets(line, sizeof line, f)) {
+        size_t len = strlen(line);
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        if (!len) continue;
+        if (x->n == cap) {
+            cap = cap ? cap * 2 : 256;
+            char **g = realloc(x->paths, cap * sizeof *g);
+            if (!g) break;
+            x->paths = g;
+        }
+        x->paths[x->n] = strdup(line);
+        if (x->paths[x->n]) ++x->n;
+    }
+    fclose(f);
+    if (x->n) qsort(x->paths, x->n, sizeof *x->paths, exclude_cmp);
+}
+static void exclude_free(Exclude *x) { for (size_t i = 0; i < x->n; ++i) free(x->paths[i]); free(x->paths); x->paths = NULL; x->n = 0; }
+static int exclude_has(const Exclude *x, const char *relative) {
+    size_t lo = 0, hi = x->n;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        const int c = strcasecmp(x->paths[mid], relative);
+        if (!c) return 1;
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+}
+
 typedef struct {
     Map map; const char *data_dir, *package; int owner; FILE *conflicts;
     char *err; size_t err_cap;
+    Exclude exclude;
 } Deploy;
 static int index_fn(void *ctx, const char *relative, const char *name, int is_dir, const struct stat *st) {
     (void)name; (void)st;
@@ -422,6 +464,7 @@ static int overlay_fn(void *ctx, const char *relative, const char *name, int is_
         return s->actual ? 0 : ENOMEM;
     }
     char src[8192];
+    if (exclude_has(&d->exclude, relative)) return 0;
     snprintf(src, sizeof src, "%s/%s", d->package, relative);
     if (s->actual) {
         if (s->dir || (s->owner == -1 && protected_original(s))) {
@@ -528,8 +571,10 @@ int skyrim_deploy_build(const char *game_dir, const char *const *package_roots, 
     if (!e) e = walk(data, rel, 0, sizeof rel, 0, index_fn, &d);
     for (size_t i = 0; !e && i < count; ++i) {
         d.package = package_roots[i]; d.owner = (int)i;
+        exclude_load(package_roots[i], &d.exclude);
         rel[0] = 0;
         e = walk(package_roots[i], rel, 0, sizeof rel, 0, overlay_fn, &d);
+        exclude_free(&d.exclude);
     }
     if (d.conflicts) {
         if (ferror(d.conflicts) && !e) e = EIO;

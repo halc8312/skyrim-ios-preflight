@@ -26,6 +26,7 @@
 #include "pipeline_cache_control.h"
 #include "device_policy.h"
 #include "present_pacing_core.h"
+#include "lightweight_core.h"
 #include "game_language.h"
 #import "ui_language_layout.h"
 #include "mod_plugins.h"
@@ -156,13 +157,17 @@ static void logDiagnosticSettings(void) {
      * The language result record separately reports the actual pack fallback. */
     const char *keys[] = {"fps", "thermal", "language", "verbose", "hud", "resolution",
         "texture", "anisotropy", "fxaa", "msaa", "shadow", "shadowDistance", "grass",
-        "objects", "water", "decals", "autosave", "game_text", "game_voices"};
+        "objects", "water", "decals", "autosave", "game_text", "game_voices", "lightweight", "grids", "meshopt", "meshoptMerge"};
     for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; ++i) {
         NSString *key = [NSString stringWithUTF8String:keys[i]];
         BOOL live = i <= SKYRIM_DIAG_SETTING_LANGUAGE || i == SKYRIM_DIAG_SETTING_HUD;
         double fallback = (i >= SKYRIM_DIAG_SETTING_TEXTURE && i <= SKYRIM_DIAG_SETTING_AUTOSAVE) ? -1 :
             i == SKYRIM_DIAG_SETTING_HUD ? 1 : 0;
         NSNumber *n = (live ? settings : startup)[key];
+        /* The mesh optimization choices live with the MOD manager (NSUserDefaults), not in the settings dictionary. */
+        if (i == SKYRIM_DIAG_SETTING_MESHOPT) n = [NSUserDefaults.standardUserDefaults objectForKey:@"meshopt-level"];
+        else if (i == SKYRIM_DIAG_SETTING_MESHOPT_MERGE) n = @([NSUserDefaults.standardUserDefaults boolForKey:@"meshopt-merge"]);
+        if (![n isKindOfClass:NSNumber.class]) n = nil;
         double v = n ? n.doubleValue : fallback;
         if (isfinite(v) && fabs(v) <= 1e9)
             fprintf(stderr, "IOS_DIAG_SETTING key=%u value=%.6f\n", i, v);
@@ -203,6 +208,20 @@ static NSArray<NSDictionary *> *graphicsRows(void) {
       @{@"key":@"water", @"title":L(@"Landscape reflections on water", @"水面への風景反射"), @"values":@[@-1,@0,@1], @"labels":@[L(@"Keep current", @"維持"),L(@"Off", @"省略"),L(@"On", @"表示")]},
       @{@"key":@"decals", @"title":L(@"Decals", @"血痕・着弾跡"), @"values":@[@-1,@0,@1], @"labels":@[L(@"Keep current", @"維持"),L(@"Off", @"オフ"),L(@"On", @"オン")]}
     ];
+}
+/* Lightweight mode: its own row, deliberately not part of graphicsRows() (the presets map
+ * that list by position). It never writes the game's ini files; see lightweight_core.h. */
+static NSDictionary *lightweightRow(void) {
+    return @{@"key":@"lightweight", @"title":L(@"Lightweight mode", @"軽量モード"), @"values":@[@0,@1,@2,@3], @"default":@0,
+        @"labels":@[L(@"Off", @"オフ"),L(@"Light", @"軽量"),L(@"Lighter", @"さらに軽量"),L(@"Maximum (large quality loss)", @"最大限（画質が大きく下がる）")]};
+    /* The old fifth step (Maximum + experimental) is removed from the screen: on a device it froze the game
+     * after loading (2026-11-29). The core still knows mode 4 and its trial keys (lightweight_core.c) so the
+     * cause can be bisected, but nothing here can select it. */
+}
+/* Fewer cells loaded around the player (uGridsToLoad 3): its own opt-in row, independent of lightweight mode. */
+static NSDictionary *gridsRow(void) {
+    return @{@"key":@"grids", @"title":L(@"Load fewer cells (experimental)", @"読み込む範囲を狭める（試験）"), @"values":@[@0,@1], @"default":@0,
+        @"labels":@[L(@"Off", @"オフ"),L(@"On (3 cells)", @"オン（3マス）")]};
 }
 static NSArray<NSDictionary *> *shaderRows(void) {
     NSArray *titles = @[L(@"Parallel shader preparation", @"シェーダー準備を並列化"),
@@ -257,6 +276,8 @@ void skyrim_mobile_initialize(const char *profile) {
         NSNumber *choice = settings[row[@"key"]];
         if (choice && ![row[@"values"] containsObject:choice]) [settings removeObjectForKey:row[@"key"]];
     }
+    if (![lightweightRow()[@"values"] containsObject:@(value(@"lightweight",0))]) [settings removeObjectForKey:@"lightweight"];
+    if (![gridsRow()[@"values"] containsObject:@(value(@"grids",0))]) [settings removeObjectForKey:@"grids"];
     if (![@[@0,@24,@30,@40,@60] containsObject:@(value(@"fps",0))]) [settings removeObjectForKey:@"fps"];
     if (![SKUILanguageChoices() containsObject:@(value(@"language",0))]) [settings removeObjectForKey:@"language"];
     if (![@[@0,@1,@(SKYRIM_GAME_ARABIC)] containsObject:@(value(@"game_text",0))])
@@ -296,6 +317,14 @@ void skyrim_mobile_initialize(const char *profile) {
         integerINI("Decals","uMaxSkinDecals",enabled ? 50 : 0);
         integerINI("Decals","uMaxSkinDecalPerActor",enabled ? 20 : 0);
     }
+    /* Lightweight mode runs only after the explicit overrides above are complete and unchanged.
+     * It never edits an ini file: the game's reads are lowered at read time (lightweight_core.c).
+     * When it is on it takes priority over the graphics rows and presets (build 46); with
+     * it off nothing below this point has any effect. */
+    NSNumber *lightweight = startup[@"lightweight"];
+    skyrim_light_set_mode([lightweight isKindOfClass:NSNumber.class] && lightweight.intValue >= 0 && lightweight.intValue <= 3 ? lightweight.intValue : 0);
+    NSNumber *grids = startup[@"grids"];
+    skyrim_light_set_grids([grids isKindOfClass:NSNumber.class] && grids.intValue == 1);
 }
 int skyrim_mobile_wants_arabic_game_text(void) {
     return [startup[@"game_text"] unsignedIntValue] == SKYRIM_GAME_ARABIC;
@@ -636,18 +665,28 @@ void skyrim_mobile_render_size(int *width, int *height) {
      * before the scene rotates, but the guest keeps its startup back buffer. */
     skyrim_mobile_landscape_size(width, height);
     int selected = renderTrial720 ? trialHeight : [startup[@"resolution"] intValue];
-    if (!selected) return;
+    const int cap = skyrim_light_render_height_cap();
+    int target = selected > cap && cap ? cap : selected;
+    if (!selected && !cap) return;
     int w = 0, h = 0;
     if (renderRecovery || !skyrim_ios_window_pixel_size(&w, &h)) {
         w = *width;
         h = *height;
     }
-    if (!skyrim_mobile_choose_render_size(w, h, selected, &renderWidth, &renderHeight)) return;
+    if (!selected) {
+        /* Keep the user's lower sizes when no explicit render size was chosen.
+         * Only the game's INI reads are capped in this mode. */
+        int capWidth, capHeight;
+        if (skyrim_mobile_choose_render_size(w, h, cap, &capWidth, &capHeight))
+            skyrim_light_set_render_size_cap(capWidth, capHeight);
+        return;
+    }
+    if (!skyrim_mobile_choose_render_size(w, h, target, &renderWidth, &renderHeight)) return;
     if (renderWidth > *width || renderHeight > *height) {
         renderAttempt = [[NSData data] writeToFile:renderAttemptPath() options:NSDataWritingAtomic error:NULL];
         if (!renderAttempt) {
             skyrim_ios_stage("render-marker-unavailable");
-            if (!skyrim_mobile_choose_render_size(*width, *height, selected, &renderWidth, &renderHeight))
+            if (!skyrim_mobile_choose_render_size(*width, *height, target, &renderWidth, &renderHeight))
                 renderWidth = renderHeight = 0;
         }
     }
@@ -670,7 +709,7 @@ int skyrim_mobile_ini(unsigned index, const char **section, const char **key, co
     static int initialized;
     if (!initialized) {
         initialized = 1;
-        fprintf(stderr,"IOS_GRAPHICS override_count=%u resolution=%dx%d\n",iniCount,renderWidth,renderHeight);
+        fprintf(stderr,"IOS_GRAPHICS override_count=%u resolution=%dx%d lightweight=%d\n",iniCount,renderWidth,renderHeight,skyrim_light_mode());
     }
     if (index >= iniCount) return 0;
     *section = ini[index].section; *key = ini[index].key; *out = ini[index].value;
@@ -1047,7 +1086,7 @@ static NSString *benchmarkSummary(void) {
 - (void)viewWillDisappear:(BOOL)animated { shaderSettingsPermission(NO); [super viewWillDisappear:animated]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 10; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    return section==0 ? 4 : section==1 ? touchSettingRows + (focusAvailable() ? 1 : 0) : section==2 ? graphicsRows().count+3 : section==3 ? 2 : section==5 ? 3 : section==6 ? shaderRows().count : section==7 ? 2 : 1;
+    return section==0 ? 4 : section==1 ? touchSettingRows + (focusAvailable() ? 1 : 0) : section==2 ? graphicsRows().count+5 : section==3 ? 2 : section==5 ? 3 : section==6 ? shaderRows().count : section==7 ? 2 : 1;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
     return @[L(@"Frame rate & temperature", @"フレームレートと発熱"),L(@"Touch controls", @"タッチ操作"),L(@"Graphics — applies after restart", @"画質 — 次回起動から反映"),L(@"Control layout", @"ボタン配置"),L(@"Saving — applies after restart", @"保存 — 次回起動から反映"),L(@"Language / 言語", @"言語 / Language"),L(@"Shader trials — applies after restart", @"シェーダー改善の比較 — 次回起動から反映"),L(@"Diagnostics", @"診断"),L(@"MOD — applies after restart", @"MOD — 次回起動から反映"),L(@"Benchmark", @"ベンチマーク")][section];
@@ -1070,6 +1109,9 @@ static NSString *unevenCadenceNote(void) {
     if (section==1) return L(@"Drag outside the buttons to look. Use the arrows and LB / RB to navigate menus, and LT / RT for the left and right hands. Hold L+R to use both hands together.", @"ボタン以外をドラッグして視点移動。十字キーとLB／RBでメニュー移動、LT／RTで左右の手を操作します。「両手」を長押しすると左右の手を同時に使えます。");
     if (section==2) {
         NSString *details = L(@"Save in the game, then fully close and reopen the app to apply graphics changes. Keep current stops future overrides; it does not restore old values. Ultra may reduce frame rate.", @"変更後はゲーム内で保存し、アプリを完全終了して開き直してください。「維持」は以降の上書きを止める選択で、以前の値には戻しません。最高画質でも滑らかに動く保証はありません。");
+        NSString *light = L(@"Lightweight mode limits graphics without changing the saved settings. It takes priority over the rows above and graphics presets.",
+                             @"軽量モードは保存済みの設定を変えず、画質に上限を設けます。上の項目や画質プリセットより優先されます。");
+        details = [NSString stringWithFormat:@"%@\n\n%@", details, light];
         if (renderRecovery)
             return [NSString stringWithFormat:@"%@\n\n%@",
                 L(@"The last high-resolution attempt did not confirm a frame. Choose a render height to try again.",
@@ -1123,6 +1165,8 @@ static NSString *unevenCadenceNote(void) {
     if (p.section==5 && p.row==2)
         return @{@"key":@"game_voices",@"title":L(@"Game voices — after restart", @"ゲームの音声 — 次回起動"),@"values":@[@0,@1],@"labels":@[@"English",@"日本語"]};
     if (p.section==2 && p.row > 0 && p.row <= (NSInteger)graphicsRows().count) return graphicsRows()[p.row-1];
+    if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+1) return lightweightRow();
+    if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+2) return gridsRow();
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)p {
@@ -1156,14 +1200,14 @@ static NSString *unevenCadenceNote(void) {
             ? L(@"Received", @"受信済み") : L(@"Not received", @"未受信");
         else cell.detailTextLabel.text=skyrim_diagnostics_available() ? nil : L(@"Not paired", @"未接続");
         return cell;
-    } else if (p.section==2 && p.row == (NSInteger)graphicsRows().count+2) {
+    } else if (p.section==2 && p.row == (NSInteger)graphicsRows().count+4) {
         unsigned width, height;
         skyrim_benchmark_get_render_size(&width, &height);
         cell.textLabel.text=L(@"Current render size", @"現在の描画解像度");
         cell.detailTextLabel.text=width && height ? [NSString stringWithFormat:@"%u×%u", width, height] : @"—";
         cell.selectionStyle=UITableViewCellSelectionStyleNone;
         return cell;
-    } else if (p.section==2 && p.row == (NSInteger)graphicsRows().count+1) {
+    } else if (p.section==2 && p.row == (NSInteger)graphicsRows().count+3) {
         cell.textLabel.text=L(@"Try 720p once after restart", @"次の起動だけ720pを試す");
         if ([NSFileManager.defaultManager fileExistsAtPath:renderTrialRequestPath()])
             cell.detailTextLabel.text=L(@"Scheduled", @"予約済み");
@@ -1234,6 +1278,7 @@ static NSString *unevenCadenceNote(void) {
         if (self.sendingDiagnostics) return;
         self.sendingDiagnostics=YES; [table reloadRowsAtIndexPaths:@[p] withRowAnimation:UITableViewRowAnimationNone];
         logDiagnosticSettings();
+        skyrim_light_log_summary();
         [overlay message:L(@"Preparing diagnostics…", @"診断ログを準備しています…")];
         __weak SKSettings *weakSettings=self;
         skyrim_diagnostics_send(^(SkyrimDiagnosticStatus status, NSString *receipt) {
@@ -1263,8 +1308,8 @@ static NSString *unevenCadenceNote(void) {
     if (p.section==3 && !p.row) {
         [self dismissViewControllerAnimated:YES completion:^{[overlay beginLayout];}]; return;
     }
-    if (p.section==2 && p.row == (NSInteger)graphicsRows().count+2) return;
-    if (p.section==2 && p.row == (NSInteger)graphicsRows().count+1) {
+    if (p.section==2 && p.row == (NSInteger)graphicsRows().count+4) return;
+    if (p.section==2 && p.row == (NSInteger)graphicsRows().count+3) {
         skyrim_ios_stage("render-trial-tapped");
         NSFileManager *files = NSFileManager.defaultManager;
         NSString *path = renderTrialRequestPath();
@@ -1298,6 +1343,12 @@ static NSString *unevenCadenceNote(void) {
                 [NSFileManager.defaultManager removeItemAtPath:renderAttemptPath() error:NULL];
             if ([row[@"key"] isEqualToString:@"autosave"])
                 [overlay message:L(@"Autosave setting saved. Applies after restart.", @"自動保存の設定を保存しました。次回起動から反映します")];
+            if ([row[@"key"] isEqualToString:@"lightweight"])
+                [overlay message:L(@"Lightweight mode saved. Applies after restart.", @"軽量モードを保存しました。次回起動から反映します")];
+            if ([row[@"key"] isEqualToString:@"grids"])
+                [overlay message:choice.intValue ? L(@"Saved. Applies after restart. Back up your saves first: far-away events may not run, and going back to Off can misplace things in a save made with fewer cells.",
+                                                     @"保存しました。次回起動から反映します。先にセーブのバックアップを作ってください。遠くの出来事が動かないことがあり、狭いまま作ったセーブをオフに戻すと物の位置がずれることがあります。")
+                                                 : L(@"Saved. Applies after restart.", @"保存しました。次回起動から反映します")];
             if (p.section==6)
                 [overlay message:L(@"Shader option saved. Applies after restart.", @"シェーダー設定を保存しました。次回起動から反映します")];
             if (p.section==5 && p.row) {
