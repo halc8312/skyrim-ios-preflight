@@ -911,3 +911,7 @@
 !/pc-aot/tests/native/test_lightweight_core.c
 !/pc-aot/tests/native/test_lightweight_shims.c
 !/pc-aot/ios/runtime-port/prepare_lightweight.py
+!/pc-aot/ios/runtime-port/mesh_opt_core.h
+!/pc-aot/ios/runtime-port/mesh_opt_core.c
+!/pc-aot/tests/test_mesh_opt.py
+!/pc-aot/tests/native/test_mesh_opt_core.c
