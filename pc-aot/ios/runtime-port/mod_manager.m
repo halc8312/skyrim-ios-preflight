@@ -1314,11 +1314,11 @@ static NSArray<NSString *> *MeshArchives(void) {
     NSString *data = MeshDataFolder();
     if (!data) return @[];
     NSArray *have = [NSFileManager.defaultManager contentsOfDirectoryAtPath:data error:NULL];
-    NSMutableArray *out = [NSMutableArray array];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
     for (NSString *wanted in @[@"Skyrim - Meshes.bsa", @"Update.bsa", @"Dawnguard.bsa", @"HearthFires.bsa", @"Dragonborn.bsa"])
         for (NSString *name in have)
             if ([name caseInsensitiveCompare:wanted] == NSOrderedSame) { [out addObject:[data stringByAppendingPathComponent:name]]; break; }
-    NSString *first = out.firstObject.lastPathComponent;
+    NSString *first = [out.firstObject lastPathComponent];
     return first && [first caseInsensitiveCompare:@"Skyrim - Meshes.bsa"] == NSOrderedSame ? out : @[];
 }
 static NSString *MeshInputsKey(NSArray<NSString *> *archives) {
