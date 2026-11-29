@@ -27,6 +27,25 @@ static int pread_all(int fd, void *buf, size_t n, off_t at) {
     return 0;
 }
 
+static int valid_name_component(const uint8_t *name, size_t n) {
+    if (!n || name[n - 1] == '.' || name[n - 1] == ' ') return 0;
+    for (size_t i = 0; i < n; ++i)
+        if (name[i] < 0x20 || name[i] == 0x7f || strchr("/\\" ":*?\"<>|", name[i])) return 0;
+    return 1;
+}
+
+/* Mesh output uses archive member names relative to a private work directory. */
+static int valid_folder_name(const uint8_t *name, size_t n) {
+    if (!n) return 1;   /* the archive may have a root-level file */
+    size_t start = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (name[i] != '/' && name[i] != '\\') continue;
+        if (!valid_name_component(name + start, i - start)) return 0;
+        start = i + 1;
+    }
+    return valid_name_component(name + start, n - start);
+}
+
 void skyrim_bsa_close(SkyrimBsa *a) {
     if (!a) return;
     if (a->fd >= 0) close(a->fd);
@@ -64,6 +83,9 @@ int skyrim_bsa_open(const char *path, SkyrimBsa **out) {
         const size_t len = t[pos++];
         if (len == 0 || pos + len > table_len) { free(t); skyrim_bsa_close(a); return -4; }
         const uint8_t *folder = t + pos;
+        if (folder[len - 1] || !valid_folder_name(folder, len - 1)) {
+            free(t); skyrim_bsa_close(a); return -4;
+        }
         pos += len;
         for (uint32_t i = 0; i < count; ++i) {
             if (k >= nfiles || pos + 16 > table_len) { free(t); skyrim_bsa_close(a); return -4; }
@@ -71,7 +93,9 @@ int skyrim_bsa_open(const char *path, SkyrimBsa **out) {
             pos += 16;
             size_t flen = 0;
             while (name_at + flen < file_names && names[name_at + flen]) ++flen;
-            if (name_at + flen >= file_names) { free(t); skyrim_bsa_close(a); return -4; }
+            if (name_at + flen >= file_names || !valid_name_component(names + name_at, flen)) {
+                free(t); skyrim_bsa_close(a); return -4;
+            }
             char *name = malloc(len + flen + 2);
             if (!name) { free(t); skyrim_bsa_close(a); return -1; }
             size_t w = 0;

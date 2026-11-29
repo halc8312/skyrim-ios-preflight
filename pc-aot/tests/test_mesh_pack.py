@@ -132,7 +132,8 @@ class MeshPackTests(unittest.TestCase):
         cc = compiler(self)
         driver = Path(self.tmp.name) / 'deploy'
         subprocess.run([cc, '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
-                        str(ROOT / 'tests/native/deploy_exclude_driver.c'), str(PORT / 'mod_deploy.c'), str(PORT / 'mod_plugins.c'),
+                        str(ROOT / 'tests/native/deploy_exclude_driver.c'), str(PORT / 'mod_deploy.c'),
+                        str(PORT / 'mod_plugins.c'), str(PORT / 'mod_archive.c'), *zlib_flags(cc),
                         '-o', str(driver)], check=True, capture_output=True, text=True, timeout=120)
         d = self.folder()
         game = d / 'game'
@@ -140,7 +141,9 @@ class MeshPackTests(unittest.TestCase):
         (game / 'Data/Skyrim.esm').write_bytes(b'esm')
         gen = d / 'gen' / 'Data'
         (gen / 'meshes/x').mkdir(parents=True)
-        for name in 'abc':
+        (game / 'Data/meshes/x').mkdir(parents=True)
+        (game / 'Data/meshes/x/d.nif').write_bytes(b'original-loose')
+        for name in 'abcd':
             (gen / ('meshes/x/%s.nif' % name)).write_bytes(('generated-' + name).encode())
         (d / 'gen/exclude.txt').write_text('meshes/x/A.NIF\nmeshes/x/c.nif\n\n')
         mod = d / 'mod' / 'Data'
@@ -148,15 +151,25 @@ class MeshPackTests(unittest.TestCase):
         (mod / 'meshes/x/c.nif').write_bytes(b'mod-c')
         view, conflicts = d / 'view', d / 'conflicts.tsv'
 
-        def deploy(key):
+        def deploy(key, expected='deploy 0 '):
             out = subprocess.run([str(driver), str(game), str(view), str(conflicts), key, str(gen), str(mod)],
                                  capture_output=True, text=True, timeout=60)
-            self.assertIn('deploy 0 ', out.stdout, out.stdout + out.stderr)
+            self.assertIn(expected, out.stdout, out.stdout + out.stderr)
         deploy('k1')
         self.assertFalse((view / 'Data/meshes/x/a.nif').exists())               # listed (case-insensitively): not placed
         self.assertEqual((view / 'Data/meshes/x/b.nif').read_bytes(), b'generated-b')
         self.assertEqual((view / 'Data/meshes/x/c.nif').read_bytes(), b'mod-c')
+        self.assertEqual((view / 'Data/meshes/x/d.nif').read_bytes(), b'original-loose')
         self.assertNotIn('meshes/x/c.nif\t0\t1', conflicts.read_text().splitlines())
+        previous_conflicts = conflicts.read_bytes()
+        # A partial or invalid ledger must never publish a partially filtered view.
+        (d / 'gen/exclude.txt').write_text('meshes/x/a.nif\nmeshes/x/b.nif')
+        deploy('bad', 'cannot read mesh exclusion ledger')
+        self.assertEqual((view / 'Data/meshes/x/b.nif').read_bytes(), b'generated-b')
+        self.assertEqual(conflicts.read_bytes(), previous_conflicts)
+        (d / 'gen/exclude.txt').write_text('meshes/../outside.nif\n')
+        deploy('bad', 'cannot read mesh exclusion ledger')
+        self.assertEqual(conflicts.read_bytes(), previous_conflicts)
         (d / 'gen/exclude.txt').unlink()
         deploy('k2')
         self.assertEqual((view / 'Data/meshes/x/a.nif').read_bytes(), b'generated-a')   # without the list it is placed again
@@ -185,7 +198,7 @@ class MeshPackTests(unittest.TestCase):
                     schema.line(line)
         manager = (PORT / 'mod_manager.m').read_text().replace('\r\n', '\n')
         # the generated package is placed first (lowest priority: lower rows win) and only after the staleness check
-        self.assertIn('MeshPrepareLaunch(idList)', manager)
+        self.assertIn('MeshPrepareLaunch(ids)', manager)
         self.assertIn('[ids addObjectsFromArray:usable];\n    [ids addObjectsFromArray:others];', manager)
         self.assertIn('exclude.txt', manager)
         self.assertIn('case HubMesh: return 2;', manager)
@@ -199,6 +212,18 @@ class MeshPackTests(unittest.TestCase):
         r = self.run_cli(d / 'out', '-', PART | SHAPES, SHAPES, 1, 0, d / 'a.bsa')
         self.assertEqual((r['written'], r['unreadable']), ('0', '2'), r)
         self.assertFalse((d / 'out/meshes').exists())
+
+    def test_invalid_member_paths_are_rejected_before_creating_outputs(self):
+        for unsafe in ('../outside.nif', 'meshes/x\\outside.nif', 'meshes/x\x00other/file.nif'):
+            with self.subTest(path=unsafe):
+                d = self.folder()
+                write_bsa(d / 'invalid.bsa', {unsafe: opaque_nif(4, 12)[0]})
+                out = subprocess.run([str(self.cli), str(d / 'out'), '-', '2', '2', '1', '0', str(d / 'invalid.bsa')],
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual(out.returncode, 1, out.stderr)
+                self.assertIn('rc=-2', out.stdout)
+                self.assertFalse((d / 'out').exists())
+                self.assertFalse((d / 'outside.nif').exists())
 
     def test_a_damaged_archive_is_a_setup_error(self):
         d = self.folder()

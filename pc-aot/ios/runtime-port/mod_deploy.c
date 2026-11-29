@@ -373,36 +373,61 @@ static void map_free(Map *m) {
     free(m->s);
 }
 
-/* Paths a package must not place (one lower-case relative path per line in <package root>/../exclude.txt). The
- * generated mesh package uses it to stay out of the way of meshes that a MOD ships inside its own BSA: loose files
- * would otherwise beat the archive. */
-typedef struct { char **paths; size_t n; } Exclude;
+/* A generated mesh package has an app-owned ledger next to Data. Loose
+ * generated assets must yield to an enabled MOD's BSA and original loose files. */
+typedef struct { char **paths; size_t n; int present; } Exclude;
 static int exclude_cmp(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
-static void exclude_load(const char *package_root, Exclude *x) {
-    x->paths = NULL; x->n = 0;
+static int exclude_load(const char *package_root, Exclude *x) {
+    *x = (Exclude){0};
     char path[4200];
-    if (snprintf(path, sizeof path, "%s/../exclude.txt", package_root) >= (int)sizeof path) return;
-    FILE *f = fopen(path, "r");
-    if (!f) return;
-    size_t cap = 0;
-    char line[2048];
-    while (fgets(line, sizeof line, f)) {
-        size_t len = strlen(line);
-        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+    int length = snprintf(path, sizeof path, "%s/../exclude.txt", package_root);
+    if (length < 0 || (size_t)length >= sizeof path) return ENAMETOOLONG;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return errno == ENOENT ? 0 : errno;
+    FILE *f = fdopen(fd, "r");
+    if (!f) { int error = errno; close(fd); return error; }
+    struct stat st;
+    int error = fstat(fd, &st) ? errno : 0;
+    if (!error && (!S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > (16 << 20))) error = EINVAL;
+    char *line = NULL;
+    size_t allocated = 0, capacity = 0;
+    while (!error) {
+        ssize_t read = getline(&line, &allocated, f);
+        if (read < 0) {
+            if (!feof(f) || ferror(f)) error = EIO;
+            break;
+        }
+        size_t len = (size_t)read;
+        if (line[len - 1] != '\n') { error = EINVAL; break; }
+        line[--len] = 0;
+        if (len && line[len - 1] == '\r') line[--len] = 0;
         if (!len) continue;
-        if (x->n == cap) {
-            cap = cap ? cap * 2 : 256;
-            char **g = realloc(x->paths, cap * sizeof *g);
-            if (!g) break;
-            x->paths = g;
+        char normalized[4096];
+        if (skyrim_zip_normalize(line, len, 1, normalized, sizeof normalized) != 1 ||
+            strcmp(line, normalized)) { error = EINVAL; break; }
+        if (x->n == capacity) {
+            capacity = capacity ? capacity * 2 : 256;
+            char **new_paths = realloc(x->paths, capacity * sizeof *x->paths);
+            if (!new_paths) { error = ENOMEM; break; }
+            x->paths = new_paths;
         }
         x->paths[x->n] = strdup(line);
-        if (x->paths[x->n]) ++x->n;
+        if (!x->paths[x->n]) { error = ENOMEM; break; }
+        ++x->n;
     }
-    fclose(f);
-    if (x->n) qsort(x->paths, x->n, sizeof *x->paths, exclude_cmp);
+    free(line);
+    if (fclose(f) && !error) error = errno;
+    if (!error) {
+        x->present = 1;
+        if (x->n) qsort(x->paths, x->n, sizeof *x->paths, exclude_cmp);
+    }
+    return error;
 }
-static void exclude_free(Exclude *x) { for (size_t i = 0; i < x->n; ++i) free(x->paths[i]); free(x->paths); x->paths = NULL; x->n = 0; }
+static void exclude_free(Exclude *x) {
+    for (size_t i = 0; i < x->n; ++i) free(x->paths[i]);
+    free(x->paths);
+    *x = (Exclude){0};
+}
 static int exclude_has(const Exclude *x, const char *relative) {
     size_t lo = 0, hi = x->n;
     while (lo < hi) {
@@ -464,7 +489,8 @@ static int overlay_fn(void *ctx, const char *relative, const char *name, int is_
         return s->actual ? 0 : ENOMEM;
     }
     char src[8192];
-    if (exclude_has(&d->exclude, relative)) return 0;
+    if (exclude_has(&d->exclude, relative) ||
+        (d->exclude.present && s->actual && s->owner == -1)) return 0;
     snprintf(src, sizeof src, "%s/%s", d->package, relative);
     if (s->actual) {
         if (s->dir || (s->owner == -1 && protected_original(s))) {
@@ -571,9 +597,10 @@ int skyrim_deploy_build(const char *game_dir, const char *const *package_roots, 
     if (!e) e = walk(data, rel, 0, sizeof rel, 0, index_fn, &d);
     for (size_t i = 0; !e && i < count; ++i) {
         d.package = package_roots[i]; d.owner = (int)i;
-        exclude_load(package_roots[i], &d.exclude);
+        e = exclude_load(package_roots[i], &d.exclude);
+        if (e) snprintf(err, err_cap, "cannot read mesh exclusion ledger (%d)", e);
         rel[0] = 0;
-        e = walk(package_roots[i], rel, 0, sizeof rel, 0, overlay_fn, &d);
+        if (!e) e = walk(package_roots[i], rel, 0, sizeof rel, 0, overlay_fn, &d);
         exclude_free(&d.exclude);
     }
     if (d.conflicts) {

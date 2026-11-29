@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Test driver for skyrim_deploy_build without zlib: deploy_exclude_driver <game> <view> <conflicts> <key> <package root>... */
+ * Test driver for skyrim_deploy_build: deploy_exclude_driver <game> <view> <conflicts> <key> <package root>... */
 #include "mod_deploy.h"
 #include <stdio.h>
 int main(int argc, char **argv) {

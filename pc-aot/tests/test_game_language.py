@@ -101,6 +101,8 @@ static const char *k_win_user_prefix = "\\users\\player\\";
                           mods.index("NSString *skyrim_mods_prepare_game(")]
         exclude = mods[mods.index("NSString *skyrim_mods_exclude_failed_arabic_text("):
                        mods.index("/* Skyrim LE Arabic falta")]
+        commit_profiles = mods[mods.index("static BOOL MeshCommitProfiles("):
+                               mods.index("static BOOL MeshRetirePackages(")]
         retire_marker = mods[mods.index("void skyrim_mods_no_plugin_loaded(void)"):
                              mods.index("NSArray<NSDictionary *> *skyrim_mods_plugin_choices(void)")]
         with tempfile.TemporaryDirectory(prefix="game-language-apple-") as tmp:
@@ -125,6 +127,16 @@ static NSString *fixtureBase, *originalGameDirectory, *activeProfile, *launchNot
 static NSMutableDictionary *launchSetup;
 static NSArray *launchPackageIds, *launchPlugins;
 static BOOL launchHasPackages, launchWithoutMods;
+static NSMutableArray<NSMutableDictionary *> *fixtureProfiles;
+static BOOL fixtureCanSave;
+static NSMutableArray<NSMutableDictionary *> *Profiles(void) { return fixtureProfiles; }
+static NSMutableDictionary *ProfileById(NSString *identifier) {
+    for (NSMutableDictionary *profile in Profiles())
+        if ([profile[@"id"] isEqual:identifier]) return profile;
+    return nil;
+}
+static BOOL SaveState(void) { return fixtureCanSave; }
+static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) { (void)ids; return nil; }
 static NSDictionary *SelectedProfile(void) { return testProfile; }
 static NSDictionary *LoadPackage(NSString *key) { return testPackages[key]; }
 static NSString *Base(void) { return fixtureBase; }
@@ -133,7 +145,7 @@ static NSString *PackageDir(NSString *pid) { return [fixtureBase stringByAppendi
 static NSString *HexDigest(NSData *data) { return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]; }
 static NSString *T(NSString *english, NSString *japanese) { (void)japanese; return english; }
 static BOOL AnyOn(NSArray *rows) { return rows.count > 0; } /* All test entries are enabled. */
-''' + function + package_selection + build_view + retire_marker + exclude + r'''
+''' + function + package_selection + build_view + retire_marker + exclude + commit_profiles + r'''
 static void writeFixture(NSString *root, NSString *relative, NSString *text) {
     NSString *path = [root stringByAppendingPathComponent:relative];
     assert([NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
@@ -295,6 +307,24 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert([skyrim_mods_exclude_failed_arabic_text(view) isEqual:game]);
     assert(!launchPackageIds.count && !launchHasPackages && !launchSetup);
     puts("Arabic fallback keeps the remaining package view PASS");
+
+    NSDictionary *oldMesh = @{@"id":@"old", @"on":@YES};
+    NSDictionary *ordinaryOne = @{@"id":@"first", @"on":@YES};
+    NSDictionary *ordinaryTwo = @{@"id":@"last", @"on":@NO};
+    NSMutableDictionary *one = [@{@"id":@"target", @"packages":@[ordinaryOne, oldMesh, ordinaryTwo]} mutableCopy];
+    NSMutableDictionary *two = [@{@"id":@"other", @"packages":@[oldMesh, ordinaryTwo]} mutableCopy];
+    fixtureProfiles = [NSMutableArray arrayWithArray:@[one, two]];
+    NSSet *retired = [NSSet setWithObject:@"old"];
+    assert(!MeshCommitProfiles(retired, @"new", @"deleted"));
+    fixtureCanSave = NO;
+    assert(!MeshCommitProfiles(retired, @"new", @"target"));
+    assert(([one[@"packages"] isEqual:@[ordinaryOne, oldMesh, ordinaryTwo]]));
+    assert(([two[@"packages"] isEqual:@[oldMesh, ordinaryTwo]]));
+    fixtureCanSave = YES;
+    assert(MeshCommitProfiles(retired, @"new", @"target"));
+    assert(([one[@"packages"] isEqual:@[@{@"id":@"new", @"on":@YES}, ordinaryOne, ordinaryTwo]]));
+    assert(([two[@"packages"] isEqual:@[ordinaryTwo]]));
+    puts("Mesh profile publication and rollback PASS");
     puts("startup profile-only changes PASS");
 } }
 ''')
@@ -311,6 +341,7 @@ int main(int argc, char **argv) { @autoreleasepool {
                 check=True, timeout=60)
             result = subprocess.run([str(binary), tmp], check=True, text=True, capture_output=True, timeout=15)
             self.assertIn("Arabic fallback keeps the remaining package view PASS", result.stdout)
+            self.assertIn("Mesh profile publication and rollback PASS", result.stdout)
             self.assertIn("startup profile-only changes PASS", result.stdout)
             if "selection SKIP:" in result.stdout:
                 print("Foundation case-sensitive selection SKIP: case-insensitive volume; other startup contracts passed")
