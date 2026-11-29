@@ -447,9 +447,9 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 - (void)checkAdditionalAppLanguages {
     NSString *languageRow = @"App language";
     for (NSArray<NSString *> *choice in @[
-        @[@"العربية", @"لغة التطبيق", @"نص اللعبة — بعد إعادة التشغيل"],
-        @[@"Español", @"Idioma de la app", @"Texto del juego — tras reiniciar"],
-        @[@"Français", @"Langue de l’app", @"Texte du jeu — après redémarrage"]]) {
+        @[@"العربية", @"لغة التطبيق", @"نص اللعبة — بعد إعادة التشغيل", @"الوضع الخفيف"],
+        @[@"Español", @"Idioma de la app", @"Texto del juego — tras reiniciar", @"Modo ligero"],
+        @[@"Français", @"Langue de l’app", @"Texte du jeu — après redémarrage", @"Mode léger"]]) {
         [[self findRow:languageRow] tap];
         [self.app.buttons[choice[0]] tap];
         languageRow = choice[1];
@@ -465,6 +465,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
             [self capture:@"settings-language-arabic"];
         }
         XCTAssertTrue([self findRow:choice[2]].staticTexts[@"English"].exists);
+        XCTAssertTrue([self findRow:choice[3]].exists);
     }
     [[self findRow:languageRow] tap];
     [self.app.buttons[@"English"] tap];

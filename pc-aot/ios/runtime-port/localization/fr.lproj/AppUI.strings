@@ -630,3 +630,4 @@
 "Turn off and delete" = "Désactiver et supprimer la copie";
 "Turned off. Fully close and reopen the app to apply." = "Option désactivée. Fermez complètement l’app puis rouvrez-la pour appliquer le changement.";
 "Hide touch controls with a controller" = "Masquer les commandes tactiles quand une manette est connectée";
+"Could not verify the MOD archives or save the exclusion list. The optimized meshes were not used." = "Impossible de vérifier les archives des mods ou d’enregistrer la liste des exclusions. Les maillages d’origine ont été utilisés pour ce lancement.";
