@@ -549,6 +549,13 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertTrue([self findRow:@"Render height"].staticTexts[@"540p · Restart to apply"].exists);
     [[self findRow:@"Render height"] tap];
     [self.app.buttons[@"Keep current"] tap];
+    XCTAssertTrue([self findRow:@"Lightweight mode"].staticTexts[@"Off"].exists);
+    [[self findRow:@"Lightweight mode"] tap];
+    XCTAssertTrue(self.app.buttons[@"Maximum (large quality loss)"].exists);
+    XCTAssertFalse(self.app.buttons[@"Maximum + experimental (may break the picture)"].exists);
+    [self.app.buttons[@"Cancel"] tap];
+    XCTAssertTrue([self findRow:@"Load fewer cells (experimental)"].staticTexts[@"Off"].exists);
+    [self capture:@"settings-lightweight"];
     [[self findRow:@"Sample water rendering"] tap];
     XCUIElement *waterProbe = self.app.alerts[@"Sample water rendering"];
     XCTAssertTrue([waterProbe waitForExistenceWithTimeout:5]);
@@ -582,6 +589,10 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self openHub];
     XCTAssertTrue(self.app.staticTexts[@"No MODs yet"].exists);
     [self capture:@"empty-hub"];
+    XCTAssertTrue([self findRow:@"Optimize meshes"].staticTexts[@"Off"].exists);
+    XCUIElement *merge = [self findRow:@"Merge same-material shapes (experimental)"].switches.firstMatch;
+    XCTAssertEqualObjects([merge.value description], @"0");
+    [self capture:@"settings-mesh-optimization"];
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
     [self findRow:@"SkyUI 5.1 trial"];
     XCUIElement *trialToggle = self.app.switches[@"mod-skyui-trial"];

@@ -666,7 +666,7 @@ void skyrim_mobile_render_size(int *width, int *height) {
     skyrim_mobile_landscape_size(width, height);
     int selected = renderTrial720 ? trialHeight : [startup[@"resolution"] intValue];
     const int cap = skyrim_light_render_height_cap();
-    int target = selected > cap && cap ? cap : selected;
+    const int target = cap && selected > cap ? cap : selected;
     if (!selected && !cap) return;
     int w = 0, h = 0;
     if (renderRecovery || !skyrim_ios_window_pixel_size(&w, &h)) {

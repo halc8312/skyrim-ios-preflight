@@ -190,18 +190,20 @@ class OffPathAndWiringTests(unittest.TestCase):
         # Build 46: an active mode takes priority over the graphics rows and presets, so nothing is exempted.
         self.assertNotIn('skyrim_light_exempt(', source)
 
-    def test_render_size_cap_is_read_time_only_and_absent_when_the_mode_is_off(self):
+    def test_render_size_cap_preserves_the_off_path_and_matches_the_one_shot_override(self):
         source = text(PORT / 'mobile_ui.m')
-        size = source[source.index('void skyrim_mobile_render_size('):source.index('int skyrim_mobile_graphics_changed')]
-        # The cap block runs only with a non-zero cap (mode 0 -> 0) and touches neither *width/*height nor renderWidth/Height.
-        block = size[:size.index('int selected =')]
-        self.assertIn('const int cap = skyrim_light_render_height_cap();\n    if (cap) {', block)
-        self.assertIn('skyrim_light_set_render_size_cap(', block)
-        for forbidden in ('*width =', '*height =', 'renderWidth', 'renderHeight', 'integerINI', 'addINI'):
-            self.assertNotIn(forbidden, block)
-        # What follows the cap block is the code of build 24, unchanged.
-        self.assertTrue(size[size.index('int selected ='):].startswith('int selected = [startup[@"resolution"] intValue];\n    if (!selected) return;'))
-        # Nothing in lightweight mode feeds the ini[] list that is written to SkyrimPrefs.ini.
+        size = source[source.index('void skyrim_mobile_render_size('):source.index('int skyrim_mobile_render_override')]
+        self.assertIn('renderTrial720 ? trialHeight :', size)
+        self.assertIn('if (!selected && !cap) return;', size)
+        self.assertIn('const int target = cap && selected > cap ? cap : selected;', size)
+        self.assertIn('skyrim_mobile_choose_render_size(w, h, target, &renderWidth, &renderHeight)', size)
+        self.assertIn('skyrim_mobile_choose_render_size(*width, *height, target, &renderWidth, &renderHeight)', size)
+        # Keep current lets the INI shim cap the original profile values. An explicit
+        # choice is capped before publishing a single pair to INI and D3D9.
+        keep_current = size[size.index('    if (!selected) {'):size.index('    if (!skyrim_mobile_choose_render_size(w, h, target')]
+        self.assertIn('skyrim_light_set_render_size_cap(capWidth, capHeight);', keep_current)
+        self.assertNotIn('renderWidth', keep_current)
+        self.assertNotIn('integerINI', size)
         self.assertNotIn('lightweight', assembly(source))
         self.assertIn('lightweight=%d\\n",iniCount,renderWidth,renderHeight,skyrim_light_mode())', source)
 
@@ -209,7 +211,7 @@ class OffPathAndWiringTests(unittest.TestCase):
         source = text(PORT / 'mobile_ui.m')
         rows = source[source.index('static NSArray<NSDictionary *> *graphicsRows(void) {'):source.index('/* Lightweight mode: its own row')]
         self.assertNotIn('lightweight', rows)
-        self.assertIn('section==2 ? graphicsRows().count+3 :', source)
+        self.assertIn('section==2 ? graphicsRows().count+5 :', source)
         self.assertIn('if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+1) return lightweightRow();', source)
         # The fifth step (Maximum + experimental) froze the game after loading on a device; no screen path selects mode 4.
         self.assertIn('@"values":@[@0,@1,@2,@3], @"default":@0', source)

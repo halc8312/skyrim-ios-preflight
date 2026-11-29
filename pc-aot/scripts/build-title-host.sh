@@ -133,6 +133,9 @@ PY
   run_validation python3 -m unittest discover -s tests -p 'test_mod_fuz.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_mod_racemenu_preset.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_mod_archive.py' -v
+  run_validation python3 -m unittest discover -s tests -p 'test_lightweight.py' -v
+  run_validation python3 -m unittest discover -s tests -p 'test_mesh_opt*.py' -v
+  run_validation python3 -m unittest discover -s tests -p 'test_mesh_pack.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_mod_optimize.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_mod_libarchive.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_diagnostic_upload.py' -v
