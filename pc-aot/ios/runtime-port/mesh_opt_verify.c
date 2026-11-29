@@ -111,9 +111,13 @@ static int vdata(const uint8_t *p, size_t n, VData *d) {
     adv(&c, 6);
     d->nt = rd16(&c);
     adv(&c, 4);
-    if (rd8(&c) != 1) return -1;
-    d->tri = c.o;
-    adv(&c, (size_t)d->nt * 6);
+    if (rd8(&c)) {
+        d->tri = c.o;
+        adv(&c, (size_t)d->nt * 6);
+    } else {
+        d->tri = 0;                 /* a shape without a triangle list draws nothing here */
+        d->nt = 0;
+    }
     d->groups_off = c.o;
     d->ngroups = rd16(&c);
     for (uint32_t g = 0; !c.bad && g < d->ngroups; ++g) adv(&c, (size_t)rd16(&c) * 2);
