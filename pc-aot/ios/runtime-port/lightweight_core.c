@@ -19,13 +19,16 @@
 typedef struct {
     const char *section, *key;
     int dir;
-    double light, lighter, maximum, exe_default;
+    double light, lighter, maximum, trial, exe_default;
     int exempt;                    /* startup only */
     atomic_int logged_read, changed, logged_write, last_valid, unreadable;
     atomic_uint_least64_t last_bits;
 } LightKey;
 
-#define K(s, k, d, a, b, c, e) { s, k, d, a, b, c, e, 0, 0, 0, 0, 0, 0, 0 }
+/* K: mode 4 uses the same limit as mode 3. T: mode 4 only (the trial keys change the
+ * game's own render path, so they are kept apart from mode 3). */
+#define K(s, k, d, a, b, c, e) { s, k, d, a, b, c, c, e, 0, 0, 0, 0, 0, 0, 0 }
+#define T(s, k, d, x, e) { s, k, d, NA, NA, NA, x, e, 0, 0, 0, 0, 0, 0, 0 }
 static LightKey table[] = {
     K("Display", "bShadowsOnGrass", -1, 0, 0, 0, 1),
     K("Display", "bTreesReceiveShadows", -1, 0, 0, 0, 0),
@@ -54,7 +57,6 @@ static LightKey table[] = {
     K("Decals", "uMaxSkinDecals", -1, 20, 10, 0, 35),
     K("Decals", "uMaxSkinDecalPerActor", -1, 10, 5, 0, 20),
     K("Imagespace", "bDoDepthOfField", -1, NA, 0, 0, 1),
-    K("Display", "bDrawShadows", -1, NA, NA, 0, 1),
     K("Display", "iShadowMode", -1, NA, NA, 0, 3),
     K("Display", "fInteriorShadowDistance", -1, NA, NA, 1, 3000),
     K("Display", "bFXAAEnabled", -1, NA, NA, 0, 0),
@@ -74,19 +76,74 @@ static LightKey table[] = {
     K("TerrainManager", "fBlockLevel1Distance", -1, NA, NA, 16000, 32768),
     K("TerrainManager", "fBlockMaximumDistance", -1, NA, NA, 50000, 100000),
     K("TerrainManager", "fTreeLoadDistance", -1, NA, NA, 6000, 25000),
+    K("Display", "iBlurDeferredShadowMask", -1, 3, 1, 0, 5),
+    K("Display", "fShadowLODRange", -1, NA, NA, 100, 200),
+    K("Display", "fShadowLODDefaultStartFade", -1, NA, NA, 100, 200),
+    K("Water", "uMaxExteriorWaterReflections", -1, NA, 1, 1, 2),
+    K("Water", "uMaxInteriorWaterReflections", -1, NA, 2, 1, 4),
+    K("Water", "iWaterBlurAmount", -1, NA, NA, 0, 1),
+    K("Water", "bUseCubeMapReflections", -1, NA, NA, 0, 1),
+    K("Water", "bUseWaterDepth", -1, NA, NA, 0, 1),
+    K("Display", "bUseRefractionShader", -1, NA, NA, 0, 1),
+    K("Weather", "bPrecipitation", -1, NA, NA, 0, 1),
+    K("ScreenSplatter", "bBloodSplatterEnabled", -1, NA, NA, 0, 1),
+    K("Display", "fSpecularLODStartFade", -1, NA, 400, 200, 0),
+    K("Display", "fEnvMapLOD1", -1, NA, 1000, 500, 1500),
+    K("Display", "fEnvMapLOD2", -1, NA, 1200, 800, 1800),
+    K("Display", "fEyeEnvMapLOD1", -1, NA, NA, 200, 500),
+    K("Display", "fEyeEnvMapLOD2", -1, NA, NA, 400, 800),
+    K("Display", "fSkinnedDecalLOD1", -1, NA, NA, 250, 500),
+    K("Display", "fSkinnedDecalLOD2", -1, NA, NA, 400, 800),
+    K("Display", "fDecalLOD0", -1, NA, NA, 125, 800),
+    K("Display", "fMeshLODLevel1FadeTreeDistance", -1, NA, NA, 1600, 2844),
+    K("Display", "fMeshLODLevel2FadeTreeDistance", -1, NA, NA, 1200, 2048),
+    K("Display", "fLeafAnimDampenDistStart", -1, NA, 2400, 1200, 3600),
+    K("Display", "fLeafAnimDampenDistEnd", -1, NA, 3200, 1800, 4600),
+    K("Trees", "bEnableTreeAnimations", -1, NA, NA, 0, 1),
+    K("Grass", "iGrassCellRadius", -1, NA, NA, 1, 2),
+    K("General", "fFlickeringLightDistance", -1, NA, 512, 256, 1024),
+    K("Display", "fLightLODRange", -1, NA, NA, 250, 500),
+    K("HeadTracking", "iUpdateActorsPerFrame", -1, NA, NA, 3, 10),
+    /* Trial keys (mode 4 only): each changes the game's own render path. */
+    T("Display", "bDeferredShadows", -1, 0, 1),
+    T("Display", "bFloatPointRenderTarget", -1, 0, 1),
+    T("Display", "bImageSpaceEffects", -1, 0, 1),
+    T("Display", "bSimpleLighting", +1, 1, 0),
+    /* Render size: the limit is set at startup from the device's screen (see
+     * skyrim_light_set_render_size_cap); NA until then. These two are read by
+     * the game from SkyrimPrefs.ini like any other key; nothing is written. */
+    K("Display", "iSize W", -1, NA, NA, NA, NA),
+    K("Display", "iSize H", -1, NA, NA, NA, NA),
 };
 #undef K
+#undef T
 #define KEYS (sizeof table / sizeof table[0])
 
 static atomic_int mode_value;
+static atomic_int size_cap_w, size_cap_h;      /* 0 = none */
+
+void skyrim_light_set_render_size_cap(int width, int height) {
+    atomic_store_explicit(&size_cap_w, width > 0 && width < 100000 ? width : 0, memory_order_relaxed);
+    atomic_store_explicit(&size_cap_h, height > 0 && height < 100000 ? height : 0, memory_order_relaxed);
+}
 
 void skyrim_light_set_mode(int mode) {
-    atomic_store_explicit(&mode_value, mode >= 1 && mode <= 3 ? mode : 0, memory_order_relaxed);
+    atomic_store_explicit(&mode_value, mode >= 1 && mode <= 4 ? mode : 0, memory_order_relaxed);
 }
 int skyrim_light_mode(void) { return atomic_load_explicit(&mode_value, memory_order_relaxed); }
 
+/* Highest rendering height the mode allows (0 = no limit). */
+int skyrim_light_render_height_cap(void) {
+    static const int cap[] = {0, 900, 720, 540, 540};
+    return cap[skyrim_light_mode()];
+}
+
 static double limit_for(const LightKey *k, int mode) {
-    return mode == 1 ? k->light : mode == 2 ? k->lighter : k->maximum;
+    if (!strcmp(k->key, "iSize W") || !strcmp(k->key, "iSize H")) {
+        const int v = atomic_load_explicit(k->key[6] == 'W' ? &size_cap_w : &size_cap_h, memory_order_relaxed);
+        return v > 0 ? (double)v : NAN;
+    }
+    return mode == 1 ? k->light : mode == 2 ? k->lighter : mode == 3 ? k->maximum : k->trial;
 }
 
 static LightKey *find(const char *section, const char *key) {
@@ -128,6 +185,14 @@ static const char *base_name(const char *file) {
     return !strcasecmp(base, "Skyrim.ini") ? "ini" : "prefs";
 }
 
+/* Key name for logs: the allowlist takes letters and digits only ("iSize W" -> "iSizeW"). */
+static void log_name(const LightKey *k, char *out, size_t size) {
+    size_t n = 0;
+    for (const char *p = k->key; *p && n + 1 < size; ++p)
+        if (*p != ' ') out[n++] = *p;
+    out[n] = 0;
+}
+
 static void format_value(const LightKey *k, double v, char *buf, size_t size) {
     if (k->key[0] == 'f') snprintf(buf, size, "%.4f", v);
     else snprintf(buf, size, "%d", (int)lround(v));
@@ -153,15 +218,17 @@ const char *skyrim_light_read(const char *file, const char *section, const char 
     } else {
         original = k->exe_default;
         from_default = 1;
+        if (isnan(original)) return NULL;              /* no known default: never invent a value */
     }
     const double lighter = k->dir < 0 ? fmin(original, limit) : fmax(original, limit);
     const int same = fabs(lighter - original) < 1e-9;
     if (!atomic_exchange_explicit(&k->logged_read, 1, memory_order_relaxed)) {
-        char to[48];
+        char to[48], name[40];
+        log_name(k, name, sizeof name);
         if (same) snprintf(to, sizeof to, "same");
         else format_value(k, lighter, to, sizeof to);
         fprintf(stderr, "IOS_LIGHT read file=%s section=%s key=%s from=%.4f src=%s to=%s\n", base_name(file), k->section,
-                k->key, original, from_default ? "default" : "ini", to);
+                name, original, from_default ? "default" : "ini", to);
     }
     if (same) return NULL;
     format_value(k, lighter, buf, size);
@@ -185,15 +252,18 @@ int skyrim_light_write_is_echo(const char *file, const char *section, const char
     double handed_out;
     memcpy(&handed_out, &bits, sizeof handed_out);
     if (fabs(written - handed_out) >= 1e-3) return 0;
-    if (!atomic_exchange_explicit(&k->logged_write, 1, memory_order_relaxed))
-        fprintf(stderr, "IOS_LIGHT write_kept section=%s key=%s\n", k->section, k->key);
+    if (!atomic_exchange_explicit(&k->logged_write, 1, memory_order_relaxed)) {
+        char name[40];
+        log_name(k, name, sizeof name);
+        fprintf(stderr, "IOS_LIGHT write_kept section=%s key=%s\n", k->section, name);
+    }
     return 1;
 }
 
 void skyrim_light_log_summary(void) {
     const int mode = skyrim_light_mode();
     unsigned keys = 0, read = 0, changed = 0, exempt = 0;
-    char unread[1200];
+    char unread[3000];
     size_t used = 0;
     unread[0] = 0;
     for (size_t i = 0; i < KEYS; ++i) {
@@ -202,8 +272,11 @@ void skyrim_light_log_summary(void) {
         if (isnan(limit_for(k, mode))) continue;
         ++keys;
         if (atomic_load_explicit(&k->logged_read, memory_order_relaxed)) ++read;
-        else if (used + strlen(k->key) + 2 < sizeof unread)
-            used += (size_t)snprintf(unread + used, sizeof unread - used, "%s%s", used ? "," : "", k->key);
+        else if (used + strlen(k->key) + 2 < sizeof unread) {
+            char name[40];
+            log_name(k, name, sizeof name);
+            used += (size_t)snprintf(unread + used, sizeof unread - used, "%s%s", used ? "," : "", name);
+        }
         if (atomic_load_explicit(&k->changed, memory_order_relaxed)) ++changed;
     }
     if (!mode) { keys = read = changed = 0; unread[0] = 0; }

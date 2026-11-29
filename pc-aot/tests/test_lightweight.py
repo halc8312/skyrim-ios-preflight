@@ -87,7 +87,11 @@ class CoreTests(unittest.TestCase):
         for line in ('IOS_GRAPHICS override_count=27 resolution=956x440',
                      'IOS_GRAPHICS override_count=27 resolution=956x440 lightweight=0',
                      'IOS_GRAPHICS override_count=0 resolution=0x0 lightweight=3',
+                     'IOS_GRAPHICS override_count=0 resolution=0x0 lightweight=4',
                      'IOS_DIAG_SETTING key=19 value=2',
+                     'IOS_LIGHT read file=prefs section=Display key=iSizeH from=1206.0000 src=ini to=540',
+                     'IOS_LIGHT read file=prefs section=ScreenSplatter key=bBloodSplatterEnabled from=1.0000 src=default to=0',
+                     'IOS_LIGHT summary mode=4 keys=80 read=70 changed=60 exempt=0 unread=' + ','.join(['bSimpleLighting'] * 100),
                      'IOS_LIGHT read file=prefs section=Display key=fShadowDistance from=8000.0000 src=ini to=3000.0000',
                      'IOS_LIGHT read file=ini section=Grass key=iMinGrassSize from=20.0000 src=default to=40',
                      'IOS_LIGHT read file=prefs section=Water key=iWaterReflectWidth from=512.0000 src=default to=same',
@@ -96,13 +100,15 @@ class CoreTests(unittest.TestCase):
                      'IOS_LIGHT summary mode=0 keys=0 read=0 changed=0 exempt=0 unread='):
             with self.subTest(line=line):
                 schema.line(line)
-        for line in ('IOS_GRAPHICS override_count=27 resolution=956x440 lightweight=4',
+        for line in ('IOS_GRAPHICS override_count=27 resolution=956x440 lightweight=5',
                      'IOS_GRAPHICS override_count=27 resolution=956x440 lightweight=1 extra=1',
                      'IOS_DIAG_SETTING key=20 value=1',
+                     'IOS_LIGHT read file=prefs section=Display key=iSize H from=1206.0000 src=ini to=540',
+                     'IOS_LIGHT summary mode=5 keys=1 read=1 changed=1 exempt=0 unread=',
+                     'IOS_LIGHT summary mode=4 keys=1 read=1 changed=1 exempt=0 unread=' + ','.join(['bSimpleLighting'] * 102),
                      'IOS_LIGHT read file=other section=Display key=x from=1.0000 src=ini to=1',
                      'IOS_LIGHT read file=prefs section=Display key=fShadowDistance from=8000.0000 src=ini to=/private/path',
                      'IOS_LIGHT write_kept section=Display key=a/b',
-                     'IOS_LIGHT summary mode=4 keys=1 read=1 changed=1 exempt=0 unread=',
                      'IOS_LIGHT summary mode=1 keys=1 read=1 changed=1 exempt=0 unread=/etc/passwd',
                      'IOS_LIGHT secret=1'):
             with self.subTest(line=line):
@@ -175,13 +181,26 @@ class OffPathAndWiringTests(unittest.TestCase):
             if shown.returncode == 0:
                 self.assertEqual(mine, assembly(shown.stdout.decode('utf-8').replace('\r\n', '\n')))
 
-    def test_mode_and_exemptions_are_set_after_the_overrides_and_only_from_the_startup_value(self):
+    def test_mode_is_set_after_the_overrides_and_only_from_the_startup_value(self):
         source = text(PORT / 'mobile_ui.m')
         init = source[source.index('void skyrim_mobile_initialize('):source.index('static BOOL applyGameLanguageProfile')]
         self.assertLess(init.index(ASSEMBLY_END), init.index('skyrim_light_set_mode('))
-        self.assertLess(init.index('skyrim_light_set_mode('), init.index('skyrim_light_exempt(ini[i].section, ini[i].key)'))
         self.assertIn('startup[@"lightweight"]', init)
         self.assertEqual(source.count('skyrim_light_set_mode('), 1)
+        # Build 46: an active mode takes priority over the graphics rows and presets, so nothing is exempted.
+        self.assertNotIn('skyrim_light_exempt(', source)
+
+    def test_render_size_cap_is_read_time_only_and_absent_when_the_mode_is_off(self):
+        source = text(PORT / 'mobile_ui.m')
+        size = source[source.index('void skyrim_mobile_render_size('):source.index('int skyrim_mobile_graphics_changed')]
+        # The cap block runs only with a non-zero cap (mode 0 -> 0) and touches neither *width/*height nor renderWidth/Height.
+        block = size[:size.index('int selected =')]
+        self.assertIn('const int cap = skyrim_light_render_height_cap();\n    if (cap) {', block)
+        self.assertIn('skyrim_light_set_render_size_cap(', block)
+        for forbidden in ('*width =', '*height =', 'renderWidth', 'renderHeight', 'integerINI', 'addINI'):
+            self.assertNotIn(forbidden, block)
+        # What follows the cap block is the code of build 24, unchanged.
+        self.assertTrue(size[size.index('int selected ='):].startswith('int selected = [startup[@"resolution"] intValue];\n    if (!selected) return;'))
         # Nothing in lightweight mode feeds the ini[] list that is written to SkyrimPrefs.ini.
         self.assertNotIn('lightweight', assembly(source))
         self.assertIn('lightweight=%d\\n",iniCount,renderWidth,renderHeight,skyrim_light_mode())', source)
@@ -192,7 +211,7 @@ class OffPathAndWiringTests(unittest.TestCase):
         self.assertNotIn('lightweight', rows)
         self.assertIn('section==2 ? graphicsRows().count+2 :', source)
         self.assertIn('if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+1) return lightweightRow();', source)
-        self.assertIn('@"values":@[@0,@1,@2,@3], @"default":@0', source)
+        self.assertIn('@"values":@[@0,@1,@2,@3,@4], @"default":@0', source)
         self.assertIn('[lightweightRow()[@"values"] containsObject:@(value(@"lightweight",0))]', source)
         self.assertIn('"game_text", "game_voices", "lightweight"}', source)
         # The presets still pair graphicsRows() with their tuples by position.

@@ -19,12 +19,21 @@
 extern "C" {
 #endif
 
-/* 0 off, 1 light, 2 lighter, 3 maximum. Anything else is treated as 0. Startup only. */
+/* 0 off, 1 light, 2 lighter, 3 maximum, 4 maximum + trial keys. Anything else is
+ * treated as 0. Startup only. */
 void skyrim_light_set_mode(int mode);
 int skyrim_light_mode(void);
 
-/* The player chose this key explicitly in the graphics rows: never touch it.
- * Unknown keys are ignored. Startup only. */
+/* The render size the game may use at most (set once at startup by the app from the
+ * screen size and skyrim_light_render_height_cap; 0 = no limit). The game's reads of
+ * iSize W / iSize H are lowered to it, never written to the ini. */
+void skyrim_light_set_render_size_cap(int width, int height);
+
+/* Highest render height the mode allows: 0 (no limit) off, 900, 720, 540, 540. */
+int skyrim_light_render_height_cap(void);
+
+/* Keep this key as the player has it. No longer called by the app (an active mode
+ * takes priority over the graphics rows and presets); kept for tests. Startup only. */
 void skyrim_light_exempt(const char *section, const char *key);
 
 /* The game read `key` of `section` from `file` (a Windows or host path; only
