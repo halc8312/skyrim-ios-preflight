@@ -566,7 +566,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [[self findRow:@"Lightweight mode"] tap];
     XCTAssertTrue(self.app.buttons[@"Maximum (large quality loss)"].exists);
     XCTAssertFalse(self.app.buttons[@"Maximum + experimental (may break the picture)"].exists);
-    [self.app.buttons[@"Cancel"] tap];
+    [self.app.buttons[@"Off"] tap];
+    XCTAssertTrue([self findRow:@"Lightweight mode"].staticTexts[@"Off"].exists);
     XCTAssertTrue([self findRow:@"Load fewer cells (experimental)"].staticTexts[@"Off"].exists);
     [self capture:@"settings-lightweight"];
     [[self findRow:@"Sample water rendering"] tap];
