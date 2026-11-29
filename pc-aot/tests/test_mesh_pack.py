@@ -49,7 +49,7 @@ class MeshPackTests(unittest.TestCase):
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
         subprocess.run([cc, *flags, '-I', str(PORT), str(ROOT / 'tests/native/mesh_pack_cli.c'), str(PORT / 'mesh_pack.c'),
                         str(PORT / 'bsa_classic.c'), str(PORT / 'mesh_opt_core.c'), str(PORT / 'mesh_opt_verify.c'),
-                        *zlib_flags(cc), '-lm', '-o', str(cls.cli)], check=True, capture_output=True, text=True, timeout=240)
+                        *zlib_flags(cc), '-lm', '-o', str(cls.cli)], check=True, timeout=240)
 
     @classmethod
     def tearDownClass(cls):
@@ -134,7 +134,7 @@ class MeshPackTests(unittest.TestCase):
         subprocess.run([cc, '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
                         str(ROOT / 'tests/native/deploy_exclude_driver.c'), str(PORT / 'mod_deploy.c'),
                         str(PORT / 'mod_plugins.c'), str(PORT / 'mod_archive.c'), *zlib_flags(cc),
-                        '-o', str(driver)], check=True, capture_output=True, text=True, timeout=120)
+                        '-o', str(driver)], check=True, timeout=120)
         d = self.folder()
         game = d / 'game'
         (game / 'Data').mkdir(parents=True)

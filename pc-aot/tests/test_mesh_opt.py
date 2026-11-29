@@ -43,8 +43,8 @@ class NativeTests(unittest.TestCase):
             if os.getenv('SKYRIM_TEST_SANITIZERS') == '1':
                 flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
             subprocess.run([cc, *flags, '-I', str(PORT), str(PORT / 'mesh_opt_core.c'),
-                            str(ROOT / 'tests/native/test_mesh_opt_core.c'), '-lm', '-o', str(binary)],
-                           check=True, capture_output=True, text=True, timeout=120)
+                            str(ROOT / 'tests/native/test_mesh_opt_core.c'), '-lm', '-pthread', '-o', str(binary)],
+                           check=True, timeout=120)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('mesh_opt_core=PASS', result.stdout)
@@ -137,7 +137,7 @@ class WalkerTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix='meshopt-lib-')
         so = Path(cls.tmp.name) / 'libmeshopt.so'
         subprocess.run([cc, '-std=c11', '-O2', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
-                        str(PORT / 'mesh_opt_core.c'), '-lm', '-o', str(so)], check=True, capture_output=True, text=True)
+                        str(PORT / 'mesh_opt_core.c'), '-lm', '-pthread', '-o', str(so)], check=True)
         cls.lib = ctypes.CDLL(str(so))
         cls.lib.skyrim_meshopt_nif.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint, ctypes.POINTER(Stats)]
 

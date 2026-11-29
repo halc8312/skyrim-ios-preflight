@@ -2,6 +2,7 @@
 #include "mesh_opt_core.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,17 +13,15 @@
 
 static float cache_score_table[CACHE];
 static float valence_score_table[MAX_VALENCE_TABLE];
-static int tables_ready;
+static pthread_once_t score_tables_once = PTHREAD_ONCE_INIT;
 
 static void make_tables(void) {
-    if (tables_ready) return;
     for (int i = 0; i < CACHE; ++i) {
         if (i < 3) cache_score_table[i] = 0.75f;
         else cache_score_table[i] = (float)pow(1.0 - (double)(i - 3) / (double)(CACHE - 3), 1.5);
     }
     for (int i = 0; i < MAX_VALENCE_TABLE; ++i)
         valence_score_table[i] = i ? (float)(2.0 * pow((double)i, -0.5)) : 0.0f;
-    tables_ready = 1;
 }
 
 static float vertex_score(int cache_pos, int active) {
@@ -72,7 +71,7 @@ int skyrim_meshopt_reorder(uint16_t *tris, size_t n, size_t nv) {
     const size_t m = n * 3;
     for (size_t i = 0; i < m; ++i)
         if (tris[i] >= nv) return -1;
-    make_tables();
+    if (pthread_once(&score_tables_once, make_tables) != 0) return -1;
 
     uint32_t *start = calloc(nv + 1, sizeof *start);
     uint32_t *list = malloc(m * sizeof *list);
@@ -555,13 +554,12 @@ static int geom_weld(Geom *g, SkyrimMeshoptStats *st) {
     table = malloc(cap * sizeof *table);
     if (!table) goto done;
     for (size_t i = 0; i < cap; ++i) table[i] = 0xFFFFFFFFu;
-    size_t uniq = 0;
     for (size_t v = 0; v < nv; ++v) {
         uint64_t h = 1469598103934665603ull;
         for (size_t k = 0; k < row; ++k) { h ^= rows[v * row + k]; h *= 1099511628211ull; }
         size_t slot = (size_t)(h & (cap - 1));
         for (;;) {
-            if (table[slot] == 0xFFFFFFFFu) { table[slot] = (uint32_t)v; map[v] = (uint32_t)v; ++uniq; break; }
+            if (table[slot] == 0xFFFFFFFFu) { table[slot] = (uint32_t)v; map[v] = (uint32_t)v; break; }
             if (!memcmp(rows + (size_t)table[slot] * row, rows + v * row, row)) { map[v] = table[slot]; break; }
             slot = (slot + 1) & (cap - 1);
         }

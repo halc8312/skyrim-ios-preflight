@@ -68,8 +68,8 @@ class Base(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix='meshopt2-')
         so = Path(cls.tmp.name) / 'libm.so'
         subprocess.run([cc, '-std=c11', '-O2', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
-                        str(PORT / 'mesh_opt_core.c'), str(PORT / 'mesh_opt_verify.c'), '-lm', '-o', str(so)],
-                       check=True, capture_output=True, text=True)
+                        str(PORT / 'mesh_opt_core.c'), str(PORT / 'mesh_opt_verify.c'), '-lm', '-pthread', '-o', str(so)],
+                       check=True)
         lib = ctypes.CDLL(str(so))
         lib.skyrim_meshopt_nif_ex.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p),
                                               ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(Stats)]

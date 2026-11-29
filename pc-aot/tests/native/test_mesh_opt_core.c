@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "mesh_opt_core.h"
 
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -117,7 +120,33 @@ static void test_nif_rejects_garbage(void) {
     }
 }
 
+enum { PARALLEL_WORKERS = 4, PARALLEL_GRID = 16 };
+static atomic_uint workers_ready;
+static atomic_bool start_parallel;
+
+static void *reorder_on_worker(void *data) {
+    uint16_t *tris = data;
+    const size_t count = make_grid(tris, PARALLEL_GRID, PARALLEL_GRID);
+    atomic_fetch_add_explicit(&workers_ready, 1, memory_order_release);
+    while (!atomic_load_explicit(&start_parallel, memory_order_acquire)) sched_yield();
+    CHECK(skyrim_meshopt_reorder(tris, count, PARALLEL_GRID * PARALLEL_GRID) == 0);
+    return NULL;
+}
+
+static void test_parallel_first_reorder(void) {
+    pthread_t workers[PARALLEL_WORKERS];
+    uint16_t tris[PARALLEL_WORKERS][PARALLEL_GRID * PARALLEL_GRID * 6];
+    for (size_t i = 0; i < PARALLEL_WORKERS; ++i)
+        CHECK(pthread_create(&workers[i], NULL, reorder_on_worker, tris[i]) == 0);
+    while (atomic_load_explicit(&workers_ready, memory_order_acquire) != PARALLEL_WORKERS) sched_yield();
+    atomic_store_explicit(&start_parallel, 1, memory_order_release);
+    for (size_t i = 0; i < PARALLEL_WORKERS; ++i) CHECK(pthread_join(workers[i], NULL) == 0);
+    size_t bytes = (PARALLEL_GRID - 1) * (PARALLEL_GRID - 1) * 6 * sizeof(uint16_t);
+    for (size_t i = 1; i < PARALLEL_WORKERS; ++i) CHECK(memcmp(tris[0], tris[i], bytes) == 0);
+}
+
 int main(void) {
+    test_parallel_first_reorder();
     test_grid_and_shuffle();
     test_random_meshes();
     test_invalid_input();
