@@ -814,6 +814,14 @@ NSString* SkyrimMetalPhoneContentionResultText(NSDictionary* comparison) {
                 (unsigned long)prefetchPending, (unsigned long)measured]];
         }
     }
+    id timeout = control[@"timeout_lifetime"];
+    if ([timeout isKindOfClass:NSDictionary.class] && [timeout[@"schema"] isEqual:@1]) {
+        NSString* timeoutStatus = timeout[@"status"];
+        if ([timeoutStatus isEqual:@"passed"])
+            [lines addObject:@"\nMetal 4のタイムアウト後の解放：確認済み"];
+        else if ([timeoutStatus isEqual:@"failed"])
+            [lines addObject:@"\nMetal 4のタイムアウト後の解放：確認が必要"];
+    }
     return [lines componentsJoinedByString:@"\n"];
 }
 

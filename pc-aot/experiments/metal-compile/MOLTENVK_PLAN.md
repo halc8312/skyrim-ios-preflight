@@ -138,6 +138,17 @@ update; the rejected GPU admission changes remain excluded.
   ASan/UBSan controls passed; run12 additionally passed Mac normal, ASan/UBSan
   and Darwin TSan, with empty stderr. Validation of a production waiter that
   times out before a real callback arrives remains outstanding.
+  The independent iPhone MRC probe now submits one additional authored request
+  after timing and error controls. Its waiter reaches a 20 ms deadline and
+  drops the caller's request reference before releasing a gate on publication.
+  The Metal callback owns only request inputs and result state. A separate
+  dispatch worker joins the task, checks the returned library, and releases the
+  adapter's references. The report checks one publication and one retirement
+  in that order. The observation returns a failure after a 15 s safety budget
+  if the worker has yet to finish, retaining at most one unresolved request
+  for this control and disabling the probe session. Neither cancellation nor
+  a bound on the Metal task itself is implied. The Metal 4 case needs
+  validation on iOS before it can inform the production adapter.
 
 ## Failure routing and diagnostics
 
