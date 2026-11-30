@@ -38,6 +38,7 @@
 
 static NSMutableDictionary *settings;
 static NSDictionary *startup;
+static int startupMeshLevel, startupMeshMerge;
 static NSString *profilePath;
 static __weak UIWindow *hostWindow;
 static uint64_t frameCount;
@@ -164,9 +165,8 @@ static void logDiagnosticSettings(void) {
         double fallback = (i >= SKYRIM_DIAG_SETTING_TEXTURE && i <= SKYRIM_DIAG_SETTING_AUTOSAVE) ? -1 :
             i == SKYRIM_DIAG_SETTING_HUD ? 1 : 0;
         NSNumber *n = (live ? settings : startup)[key];
-        /* The mesh optimization choices live with the MOD manager (NSUserDefaults), not in the settings dictionary. */
-        if (i == SKYRIM_DIAG_SETTING_MESHOPT) n = [NSUserDefaults.standardUserDefaults objectForKey:@"meshopt-level"];
-        else if (i == SKYRIM_DIAG_SETTING_MESHOPT_MERGE) n = @([NSUserDefaults.standardUserDefaults boolForKey:@"meshopt-merge"]);
+        if (i == SKYRIM_DIAG_SETTING_MESHOPT) n = @(startupMeshLevel);
+        else if (i == SKYRIM_DIAG_SETTING_MESHOPT_MERGE) n = @(startupMeshMerge);
         if (![n isKindOfClass:NSNumber.class]) n = nil;
         double v = n ? n.doubleValue : fallback;
         if (isfinite(v) && fabs(v) <= 1e9)
@@ -285,6 +285,7 @@ void skyrim_mobile_initialize(const char *profile) {
     if (![@[@0,@1] containsObject:@(value(@"game_voices",0))]) [settings removeObjectForKey:@"game_voices"];
     if (![@[@-1,@0,@1] containsObject:@(value(@"autosave",-1))]) [settings removeObjectForKey:@"autosave"];
     persist(); startup = [settings copy];
+    skyrim_mods_mesh_startup_settings(&startupMeshLevel, &startupMeshMerge);
     logDiagnosticSettings();
     iniCount = 0;
     const char *section, *key, *setting;

@@ -106,6 +106,33 @@ class MeshPackTests(unittest.TestCase):
         r = self.run_cli(d / 'out', d / 'state.tsv', SHAPES, SHAPES, 1, 0, d / 'a.bsa')
         self.assertEqual((r['resumed'], r['written']), ('0', '1'), r)
 
+    def test_resume_rewrites_missing_outputs_and_retries_file_errors(self):
+        d = self.folder()
+        a, b = opaque_nif(88, 12)[0], opaque_nif(99, 14)[0]
+        write_bsa(d / 'files.bsa', {'meshes/x/a.nif': a, 'meshes/x/b.nif': b})
+        (d / 'state.tsv').write_text('meshes/x/a.nif\twritten\nmeshes/x/b.nif\tunreadable\n')
+        r = self.run_cli(d / 'out', d / 'state.tsv', SHAPES, SHAPES, 1, 0, d / 'files.bsa')
+        self.assertEqual((r['resumed'], r['written']), ('0', '2'), r)
+        self.assertTrue((d / 'out/meshes/x/a.nif').is_file())
+        self.assertTrue((d / 'out/meshes/x/b.nif').is_file())
+
+    def test_output_write_failure_stops_the_job_and_retries_that_file(self):
+        d = self.folder()
+        archive = d / 'files.bsa'
+        write_bsa(archive, {'meshes/x/a.nif': opaque_nif(88, 12)[0]})
+        blocked = d / 'out/meshes/x'
+        blocked.parent.mkdir(parents=True)
+        blocked.touch()
+        state = d / 'state.tsv'
+        args = (d / 'out', state, SHAPES, SHAPES, 1, 0, archive)
+        failed = subprocess.run([str(self.cli), *map(str, args)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn('rc=-5', failed.stdout)
+        self.assertEqual(state.read_bytes(), b'')
+        blocked.unlink()
+        r = self.run_cli(*args)
+        self.assertEqual((r['resumed'], r['written']), ('0', '1'), r)
+
     def test_heads_with_a_tri_file_and_character_meshes_keep_their_vertex_numbers(self):
         tris = fx.shuffled(fx.grid(16, 16), 5)
         blocks, _ = fx.WalkerTests.opaque_blocks(None, tris)

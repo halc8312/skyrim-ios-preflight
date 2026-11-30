@@ -6,6 +6,7 @@
  * result with the independent mesh_opt_verify, and writes only the files that changed and passed, as loose
  * files under `out_dir`. A file that did not improve, that could not be read or that failed the check is
  * simply not written (the game then keeps using the original) and is counted.
+ * An output or progress write error stops the job and keeps the workspace for retry.
  *
  * Archives are given in the order the game applies them: a later archive wins for the same path. */
 #include <stddef.h>
@@ -45,7 +46,9 @@ typedef struct {
 uint64_t skyrim_meshpack_estimate(const char *const *archives, size_t narchives);
 
 /* 0 when every candidate was handled (even if some were kept as they were), negative on a setup error
- * (an archive cannot be read, out_dir cannot be created). Stopping early returns 0 with cancelled set. */
+ * (an archive cannot be read, out_dir cannot be created, a write failed). A stop requested by the
+ * progress callback returns 0 with cancelled set, provided no error occurred. */
+enum { SKYRIM_MESHPACK_WRITE_FAILED = -5 };
 int skyrim_meshpack_run(const SkyrimMeshPack *job, SkyrimMeshPackResult *result);
 
 #ifdef __cplusplus

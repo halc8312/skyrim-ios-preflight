@@ -84,24 +84,41 @@ uint64_t skyrim_meshpack_estimate(const char *const *archives, size_t narchives)
 
 static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-static char **load_state(const char *path, size_t *count) {
+typedef struct {
+    char *path;
+    int written;
+} Finished;
+
+static int compare_finished(const void *a, const void *b) {
+    return strcmp(((const Finished *)a)->path, ((const Finished *)b)->path);
+}
+
+static Finished *load_state(const char *path, size_t *count) {
     *count = 0;
     if (!path) return NULL;
     FILE *f = fopen(path, "r");
     if (!f) return NULL;
     size_t cap = 256, n = 0;
-    char **lines = malloc(cap * sizeof *lines);
+    Finished *lines = malloc(cap * sizeof *lines);
     char buf[2048];
     while (lines && fgets(buf, sizeof buf, f)) {
         char *tab = strchr(buf, '\t');
-        if (!tab || buf[strlen(buf) - 1] != '\n') continue;                  /* a half-written last line is not trusted */
+        if (!tab) continue;
+        int written = !strcmp(tab + 1, "written\n");
+        /* Retry file errors and lines interrupted before they were recorded. */
+        if (!written && strcmp(tab + 1, "unchanged\n") && strcmp(tab + 1, "rejected\n")) continue;
         *tab = 0;
-        if (n == cap) { cap *= 2; char **g = realloc(lines, cap * sizeof *lines); if (!g) break; lines = g; }
-        lines[n] = strdup(buf);
-        if (lines[n]) ++n;
+        if (n == cap) {
+            cap *= 2;
+            Finished *grown = realloc(lines, cap * sizeof *lines);
+            if (!grown) break;
+            lines = grown;
+        }
+        char *name = strdup(buf);
+        if (name) lines[n++] = (Finished){name, written};
     }
     fclose(f);
-    if (lines) qsort(lines, n, sizeof *lines, cmp_str);
+    if (lines) qsort(lines, n, sizeof *lines, compare_finished);
     *count = n;
     return lines;
 }
@@ -115,7 +132,7 @@ typedef struct {
     size_t count, next, done;
     char **tri_stems;               /* sorted ".tri" names without the extension */
     size_t ntri;
-    char **resumed;                 /* sorted paths finished by an earlier run */
+    Finished *resumed;              /* sorted paths finished by an earlier run */
     size_t nresumed;
     pthread_mutex_t lock;
     FILE *state;
@@ -142,7 +159,7 @@ static int write_file(const char *root, const char *rel, const uint8_t *data, si
     char *slash = strrchr(path, '/');
     if (slash) { *slash = 0; if (mkdirs(path)) return -1; *slash = '/'; }
     snprintf(tmp, sizeof tmp, "%s.part", path);
-    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
     if (fd < 0) return -1;
     size_t at = 0;
     while (at < n) {
@@ -166,6 +183,19 @@ static int in_sorted(char *const *list, size_t n, const char *key) {
     return 0;
 }
 
+static int already_finished(const Ctx *c, const char *path) {
+    Finished key = {(char *)path, 0};
+    if (!c->nresumed) return 0;
+    const Finished *entry = bsearch(&key, c->resumed, c->nresumed, sizeof *entry, compare_finished);
+    if (!entry) return 0;
+    if (!entry->written) return 1;
+    char output[4096];
+    struct stat st;
+    int length = snprintf(output, sizeof output, "%s/%s", c->job->out_dir, path);
+    return length >= 0 && (size_t)length < sizeof output &&
+        !lstat(output, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
 static void record(Ctx *c, const char *path, const char *status) {
     if (!c->state) return;
     fprintf(c->state, "%s\t%s\n", path, status);
@@ -181,12 +211,11 @@ static void *worker(void *arg) {
         if (i == (size_t)-1) return NULL;
         const Item *it = &c->items[i];
         const char *status = "unchanged", *reason = "read";
-        int is_resumed = 0;
+        int is_resumed = already_finished(c, it->name), write_error = 0;
         uint64_t written_bytes = 0;
         SkyrimMeshoptStats st;
         memset(&st, 0, sizeof st);
-        if (in_sorted(c->resumed, c->nresumed, it->name)) is_resumed = 1;
-        else {
+        if (!is_resumed) {
             uint8_t *orig = NULL, *opt = NULL;
             size_t on = 0, nn = 0;
             if (skyrim_bsa_read(c->bsa[it->archive], it->index, &orig, &on) != 0) status = "unreadable";
@@ -202,7 +231,11 @@ static void *worker(void *arg) {
                 else {
                     const char *why = "";
                     if (skyrim_meshopt_verify(orig, on, opt, nn, targets, &why) != 0) { status = "rejected"; reason = "verify"; }
-                    else if (write_file(c->job->out_dir, it->name, opt, nn) != 0) { status = "unreadable"; reason = "write"; }
+                    else if (write_file(c->job->out_dir, it->name, opt, nn) != 0) {
+                        status = "unreadable";
+                        reason = "write";
+                        write_error = 1;
+                    }
                     else { status = "written"; written_bytes = nn; }
                 }
             }
@@ -225,7 +258,8 @@ static void *worker(void *arg) {
         else if (!strcmp(status, "rejected")) ++r->rejected;
         else ++r->unreadable;
         r->triangles += st.triangles; r->acmr_before += st.acmr_before; r->acmr_after += st.acmr_after;
-        if (!is_resumed) record(c, it->name, status);
+        if (write_error) c->stop = c->setup_error = 1;
+        else if (!is_resumed) record(c, it->name, status);
         if (c->job->progress && c->job->progress(c->job->ctx, c->done, c->count, it->name)) c->stop = r->cancelled = 1;
         pthread_mutex_unlock(&c->lock);
     }
@@ -258,7 +292,10 @@ int skyrim_meshpack_run(const SkyrimMeshPack *job, SkyrimMeshPackResult *result)
     c.items = work; c.count = nwork; c.tri_stems = tri; c.ntri = ntri;
     result->files = nwork;
     c.resumed = load_state(job->state_path, &c.nresumed);
-    if (job->state_path) c.state = fopen(job->state_path, "a");
+    if (job->state_path) {
+        c.state = fopen(job->state_path, "a");
+        if (!c.state) c.stop = c.setup_error = 1;
+    }
     pthread_mutex_init(&c.lock, NULL);
     unsigned threads = job->threads < 1 ? 1 : job->threads > 4 ? 4 : job->threads;
     pthread_t th[4];
@@ -268,11 +305,14 @@ int skyrim_meshpack_run(const SkyrimMeshPack *job, SkyrimMeshPackResult *result)
     if (!started) worker(&c);
     for (unsigned i = 0; i < started; ++i) pthread_join(th[i], NULL);
     pthread_mutex_destroy(&c.lock);
-    if (c.state) { fflush(c.state); fsync(fileno(c.state)); fclose(c.state); }
-    for (size_t i = 0; i < c.nresumed; ++i) free(c.resumed[i]);
+    if (c.state) {
+        if (ferror(c.state) || fflush(c.state) || fsync(fileno(c.state))) c.setup_error = 1;
+        if (fclose(c.state)) c.setup_error = 1;
+    }
+    for (size_t i = 0; i < c.nresumed; ++i) free(c.resumed[i].path);
     free(c.resumed);
     for (size_t i = 0; i < ntri; ++i) free(tri[i]);
     free(tri); free(work); free(items);
     close_all(c.bsa, job->narchives);
-    return 0;
+    return c.setup_error ? SKYRIM_MESHPACK_WRITE_FAILED : 0;
 }

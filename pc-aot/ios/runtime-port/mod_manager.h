@@ -20,6 +20,8 @@ BOOL skyrim_mods_benchmark_profile_active(void);
 BOOL skyrim_mods_select_benchmark_for_next_launch(void);
 /* The next-launch profile has an enabled, recognized Arabic text pack. */
 BOOL skyrim_mods_has_arabic_text(void);
+/* Configured mesh package settings of the already selected running profile. */
+void skyrim_mods_mesh_startup_settings(int *level, int *merge);
 /* After prepare_game. Recognize the reviewed Arabic MOD in the effective view. */
 unsigned skyrim_mods_arabic_text_status(NSString *game_view);
 /* Before preparing plugins, omit the reviewed Arabic pack when the selected

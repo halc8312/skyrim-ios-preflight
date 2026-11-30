@@ -101,8 +101,10 @@ static const char *k_win_user_prefix = "\\users\\player\\";
                           mods.index("NSString *skyrim_mods_prepare_game(")]
         exclude = mods[mods.index("NSString *skyrim_mods_exclude_failed_arabic_text("):
                        mods.index("/* Skyrim LE Arabic falta")]
+        mesh_recovery = mods[mods.index("static NSString *MeshStagingPath("):
+                              mods.index("static NSDictionary *MeshPackageForProfile(")]
         commit_profiles = mods[mods.index("static BOOL MeshCommitProfiles("):
-                               mods.index("static BOOL MeshRetirePackages(")]
+                               mods.index("static NSString *ReusableMeshPackage(")]
         retire_marker = mods[mods.index("void skyrim_mods_no_plugin_loaded(void)"):
                              mods.index("static NSArray<NSDictionary *> *PluginChoiceSnapshot(")]
         with tempfile.TemporaryDirectory(prefix="game-language-apple-") as tmp:
@@ -114,7 +116,9 @@ static const char *k_win_user_prefix = "\\users\\player\\";
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "game_language.h"
 #include "mod_deploy.h"
 static NSString *profilePath;
@@ -129,6 +133,8 @@ static NSArray *launchPackageIds, *launchPlugins;
 static BOOL launchHasPackages, launchWithoutMods;
 static NSMutableArray<NSMutableDictionary *> *fixtureProfiles;
 static BOOL fixtureCanSave;
+static atomic_int meshPhase;
+static NSString *const kMeshStagingPrefix = @".staging-meshopt-";
 static NSMutableArray<NSMutableDictionary *> *Profiles(void) { return fixtureProfiles; }
 static NSMutableDictionary *ProfileById(NSString *identifier) {
     for (NSMutableDictionary *profile in Profiles())
@@ -140,12 +146,15 @@ static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) { (void)ids;
 static NSDictionary *SelectedProfile(void) { return testProfile; }
 static NSDictionary *LoadPackage(NSString *key) { return testPackages[key]; }
 static NSString *Base(void) { return fixtureBase; }
+static NSString *ModsDir(void) { return [Base() stringByAppendingPathComponent:@"Mods"]; }
+static BOOL ValidId(NSString *identifier) { return [[NSUUID alloc] initWithUUIDString:identifier] != nil; }
+static void InvalidatePackages(void) {}
 static NSString *LaunchPath(void) { return [fixtureBase stringByAppendingPathComponent:@"launch.json"]; }
 static NSString *PackageDir(NSString *pid) { return [fixtureBase stringByAppendingPathComponent:pid]; }
 static NSString *HexDigest(NSData *data) { return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]; }
 static NSString *T(NSString *english, NSString *japanese) { (void)japanese; return english; }
 static BOOL AnyOn(NSArray *rows) { return rows.count > 0; } /* All test entries are enabled. */
-''' + function + package_selection + build_view + retire_marker + exclude + commit_profiles + r'''
+''' + function + package_selection + build_view + retire_marker + exclude + mesh_recovery + commit_profiles + r'''
 static void writeFixture(NSString *root, NSString *relative, NSString *text) {
     NSString *path = [root stringByAppendingPathComponent:relative];
     assert([NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
@@ -323,8 +332,44 @@ int main(int argc, char **argv) { @autoreleasepool {
     fixtureCanSave = YES;
     assert(MeshCommitProfiles(retired, @"new", @"target"));
     assert(([one[@"packages"] isEqual:@[@{@"id":@"new", @"on":@YES}, ordinaryOne, ordinaryTwo]]));
+    assert(([two[@"packages"] isEqual:@[oldMesh, ordinaryTwo]]));
+
+    // Replacing one profile's package preserves its off choice and all other profiles.
+    NSDictionary *disabled = @{@"id":@"new", @"on":@NO};
+    one[@"packages"] = @[disabled, ordinaryOne, ordinaryTwo];
+    assert(MeshCommitProfiles([NSSet setWithObject:@"new"], @"newer", @"target"));
+    assert(([one[@"packages"] isEqual:@[@{@"id":@"newer", @"on":@NO}, ordinaryOne, ordinaryTwo]]));
+    assert(([two[@"packages"] isEqual:@[oldMesh, ordinaryTwo]]));
+    assert(MeshCommitProfiles(retired, nil, @"other"));
     assert(([two[@"packages"] isEqual:@[ordinaryTwo]]));
+    assert([one[@"packages"][0][@"id"] isEqual:@"newer"]);
+
+    writeFixture(PackageDir(@"old"), @"Data/item.nif", @"shared");
+    writeFixture(PackageDir(@"unused"), @"Data/item.nif", @"unused");
+    two[@"lastGood"] = @{@"packages":@[oldMesh]};
+    assert(MeshRetirePackages([NSSet setWithArray:@[@"old", @"unused"]]));
+    assert([fm fileExistsAtPath:PackageDir(@"old")] && ![fm fileExistsAtPath:PackageDir(@"unused")]);
+    assert([readFixture(PackageDir(@"old"), @"Data/item.nif") isEqual:@"shared"]);
     puts("Mesh profile publication and rollback PASS");
+
+    NSString *stagingName = @".staging-meshopt-665CF398-6DE2-46A9-84AB-592B7385C365";
+    writeFixture(ModsDir(), [stagingName stringByAppendingPathComponent:@"Data/item.nif"], @"progress");
+    NSString *staging = [ModsDir() stringByAppendingPathComponent:stagingName];
+    NSMutableDictionary *job = [@{@"phase":@"running", @"buildKey":@"inputs", @"level":@1,
+                                  @"profile":@"target", @"staging":staging} mutableCopy];
+    assert(MeshCanResume(job));  // previous app process ended during the work
+    atomic_store(&meshPhase, 1);
+    assert(!MeshCanResume(job)); // still running in this process
+    atomic_store(&meshPhase, 0);
+    job[@"profile"] = @"deleted";
+    assert(!MeshCanResume(job));
+    job[@"profile"] = @"target";
+    job[@"staging"] = [root stringByAppendingPathComponent:stagingName];
+    assert(!MeshCanResume(job));
+    job[@"staging"] = [ModsDir() stringByAppendingPathComponent:@".staging-meshopt-650D77AD-9220-4150-9866-5F20E5D2BAE5"];
+    assert([fm createSymbolicLinkAtPath:job[@"staging"] withDestinationPath:staging error:NULL]);
+    assert(!MeshCanResume(job));
+    puts("Interrupted mesh build and staging boundary PASS");
     puts("startup profile-only changes PASS");
 } }
 ''')
@@ -342,6 +387,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             result = subprocess.run([str(binary), tmp], check=True, text=True, capture_output=True, timeout=15)
             self.assertIn("Arabic fallback keeps the remaining package view PASS", result.stdout)
             self.assertIn("Mesh profile publication and rollback PASS", result.stdout)
+            self.assertIn("Interrupted mesh build and staging boundary PASS", result.stdout)
             self.assertIn("startup profile-only changes PASS", result.stdout)
             if "selection SKIP:" in result.stdout:
                 print("Foundation case-sensitive selection SKIP: case-insensitive volume; other startup contracts passed")
