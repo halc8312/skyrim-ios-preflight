@@ -665,3 +665,5 @@
 "The optimized meshes are out of date. Rebuild them in Settings > MOD." = "Las mallas optimizadas están desactualizadas. Vuelve a crearlas en Ajustes → Mods.";
 "Hide touch controls with a controller" = "Ocultar los controles táctiles al conectar un mando";
 "Could not verify the MOD archives or save the exclusion list. The optimized meshes were not used." = "No se pudieron verificar los archivos de los mods o guardar la lista de exclusiones. En este inicio se usaron las mallas originales.";
+"HDT High Heels (player third-person trial)" = "HDT High Heels (prueba para el jugador en tercera persona)";
+"Requires the SkyUI trial, supported High Heels files, and the original High Heels settings. Applies to the player in third person after a full restart." = "Requiere la prueba de SkyUI, los archivos compatibles de High Heels y su configuración original. Se aplica al jugador en tercera persona tras reiniciar completamente la aplicación.";

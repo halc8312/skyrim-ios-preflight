@@ -95,7 +95,9 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     + function(manager, "static NSString *SkyUIRequirementText(")
     + function(manager, "static BOOL SkyUITrialSelected(")
     + function(manager, "BOOL skyrim_mods_prepare_skyui_trial(")
+    + "\n#define SKYRIM_IOS_MOD_HOOKS 1\n#define SKYRIM_IOS_CLASSIC_PAPYRUSUTIL 1\n"
     + function(manager, "static void RestoreLastGoodSetup(")
+    + "#undef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL\n#undef SKYRIM_IOS_MOD_HOOKS\n"
     + between(manager, "BOOL skyrim_mods_manages_plugins(", "static NSArray<NSDictionary *> *PluginChoiceSnapshot(")
     + function(manager, "void skyrim_mods_frame(")
     + between(mobile, "typedef enum {\n    SKModNoticeNone,", "\n\n/* Keep the launch finding") + "\n"
@@ -107,7 +109,11 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
 #define UISwitch TrialSwitch
 @interface TrialHub : NSObject
 @property(nonatomic, readonly) TrialHub *tableView;
+@property(nonatomic, copy) NSString *shownProfileID;
+@property(nonatomic) unsigned reloadCount;
+- (void)reload;
 - (void)reloadData;
+- (void)highHeelTrialToggled:(UISwitch *)toggle;
 - (void)skyuiTrialToggled:(UISwitch *)toggle;
 @end
 static NSString *shownNotice;
@@ -115,8 +121,10 @@ static void skyrim_mobile_show_notice(NSString *message) { shownNotice = message
 ''' + function(manager, "static BOOL SaveProfileToggle(") + r'''
 @implementation TrialHub
 - (TrialHub *)tableView { return self; }
+- (void)reload { ++_reloadCount; }
 - (void)reloadData {}
-''' + function(manager, "- (void)skyuiTrialToggled:") + r'''
+''' + function(manager, "- (void)highHeelTrialToggled:")
+    + function(manager, "- (void)skyuiTrialToggled:") + r'''
 @end
 
 static void start(NSString *game, int expected) {
@@ -156,14 +164,25 @@ int main(int argc, char **argv) { @autoreleasepool {
     TrialHub *hub = [TrialHub new];
     TrialSwitch *toggle = [TrialSwitch new];
     assert(!SkyUITrialSelected(running) && !SkyUITrialSelected(other));
+    assert(!running[@"highHeelPlayerTrial"] && !other[@"highHeelPlayerTrial"]);
     toggle.on = YES;
+    hub.shownProfileID = @"default"; // The selected profile changed after the switch was displayed.
+    [hub highHeelTrialToggled:toggle];
+    assert(hub.reloadCount == 1 && !running[@"highHeelPlayerTrial"] && !other[@"highHeelPlayerTrial"]);
+    hub.shownProfileID = @"second";
+    [hub highHeelTrialToggled:toggle];
+    assert([other[@"highHeelPlayerTrial"] isEqual:@YES] && !running[@"highHeelPlayerTrial"]);
     [hub skyuiTrialToggled:toggle];
     assert(SkyUITrialSelected(other) && !SkyUITrialSelected(running) && shownNotice.length);
     assert(!bridgeCalls && ![fm fileExistsAtPath:[profilePath stringByAppendingPathComponent:@".skyrimios-plugin-baseline-v1"]]);
     NSArray *savedProfiles = MutableJSON([NSData dataWithContentsOfFile:StatePath()])[@"profiles"];
     assert(!SkyUITrialSelected(savedProfiles[0]) && SkyUITrialSelected(savedProfiles[1]));
+    assert(!savedProfiles[0][@"highHeelPlayerTrial"] && [savedProfiles[1][@"highHeelPlayerTrial"] isEqual:@YES]);
     assert([fm removeItemAtPath:StatePath() error:NULL]);
     assert([fm createDirectoryAtPath:StatePath() withIntermediateDirectories:NO attributes:nil error:NULL]);
+    toggle.on = NO;
+    [hub highHeelTrialToggled:toggle];
+    assert(toggle.on && [other[@"highHeelPlayerTrial"] isEqual:@YES] && [shownNotice containsString:@"Could not save"]);
     toggle.on = NO;
     [hub skyuiTrialToggled:toggle];
     assert(toggle.on && SkyUITrialSelected(other) && [shownNotice containsString:@"Could not save"]);
@@ -190,12 +209,13 @@ int main(int argc, char **argv) { @autoreleasepool {
     start(game, 1);
     NSString *published = [NSString stringWithContentsOfFile:list encoding:NSUTF8StringEncoding error:NULL];
     assert([published containsString:@"sKyUI.EsP"]);
+    launchSetup[@"highHeelPlayerTrial"] = @YES; // Model the selection handed back by FreezeFeatures.
     skyrim_mods_frame(1800);
     NSDictionary *knownGood = running[@"lastGood"];
     assert(SkyUITrialSelected(knownGood));
     [running removeObjectForKey:@"skyuiTrial"];
     RestoreLastGoodSetup(running);
-    assert(SkyUITrialSelected(running));
+    assert(SkyUITrialSelected(running) && [running[@"highHeelPlayerTrial"] isEqual:@YES]);
 
     // Safe mode keeps the preference for a future launch and restores the list.
     launchWithoutMods = YES;
@@ -234,10 +254,11 @@ int main(int argc, char **argv) { @autoreleasepool {
     start(game, 0);
     assert(![fm fileExistsAtPath:list]);
 
-    // A healthy setup from an earlier build had no trial key.
+    // A healthy setup from an earlier build had no trial keys.
     running[@"lastGood"] = @{@"packages":@[], @"plugins":@[]};
     RestoreLastGoodSetup(running);
-    assert(!SkyUITrialSelected(running));
+    assert(!SkyUITrialSelected(running) && !running[@"highHeelPlayerTrial"]);
+    assert([other[@"highHeelPlayerTrial"] isEqual:@YES]);
     puts("Classic SkyUI trial startup and recovery PASS");
 } }
 ''', encoding="utf-8")

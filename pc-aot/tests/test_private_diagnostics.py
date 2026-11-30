@@ -114,6 +114,8 @@ class ReceiverTests(unittest.TestCase):
         self.schema.line('IOS_CLASSIC_HIGHHEEL_FRAME schema=1 phase=2 composed=1 same_z=1')
         self.schema.line('IOS_CLASSIC_HIGHHEEL_FRAME schema=1 phase=0 composed=0 same_z=0')
         self.schema.line('IOS_CLASSIC_HIGHHEEL_ACTOR schema=1 current=1 swimming=1 smooth_state=0')
+        for requested, selected in ((0, 0), (1, 0), (1, 1)):
+            self.schema.line(f'IOS_CLASSIC_HIGHHEEL_SELECTION schema=1 requested={requested} selected={selected}')
         self.schema.line('IOS_ECE_TRI schema=1 source=1 parsed=1')
         self.schema.line('IOS_ECE_CACHE schema=1 verified=1')
         self.schema.line('IOS_ECE_LAYOUT schema=1 complete=1')
@@ -245,6 +247,9 @@ class ReceiverTests(unittest.TestCase):
                      'IOS_CLASSIC_HIGHHEEL_FRAME schema=1 phase=3 composed=1 same_z=1',
                      'IOS_CLASSIC_HIGHHEEL_FRAME schema=1 phase=2 composed=0 same_z=1',
                      'IOS_CLASSIC_HIGHHEEL_FRAME schema=1 phase=2 composed=1 same_z=1 node=123456',
+                     'IOS_CLASSIC_HIGHHEEL_SELECTION schema=1 requested=0 selected=1',
+                     'IOS_CLASSIC_HIGHHEEL_SELECTION schema=1 requested=1 selected=2',
+                     'IOS_CLASSIC_HIGHHEEL_SELECTION schema=1 requested=1 selected=1 path=Data/Scripts/sample.pex',
                      'IOS_CLASSIC_HIGHHEEL_ACTOR schema=1 current=0 swimming=1 smooth_state=0',
                      'IOS_CLASSIC_HIGHHEEL_ACTOR schema=1 current=1 swimming=0 smooth_state=0 actor=123456',
                      'IOS_CLASSIC_HIGHHEEL_SCENE schema=1 root=2 names=32 duplicate=0 limited=0',

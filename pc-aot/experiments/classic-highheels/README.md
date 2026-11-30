@@ -474,13 +474,20 @@ requests over successive game updates.
 
 ### Opt-in player trial
 
-The app can select the temporary-transform stage for the player only. It is off
-by default. `SKYRIM_CLASSIC_HIGHHEEL_PLAYER_TRIAL=1` requests it, and the
-selection also needs the Classic SKSE guest, every hook group listed for the
-trial, the matching HighHeels ESM and effect PEX, and the stock
+In a compatible build, open Settings > MOD > MOD features and enable **HDT
+High Heels (player third-person trial)** in the profile with High Heels enabled.
+The switch is off by default and applies after a full restart. Selection still
+requires the Classic SKSE guest (enabled by the SkyUI trial), every hook group
+listed for this trial, the matching HighHeels ESM and effect PEX, and the stock
 `hdtHighHeelNative.ini` (194 bytes, digest-checked). If any input is missing the
 original paths stay in place and nothing is applied. A failure while binding the
 native provider or selecting the groups retires the trial again.
+
+`IOS_CLASSIC_HIGHHEEL_SELECTION` reports whether the trial was requested at
+launch and the hook selection succeeded. `IOS_CLASSIC_HIGHHEEL_TRIAL` reports
+when a transform was applied in the game. Last-good recovery retains a profile's
+request only if hook selection succeeded. The host can still request the trial
+with `SKYRIM_CLASSIC_HIGHHEEL_PLAYER_TRIAL=1` for local testing.
 
 Requests are accepted for the player form only. While the trial is enabled, the
 guest library asks the host to continue after each accepted `Finish`

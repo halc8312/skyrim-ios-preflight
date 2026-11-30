@@ -705,6 +705,11 @@ static HighHeelIdentityResult PrepareHighHeelObservers(NSString *game, bool want
 }
 
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+static uint32_t HighHeelPlayerTrialGroups(void) {
+    return PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE | PC_GUEST_MOD_HOOK_VM_LIFECYCLE |
+           PC_GUEST_MOD_HOOK_HIGHHEEL_TRANSFORM_REQUIRED | PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM;
+}
+
 static void RetireHighHeelPlayerTrial(void) {
     if (skyrim_highheel_native_retire()) skyrim_highheel_scene_cancel_player_trial();
     else fputs("PRIVATE_GUEST HighHeels player trial native retirement failed\n", stderr);
@@ -713,8 +718,8 @@ static void RetireHighHeelPlayerTrial(void) {
 
 /* Select the guest hook groups for the features allowed so far, before the
  * guest starts. Returns the features whose groups were selected. */
-static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, NSString *saveProfile,
-                               NSString *game, SkyrimHookPlan *plan) {
+static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelTrialRequested,
+                               NSString *saveProfile, NSString *game, SkyrimHookPlan *plan) {
     const uint32_t fuzGroups = PC_GUEST_MOD_HOOK_FUZ_MENU | PC_GUEST_MOD_HOOK_FUZ_WORLD;
     const BOOL menuObserver = skyrim_loading_menu_app_ready();
     const uint32_t host = fuzGroups | PC_GUEST_MOD_HOOK_VM_LIFECYCLE | PC_GUEST_MOD_HOOK_CHARGEN_SLIDER |
@@ -770,12 +775,11 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, NSString *
     const bool heelDiagnostics = skyrim_mobile_verbose();
     bool heelPlayerTrial = false;
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
-    const char *heelOption = getenv("SKYRIM_CLASSIC_HIGHHEEL_PLAYER_TRIAL");
-    const bool heelTrialRequested = heelOption && !strcmp(heelOption, "1");
-    const uint32_t heelTrialGroups = heelGroups | PC_GUEST_MOD_HOOK_HIGHHEEL_TRANSFORM_REQUIRED |
-                                    PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM;
+    const uint32_t heelTrialGroups = HighHeelPlayerTrialGroups();
     heelPlayerTrial = heelTrialRequested && pc_guest_classic_skse_active &&
                       (compiled & heelTrialGroups) == heelTrialGroups;
+#else
+    (void)heelTrialRequested;
 #endif
     if (!launchWithoutMods && !launchPluginListFailed &&
         (heelPlayerTrial || (heelDiagnostics && (heelPex || heelScene)))) {
@@ -829,12 +833,6 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, NSString *
     if (pc_guest_select_mod_hooks(plan->groups, plan->groups ? &table : NULL) == 0) {
         NSDictionary *touchSettings = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"mobile-settings-v1"];
         skyrim_menu_focus_app_configure([touchSettings[@"menuFocus"] boolValue], skyrim_mobile_verbose());
-#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
-        if (heelTrialRequested) {
-            const bool selected = (plan->groups & PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM) != 0;
-            fprintf(stderr, "PRIVATE_GUEST HighHeels player trial selected=%u\n", (unsigned)selected);
-        }
-#endif
         return plan->enabled;
     }
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
@@ -882,8 +880,20 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
         [activeProfile isEqual:profile[@"id"]] && ![activeProfile isEqual:@"default"] &&
         FeatureSelected(profile, SKYRIM_FEATURE_PAPYRUSUTIL) && !reasons[SKYRIM_FEATURE_PAPYRUSUTIL])
         saveProfile = ProfileDir(profile);
+    bool heelTrialRequested = false;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    const BOOL heelProfileRequested = [profile[@"highHeelPlayerTrial"] isEqual:@YES];
+    const char *heelOption = getenv("SKYRIM_CLASSIC_HIGHHEEL_PLAYER_TRIAL");
+    heelTrialRequested = heelProfileRequested || (heelOption && !strcmp(heelOption, "1"));
+#endif
     const uint32_t selected = SelectModHooks(hooked,
-        inventoryFit && !launchWithoutMods && !launchPluginListFailed, saveProfile, game, &plan);
+        inventoryFit && !launchWithoutMods && !launchPluginListFailed, heelTrialRequested, saveProfile, game, &plan);
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    const bool heelTrialSelected = (plan.groups & PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM) != 0;
+    if (heelProfileRequested && heelTrialSelected) launchSetup[@"highHeelPlayerTrial"] = @YES;
+    fprintf(stderr, "IOS_CLASSIC_HIGHHEEL_SELECTION schema=1 requested=%u selected=%u\n",
+            (unsigned)heelTrialRequested, (unsigned)heelTrialSelected);
+#endif
     launchSetup[@"inventoryFit"] = @(inventoryFit);
     fprintf(stderr, "IOS_INVENTORY_FIT armed=%d\n", (plan.groups & PC_GUEST_MOD_HOOK_INVENTORY_FIT) != 0);
     for (unsigned f = 0; f < SKYRIM_FEATURE_COUNT; ++f) {
@@ -1005,6 +1015,9 @@ static void RestoreLastGoodSetup(NSMutableDictionary *profile) {
     profile[@"skyuiTrial"] = SkyUITrialSelected(lastGood) ? @YES : nil;
 #ifdef SKYRIM_IOS_MOD_HOOKS
     profile[@"inventoryFit"] = [lastGood[@"inventoryFit"] isEqual:@NO] ? @NO : nil;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    profile[@"highHeelPlayerTrial"] = [lastGood[@"highHeelPlayerTrial"] isEqual:@YES] ? @YES : nil;
+#endif
 #endif
 #ifdef SKYRIM_IOS_SKYUI_DENSITY
     const enum SkyrimSkyUIDensity density = SkyUIDensityPreference(lastGood);
@@ -3143,10 +3156,23 @@ static NSString *FeatureName(unsigned feature) {
     return @"";
 }
 
+static BOOL SaveProfileToggle(UISwitch *toggle, NSString *key) {
+    NSMutableDictionary *profile = SelectedProfile();
+    const BOOL previous = [profile[key] isEqual:@YES];
+    profile[key] = toggle.on ? @YES : nil;
+    if (SaveState()) return YES;
+    profile[key] = previous ? @YES : nil;
+    toggle.on = previous;
+    return NO;
+}
+
 @interface SKFeatures : UITableViewController
 @property(nonatomic) SkyrimFeatureScan scan;
 @property(nonatomic, strong) NSArray<NSNumber *> *found;
 @property(nonatomic, copy) NSString *nioverrideDetails;
+#if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
+@property(nonatomic, copy) NSString *shownProfileID;
+#endif
 @end
 @implementation SKFeatures
 - (void)viewDidLoad {
@@ -3157,7 +3183,11 @@ static NSString *FeatureName(unsigned feature) {
     EnsureState();
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
     BOOL firstIsOriginal;
-    NSArray<NSString *> *roots = DataRootsFor(EnabledPackageIds(SelectedProfile()), labels, &firstIsOriginal);
+    NSDictionary *profile = SelectedProfile();
+#if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
+    self.shownProfileID = profile[@"id"];
+#endif
+    NSArray<NSString *> *roots = DataRootsFor(EnabledPackageIds(profile), labels, &firstIsOriginal);
     SkyrimFeatureScan scan = FeatureScanRoots(roots, firstIsOriginal);
     self.scan = scan;
     self.nioverrideDetails = nil;
@@ -3200,6 +3230,25 @@ static NSString *FeatureName(unsigned feature) {
     }
     unsigned f = self.found[p.row].unsignedIntValue;
     c.textLabel.text = FeatureName(f);
+#if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
+    if (f == SKYRIM_FEATURE_HDT_HIGHHEELS) {
+        if (HighHeelPlayerTrialGroups() & ~pc_guest_mod_hooks_compiled()) {
+            c.detailTextLabel.text = T(@"Found. The game build in this app lacks the needed hooks; rebuild the guest with them.",
+                                       @"検出しました。このアプリのゲーム部分に必要なフックがありません。ゲストの再ビルドが必要です。");
+            return c;
+        }
+        c.textLabel.text = T(@"HDT High Heels (player third-person trial)", @"HDT High Heels（プレイヤー三人称の試験）");
+        c.detailTextLabel.text = T(@"Requires the SkyUI trial, supported High Heels files, and the original High Heels settings. Applies to the player in third person after a full restart.",
+                                   @"SkyUI試験、対応するHigh Heelsのファイル、High Heelsの初期設定が必要です。アプリを完全に再起動すると、プレイヤーの三人称視点で反映されます。");
+        UISwitch *toggle = [UISwitch new];
+        toggle.on = [SelectedProfile()[@"highHeelPlayerTrial"] isEqual:@YES];
+        toggle.accessibilityLabel = c.textLabel.text;
+        toggle.accessibilityIdentifier = @"mod-highheels-player-trial";
+        [toggle addTarget:self action:@selector(highHeelTrialToggled:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = toggle;
+        return c;
+    }
+#endif
     BOOL implemented = FeatureImplementedInApp(f);
     NSString *status = implemented ? T(@"Found by file name (version not checked).", @"ファイル名で検出しました（版は未確認）。")
                                    : T(@"Found. Not supported on iPhone yet.", @"検出しました。iPhoneではまだ対応していません。");
@@ -3227,6 +3276,19 @@ static NSString *FeatureName(unsigned feature) {
     }
     return c;
 }
+#if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
+- (void)highHeelTrialToggled:(UISwitch *)toggle {
+    if (![self.shownProfileID isEqualToString:SelectedProfile()[@"id"]]) {
+        [self reload];
+        return;
+    }
+    if (!SaveProfileToggle(toggle, @"highHeelPlayerTrial")) {
+        skyrim_mobile_show_notice(T(@"Could not save the setting.", @"設定を保存できませんでした。"));
+        return;
+    }
+    skyrim_mobile_show_notice(T(@"Saved for the next launch.", @"次回起動から反映するよう保存しました。"));
+}
+#endif
 - (void)toggled:(UISwitch *)toggle {
     NSMutableDictionary *profile = SelectedProfile();
     NSString *key = @(skyrim_feature_key((unsigned)toggle.tag) ?: "");
@@ -4253,15 +4315,6 @@ enum {
 }
 - (void)safeToggled:(UISwitch *)toggle { state[@"safeNext"] = @(toggle.on); [self changed:nil]; }
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
-static BOOL SaveProfileToggle(UISwitch *toggle, NSString *key) {
-    NSMutableDictionary *profile = SelectedProfile();
-    const BOOL previous = [profile[key] isEqual:@YES];
-    profile[key] = toggle.on ? @YES : nil;
-    if (SaveState()) return YES;
-    profile[key] = previous ? @YES : nil;
-    toggle.on = previous;
-    return NO;
-}
 - (void)skyuiTrialToggled:(UISwitch *)toggle {
     if (!SaveProfileToggle(toggle, @"skyuiTrial")) {
         skyrim_mobile_show_notice(T(@"Could not save the SkyUI trial setting.", @"SkyUI試験の設定を保存できませんでした。"));
