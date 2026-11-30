@@ -121,6 +121,7 @@ add_library(skyrim_ios_runtime STATIC ${runtime_sources}
     "${CMAKE_CURRENT_SOURCE_DIR}/mod_archive.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/mod_deploy.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/mod_analyze.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mod_save_transfer.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/mod_optimize.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/mesh_opt_core.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/mesh_opt_verify.c"
@@ -141,12 +142,12 @@ target_compile_definitions(skyrim_ios_runtime PRIVATE GAME_SKYRIM DXVK_NATIVE
     SKYRIM_IOS=1 SKYDREAM_MOBILE=1 SKYRIM_IOS_GUEST_DIAGNOSTIC=1
     SDL_MAIN_HANDLED _FILE_OFFSET_BITS=64)
 set(cosave_source "${SKYRIM_IOS_ROOT}/experiments/skse-cosave")
-target_sources(skyrim_ios_runtime PRIVATE "${cosave_source}/copy_pair.c")
+target_sources(skyrim_ios_runtime PRIVATE
+    "${cosave_source}/copy_pair.c" "${cosave_source}/inspect.c" "${cosave_source}/records.c")
 target_include_directories(skyrim_ios_runtime PRIVATE "${cosave_source}")
 if(SKYRIM_IOS_CLASSIC_SKSE)
     set(skse_vm_source "${SKYRIM_IOS_ROOT}/experiments/skse-plugin-vm")
     target_sources(skyrim_ios_runtime PRIVATE
-        "${cosave_source}/inspect.c" "${cosave_source}/records.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_requirements.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_features.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/enb_ini.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_fx.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_preset.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_fuz.c"
         "${skse_vm_source}/classic_pex.c")

@@ -219,7 +219,7 @@ def project(work, sdl_prefix, archive_prefix):
         "mobile_ui.m", "mobile_core.c", "lightweight_core.c", "ui_language.m", "benchmark.c", "game_language.c", "diagnostic_upload.m",
         "performance_metrics.c", "present_pacing_core.c", "lock_metrics.c", "mod_manager.m", "mod_fomod.m",
         "mod_browser.m", "mod_plugins.c", "mod_archive.c", "mod_deploy.c",
-        "mod_analyze.c", "mod_optimize.c", "mesh_opt_core.c", "mesh_opt_verify.c", "bsa_classic.c", "mesh_pack.c",
+        "mod_analyze.c", "mod_save_transfer.c", "mod_optimize.c", "mesh_opt_core.c", "mesh_opt_verify.c", "bsa_classic.c", "mesh_pack.c",
         "mod_libarchive.c", "mod_translate.swift",
     ]
     dll_enabled = os.environ.get("SKYRIM_IOS_SKSE_DLL_PROBE") == "1"
@@ -238,9 +238,7 @@ def project(work, sdl_prefix, archive_prefix):
         dll_sources.append(DLL_PROBE / "classic_pex.c")
     if classic_enabled and dll_enabled:
         app_sources.append("mod_papyrus_inputs.c")
-    cosave_sources = [COSAVE / "copy_pair.c"]
-    if classic_enabled:
-        cosave_sources.extend(COSAVE / p for p in ("inspect.c", "records.c"))
+    cosave_sources = [COSAVE / p for p in ("copy_pair.c", "inspect.c", "records.c")]
     app_source_phase = source_phase(APP, [
         HERE/"host.m", HERE/"guest_boundary.m", *(PORT/p for p in app_sources), *dll_sources, *cosave_sources
     ])

@@ -124,6 +124,7 @@ PY
     test_runtime_lock_timing -v
   run_validation python3 -m unittest discover -s tests -p 'test_save_write_probe.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_skse_copy_pair.py' -v
+  run_validation python3 -m unittest discover -s tests -p 'test_mod_save_transfer.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_autosave_preferences.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_game_language.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_ui_language.py' -v

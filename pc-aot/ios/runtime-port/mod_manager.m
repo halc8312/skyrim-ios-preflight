@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -29,6 +30,8 @@
 #include "game_language.h"
 #import "ui_language.h"
 #include "copy_pair.h"
+#include "mod_save_transfer.h"
+#include "save_paths.h"
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 #include "PcGuestSkseTrial.h"
 #include "inspect.h"
@@ -2300,17 +2303,21 @@ static dispatch_queue_t SaveCopyQueue(void) {
     return queue;
 }
 
-static int CopySelectedSave(NSString *source, NSString *target, NSString *profileDirectory,
-                            NSString *profileID, NSString *name, int *side) {
+static int OpenSaveProfileRoot(void) {
     NSString *path = CanonicalSupportPath(Base());
-    if (!path.length) return ENOENT;
+    if (!path.length) { errno = ENOENT; return -1; }
     int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
 #ifdef O_NOFOLLOW_ANY
     flags |= O_NOFOLLOW_ANY;
 #else
     flags |= O_NOFOLLOW;
 #endif
-    int root = open(path.fileSystemRepresentation, flags);
+    return open(path.fileSystemRepresentation, flags);
+}
+
+static int CopySelectedSave(NSString *source, NSString *target, NSString *profileDirectory,
+                            NSString *profileID, NSString *name, int *side) {
+    int root = OpenSaveProfileRoot();
     if (root < 0) return errno;
 #if defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL) && defined(SKYRIM_IOS_MOD_HOOKS)
     NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:profileID];
@@ -2328,7 +2335,161 @@ static int CopySelectedSave(NSString *source, NSString *target, NSString *profil
     return error;
 }
 
-static NSString *saveCopyTargetID; /* main thread, one explicit copy at a time */
+/* Backups use private, short-lived copies so Files never receives a live save.
+ * Restores retain only app-owned staging on interruption. Selecting the same
+ * files and profile reuses identical staging for the pair publisher's retry. */
+static NSString *SaveWorkspacePath(NSString *relative) {
+    return relative.length ? CanonicalSupportPath([Base() stringByAppendingPathComponent:relative]) : nil;
+}
+
+static NSString *NewSaveWorkspace(int *error) {
+    int root = OpenSaveProfileRoot();
+    if (root < 0) { *error = errno; return nil; }
+    if (mkdirat(root, "SaveTransfers", 0700) && errno != EEXIST) {
+        *error = errno;
+        close(root);
+        return nil;
+    }
+    int transfers = openat(root, "SaveTransfers", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    *error = transfers < 0 ? errno : 0;
+    close(root);
+    if (transfers < 0) return nil;
+    NSString *path = SaveWorkspacePath(@"SaveTransfers");
+    if (!path) { close(transfers); *error = ENOENT; return nil; }
+    static dispatch_once_t discoverInterruptedWork;
+    dispatch_once(&discoverInterruptedWork, ^{
+        [[NSURL fileURLWithPath:path isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL];
+        /* Performed on the save queue before the first new workspace. UUID
+         * folders were never submitted for a recoverable restore. */
+        for (NSString *leaf in [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:NULL])
+            if (ValidId(leaf)) {
+                NSString *abandoned = [path stringByAppendingPathComponent:leaf];
+                (void)skyrim_remove_tree(abandoned.fileSystemRepresentation);
+            }
+    });
+    NSString *unique = NSUUID.UUID.UUIDString;
+    if (mkdirat(transfers, unique.fileSystemRepresentation, 0700)) *error = errno;
+    close(transfers);
+    return *error ? nil : [@"SaveTransfers" stringByAppendingPathComponent:unique];
+}
+
+static void RemoveSaveWorkspace(NSString *relative) {
+    if (relative) {
+        NSString *path = SaveWorkspacePath(relative);
+        if (path) (void)skyrim_remove_tree(path.fileSystemRepresentation);
+    }
+}
+
+static int CopyExternalSave(NSString *source, NSString *target, NSString *name, int *side) {
+    int root = OpenSaveProfileRoot();
+    if (root < 0) return errno;
+    const int error = skse_copy_named_save(root, source.fileSystemRepresentation,
+        target.fileSystemRepresentation, name.fileSystemRepresentation, side);
+    close(root);
+    return error;
+}
+
+static int VerifiedSaveFiles(NSString *directory, NSString *name, NSArray<NSURL *> **output) {
+    int companion = 0;
+    const int error = skyrim_save_transfer_check(directory.fileSystemRepresentation, name.fileSystemRepresentation, &companion);
+    if (error) return error;
+    NSArray<NSString *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:NULL];
+    if (files.count != (NSUInteger)(1 + companion) || ![files containsObject:name]) return EBADMSG;
+    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithObject:
+        [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:name] isDirectory:NO]];
+    if (companion) {
+        for (NSString *leaf in files)
+            if (![leaf isEqualToString:name]) [urls addObject:
+                [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:leaf] isDirectory:NO]];
+    }
+    *output = urls;
+    return 0;
+}
+
+/* Require one ESS, and at most one same-stem SKSE explicitly selected in Files. */
+static NSString *SelectedBackupName(NSArray<NSURL *> *urls) {
+    if (urls.count < 1 || urls.count > 2) return nil;
+    NSURL *base = nil, *side = nil;
+    for (NSURL *url in urls) {
+        if (!url.isFileURL) return nil;
+        NSString *ext = url.pathExtension.lowercaseString;
+        if (!base && [ext isEqualToString:@"ess"]) base = url;
+        else if (!side && [ext isEqualToString:@"skse"]) side = url;
+        else return nil;
+    }
+    NSString *name = base.lastPathComponent, *sideName = side.lastPathComponent;
+    const char *leaf = name.fileSystemRepresentation;
+    size_t stem = skse_save_stem(leaf);
+    if (!stem) return nil;
+    const char *companion = sideName.fileSystemRepresentation;
+    if (side && (!companion || strlen(companion) != stem + 5 ||
+        !skse_save_ascii_equal(leaf, companion, stem))) return nil;
+    return name;
+}
+
+static int StageSaveFile(NSURL *original, NSString *directory) {
+    BOOL scoped = [original startAccessingSecurityScopedResource];
+    NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+    __block int result = EIO;
+    [coordinator coordinateReadingItemAtURL:original options:0 error:NULL byAccessor:^(NSURL *url) {
+        NSString *path = url.path;
+        /* Avoid the system /var alias while still rejecting links in the chosen path. */
+        if ([path hasPrefix:@"/var/"]) path = [@"/private" stringByAppendingString:path];
+        result = skyrim_save_transfer_stage(directory.fileSystemRepresentation,
+            path.fileSystemRepresentation, original.lastPathComponent.fileSystemRepresentation);
+    }];
+    if (scoped) [original stopAccessingSecurityScopedResource];
+    return result;
+}
+
+static NSString *SaveTransferDigest(NSArray<NSURL *> *files, NSString *targetID) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObjects:@"restore-v1", targetID, nil];
+    for (NSURL *file in files) {
+        NSString *digest = FileDigest(file.path);
+        if (!digest) return nil;
+        [parts addObjectsFromArray:@[file.lastPathComponent, digest]];
+    }
+    return HexDigest([[parts componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+static int RestoreSelectedSave(NSArray<NSURL *> *files, NSString *target, NSString *targetID, NSString *name, int *side) {
+    int error = 0;
+    NSString *incoming = NewSaveWorkspace(&error);
+    NSString *directory = incoming ? SaveWorkspacePath(incoming) : nil;
+    if (!directory && !error) error = EIO;
+    for (NSURL *url in files) {
+        if (error) break;
+        error = StageSaveFile(url, directory);
+    }
+    NSArray<NSURL *> *validated = nil;
+    if (!error) error = VerifiedSaveFiles(directory, name, &validated);
+    NSString *digest = error ? nil : SaveTransferDigest(validated, targetID);
+    if (!error && !digest) error = EIO;
+    NSString *staged = digest ? [@"SaveTransfers" stringByAppendingPathComponent:
+        [@"Restore-" stringByAppendingString:digest]] : nil;
+    BOOL reusedStage = NO;
+    if (!error) {
+        NSString *path = SaveWorkspacePath(staged);
+        if (!path) error = EIO;
+        else if (!renameatx_np(AT_FDCWD, directory.fileSystemRepresentation, AT_FDCWD, path.fileSystemRepresentation, RENAME_EXCL))
+            incoming = nil;
+        else if (errno == EEXIST) {
+            reusedStage = YES;
+            NSArray<NSURL *> *previous = nil;
+            error = VerifiedSaveFiles(path, name, &previous);
+            if (!error && ![SaveTransferDigest(previous, targetID) isEqualToString:digest]) error = ESTALE;
+        } else error = errno;
+    }
+    RemoveSaveWorkspace(incoming);
+    if (error) return error;
+    error = CopyExternalSave(staged, target, name, side);
+    /* Only the copy engine can report an incomplete rollback. A repeat with
+     * the same authenticated stage can recover a partial published pair. */
+    if (error != EIO && (error != EEXIST || !reusedStage)) RemoveSaveWorkspace(staged);
+    return error;
+}
+
+static NSString *saveCopyTargetID; /* main thread, one explicit copy or restore at a time */
 
 static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
     switch (error) {
@@ -2337,6 +2498,11 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
                                                           @"%@ にセーブとStorageUtilの追加データをコピーしました。"), profile];
         return [NSString stringWithFormat:side ? T(@"Copied both .ess and .skse files to %@.", @"%@ に .ess と .skse の両方をコピーしました。") :
             T(@"Copied the .ess file to %@.", @"%@ に .ess をコピーしました。"), profile];
+    case EBADMSG:
+        return T(@"Choose a valid Skyrim LE save and an optional matching SKSE Classic file.",
+                 @"有効なSkyrim LEのセーブと、必要なら同名のSKSE Classicファイルを選んでください。");
+    case EFBIG:
+        return T(@"The save or its companion is too large to transfer.", @"セーブまたは追加セーブが大きすぎて転送できません。");
     case EEXIST:
         return T(@"A save or companion with this name already exists.", @"同じ名前のセーブまたは追加セーブがあります。");
     case ESTALE:
@@ -2358,13 +2524,15 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 
 @interface SKSaveCopyProfiles : UITableViewController
 @property(nonatomic, copy) NSString *sourceID, *saveName;
+@property(nonatomic, copy) NSArray<NSURL *> *restoreFiles;
 @property(nonatomic, copy) NSArray<NSDictionary *> *targets;
 @end
 
 @implementation SKSaveCopyProfiles
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = T(@"Copy save to profile", @"セーブのコピー先");
+    self.title = self.restoreFiles ? T(@"Restore save to profile", @"セーブの復元先") :
+        T(@"Copy save to profile", @"セーブのコピー先");
     NSMutableArray<NSMutableDictionary *> *targets = [NSMutableArray array];
     NSCountedSet *names = [NSCountedSet set];
     NSUInteger number = 0;
@@ -2401,12 +2569,19 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 }
 - (void)reportCopy:(int)error side:(int)side profile:(NSString *)profile {
     NSString *message = SaveCopyMessage(error, side, profile);
+    NSString *title = error ? T(@"Could not copy save", @"セーブをコピーできませんでした") :
+        T(@"Save copied", @"セーブをコピーしました");
+    if (self.restoreFiles) {
+        title = error ? T(@"Could not restore save", @"セーブを復元できませんでした") :
+            T(@"Save restored", @"セーブを復元しました");
+        if (!error) message = [NSString stringWithFormat:T(@"Restore complete. Select %@ and fully reopen SkyrimIOS to load the save.",
+            @"復元しました。「%@」を選び、SkyrimIOSを完全終了して開き直すと読み込めます。"), profile];
+    }
     if (!self.viewIfLoaded.window || self.navigationController.topViewController != self) {
         skyrim_mobile_show_notice(message);
         return;
     }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:error ? T(@"Could not copy save", @"セーブをコピーできませんでした") :
-        T(@"Save copied", @"セーブをコピーしました") message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:T(@"OK", @"OK") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -2421,6 +2596,7 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
         return;
     }
     NSString *targetName = ProfileName(target), *saveName = self.saveName, *targetDirectory = ProfileDir(target);
+    NSArray<NSURL *> *restoreFiles = self.restoreFiles;
     saveCopyTargetID = targetID;
     self.navigationItem.hidesBackButton = YES;
     UIGestureRecognizer *back = self.navigationController.interactivePopGestureRecognizer;
@@ -2433,7 +2609,8 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
     [progress startAnimating];
     dispatch_async(SaveCopyQueue(), ^{
         int side = 0;
-        int error = CopySelectedSave(sourcePath, targetPath, targetDirectory, targetID, saveName, &side);
+        int error = restoreFiles ? RestoreSelectedSave(restoreFiles, targetPath, targetID, saveName, &side) :
+            CopySelectedSave(sourcePath, targetPath, targetDirectory, targetID, saveName, &side);
         dispatch_async(dispatch_get_main_queue(), ^{
             saveCopyTargetID = nil;
             self.navigationItem.hidesBackButton = NO;
@@ -2446,9 +2623,12 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 }
 @end
 
-@interface SKSaves : UITableViewController
+@interface SKSaves : UITableViewController <UIDocumentPickerDelegate>
 @property(nonatomic, strong) NSArray<NSDictionary *> *saves;
 @property(nonatomic, copy) NSString *sourceProfileID;
+@property(nonatomic, copy) NSString *exportWorkspace;
+@property(nonatomic, weak) UIDocumentPickerViewController *exportPicker;
+@property(nonatomic) BOOL preparingBackup;
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 @property(nonatomic, copy) NSString *companionDirectory;
 @property(nonatomic) BOOL checkingCompanion;
@@ -2457,6 +2637,8 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 @implementation SKSaves
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = T(@"Save check", @"セーブの確認"); self.saves = nil;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:T(@"Restore from Files", @"ファイルから復元")
+        style:UIBarButtonItemStylePlain target:self action:@selector(chooseRestore)];
     self.sourceProfileID = activeProfile;
     NSString *dir = SavesDir(); NSSet *loaded = LoadedPluginSet();
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
@@ -2467,11 +2649,95 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
         dispatch_async(dispatch_get_main_queue(), ^{ self.saves = saves; [self.tableView reloadData]; });
     });
 }
+- (void)dealloc {
+    NSString *workspace = _exportWorkspace;
+    if (workspace) dispatch_async(SaveCopyQueue(), ^{ RemoveSaveWorkspace(workspace); });
+}
+- (void)chooseRestore {
+    if (saveCopyTargetID || self.preparingBackup || self.presentedViewController) return;
+    if (Profiles().count < 2) {
+        skyrim_mobile_show_notice(T(@"Create a separate MOD profile before restoring a save.",
+                                    @"先にMOD設定で別のプロファイルを作成してください。"));
+        return;
+    }
+    UIAlertController *explain = [UIAlertController alertControllerWithTitle:T(@"Restore from Files", @"ファイルから復元")
+        message:T(@"Select one Skyrim LE .ess and, if available, its same-name .skse. Choose a profile other than the one currently running. Existing saves are kept.",
+                  @"Skyrim LEの .ess を1件と、あれば同名の .skse を選択します。起動中とは別のプロファイルを選べます。既存のセーブは保持されます。")
+        preferredStyle:UIAlertControllerStyleAlert];
+    [explain addAction:[UIAlertAction actionWithTitle:T(@"Cancel", @"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    [explain addAction:[UIAlertAction actionWithTitle:T(@"Choose files", @"ファイルを選択") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        (void)action;
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+            initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
+        picker.delegate = self;
+        picker.allowsMultipleSelection = YES;
+        [self presentViewController:picker animated:YES completion:nil];
+    }]];
+    [self presentViewController:explain animated:YES completion:nil];
+}
+- (void)finishExport {
+    NSString *workspace = self.exportWorkspace;
+    self.exportWorkspace = nil;
+    self.exportPicker = nil;
+    if (workspace) dispatch_async(SaveCopyQueue(), ^{ RemoveSaveWorkspace(workspace); });
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)picker {
+    if (picker == self.exportPicker) [self finishExport];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)files {
+    if (picker == self.exportPicker) { [self finishExport]; return; }
+    NSString *name = SelectedBackupName(files);
+    if (!name) {
+        skyrim_mobile_show_notice(SaveCopyMessage(EBADMSG, 0, nil));
+        return;
+    }
+    if (saveCopyTargetID || ![self.sourceProfileID isEqual:activeProfile] || self.navigationController.topViewController != self)
+        return;
+    SKSaveCopyProfiles *profiles = [[SKSaveCopyProfiles alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    profiles.sourceID = self.sourceProfileID;
+    profiles.saveName = name;
+    profiles.restoreFiles = files;
+    [self.navigationController pushViewController:profiles animated:YES];
+}
+- (void)exportSave:(NSString *)name {
+    if (saveCopyTargetID || self.preparingBackup || self.presentedViewController ||
+        ![self.sourceProfileID isEqual:activeProfile]) return;
+    NSString *source = RelativeSavesDir(ProfileById(self.sourceProfileID));
+    if (!source) return;
+    self.preparingBackup = YES;
+    skyrim_mobile_show_notice(T(@"Preparing save backup…", @"セーブのバックアップを準備しています…"));
+    dispatch_async(SaveCopyQueue(), ^{
+        int side = 0;
+        NSString *sourceDirectory = SaveWorkspacePath(source);
+        int error = skyrim_save_transfer_check(sourceDirectory.fileSystemRepresentation, name.fileSystemRepresentation, &side);
+        NSString *workspace = error ? nil : NewSaveWorkspace(&error);
+        NSArray<NSURL *> *files = nil;
+        if (!error) error = CopyExternalSave(source, workspace, name, &side);
+        if (!error) error = VerifiedSaveFiles(SaveWorkspacePath(workspace), name, &files);
+        if (error) RemoveSaveWorkspace(workspace);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.preparingBackup = NO;
+            if (error) { skyrim_mobile_show_notice(SaveCopyMessage(error, side, nil)); return; }
+            if (self.navigationController.topViewController != self || !self.viewIfLoaded.window || self.presentedViewController) {
+                dispatch_async(SaveCopyQueue(), ^{ RemoveSaveWorkspace(workspace); });
+                return;
+            }
+            UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:files asCopy:YES];
+            picker.delegate = self;
+            self.exportWorkspace = workspace;
+            self.exportPicker = picker;
+            [self presentViewController:picker animated:YES completion:nil];
+        });
+    });
+}
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { (void)t; (void)s; return self.saves.count ? (NSInteger)self.saves.count : 1; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
     (void)t; (void)s;
-    return T(@"Swipe a save left to copy it to another profile. The check uses this launch's plugin list and available files. Saving again after loading without a MOD removes its items and changes from the save.",
-             @"セーブを左にスワイプすると別のプロファイルへコピーできます。確認は今回のプラグイン一覧と利用できるファイルに基づきます。使っていたMODを外して読み込み、保存すると、そのMODの物や変化がセーブから消えます。");
+    NSString *check = T(@"Swipe a save left to copy it to another profile. The check uses this launch's plugin list and available files. Saving again after loading without a MOD removes its items and changes from the save.",
+                       @"セーブを左にスワイプすると別のプロファイルへコピーできます。確認は今回のプラグイン一覧と利用できるファイルに基づきます。使っていたMODを外して読み込み、保存すると、そのMODの物や変化がセーブから消えます。");
+    return [NSString stringWithFormat:@"%@\n\n%@", check,
+        T(@"Swipe a save to back up its .ess and any matching SKSE Classic file to Files. App-internal StorageUtil data stays in its profile.",
+          @"セーブをスワイプすると、.ess と同名のSKSE Classicファイルを「ファイル」に書き出せます。アプリ内部のStorageUtilデータはプロファイル内に残ります。")];
 }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p {
     (void)t;
@@ -2493,7 +2759,8 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 }
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)table trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)item {
     (void)table;
-    if (saveCopyTargetID || ![self.sourceProfileID isEqual:activeProfile] || (NSUInteger)item.row >= self.saves.count) return nil;
+    if (saveCopyTargetID || self.preparingBackup || ![self.sourceProfileID isEqual:activeProfile] ||
+        (NSUInteger)item.row >= self.saves.count) return nil;
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
     if (self.checkingCompanion) return nil;
 #endif
@@ -2508,7 +2775,18 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
         done(YES);
         [self.navigationController pushViewController:targets animated:YES];
     }];
-    UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:@[copy]];
+    NSMutableArray<UIContextualAction *> *choices = [NSMutableArray arrayWithObject:copy];
+    if (![self.saves[item.row][@"unreadable"] boolValue]) {
+        UIContextualAction *backup = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+            title:T(@"Back up to Files", @"ファイルにバックアップ") handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
+            (void)action; (void)view;
+            BOOL current = self.navigationController.topViewController == self;
+            done(current);
+            if (current) [self exportSave:name];
+        }];
+        [choices addObject:backup];
+    }
+    UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:choices];
     actions.performsFirstActionWithFullSwipe = NO;
     return actions;
 }
@@ -2542,7 +2820,8 @@ static NSString *CompanionResult(SkseInspectStatus status, const SkseInspectInfo
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (saveCopyTargetID || !self.companionDirectory || self.checkingCompanion || (NSUInteger)indexPath.row >= self.saves.count) return;
+    if (saveCopyTargetID || self.preparingBackup || !self.companionDirectory || self.checkingCompanion ||
+        (NSUInteger)indexPath.row >= self.saves.count) return;
     self.checkingCompanion = YES;
     NSString *directory = self.companionDirectory;
     NSString *name = self.saves[indexPath.row][@"name"];
