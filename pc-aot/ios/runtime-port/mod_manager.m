@@ -3594,6 +3594,21 @@ static NSString *MeshInputsKey(NSArray<NSString *> *archives) {
     }
     return HexDigest([s dataUsingEncoding:NSUTF8StringEncoding]);
 }
+
+enum MeshInputStatus {
+    MeshInputsMatch = 0,
+    MeshInputsUnavailable = 1,
+    MeshFormatChanged = 2,
+    MeshSourceChanged = 4,
+};
+
+static enum MeshInputStatus MeshCheckInputs(NSDictionary *package, NSString *inputs) {
+    if (!inputs) return MeshInputsUnavailable;
+    if (![package[@"meshoptVersion"] isEqual:@(kMeshOptVersion)]) return MeshFormatChanged;
+    if (![inputs isEqual:package[@"meshoptInputs"]]) return MeshSourceChanged;
+    return MeshInputsMatch;
+}
+
 static unsigned MeshTargets(int level, BOOL merge) {
     unsigned t = SKYRIM_MESHOPT_PARTITIONS | SKYRIM_MESHOPT_SKINNED_SHAPES | SKYRIM_MESHOPT_PARTITION_VERTICES;
     if (level >= 2) t |= SKYRIM_MESHOPT_SHAPES | SKYRIM_MESHOPT_STATIC_VERTICES | SKYRIM_MESHOPT_WHITE_COLORS | SKYRIM_MESHOPT_WELD;
@@ -3680,10 +3695,16 @@ static NSString *MeshStatusText(void) {
     NSDictionary *pkg = MeshPackageForProfile(profile, YES);
     if (!pkg) return T(@"Off", @"オフ");
     NSArray *archives = MeshArchives();
-    BOOL stale = !archives.count || ![MeshInputsKey(archives) isEqual:pkg[@"meshoptInputs"]] || [pkg[@"meshoptVersion"] unsignedIntValue] != kMeshOptVersion;
+    enum MeshInputStatus status = MeshCheckInputs(pkg, archives.count ? MeshInputsKey(archives) : nil);
     NSString *kind = [pkg[@"meshoptLevel"] intValue] >= 2 ? T(@"All", @"すべて") : T(@"Standard", @"標準");
-    if (stale) return [NSString stringWithFormat:T(@"%@ — rebuild needed", @"%@ — 作り直しが必要"), kind];
-    return [NSString stringWithFormat:T(@"%@ — built (%@ files)", @"%@ — 作成済み（%@ファイル）"), kind, pkg[@"files"] ?: @0];
+    if (status == MeshInputsUnavailable)
+        return T(@"Could not verify the original mesh archives.", @"元のメッシュ用アーカイブを確認できませんでした。");
+    if (status != MeshInputsMatch)
+        return [NSString stringWithFormat:T(@"%@ — rebuild needed", @"%@ — 作り直しが必要"), kind];
+    NSString *built = [NSString stringWithFormat:T(@"%@ — built (%@ files)", @"%@ — 作成済み（%@ファイル）"), kind, pkg[@"files"] ?: @0];
+    if ([profileID isEqual:activeProfile] && ![launchPackageIds containsObject:pkg[@"id"]])
+        return [NSString stringWithFormat:T(@"%@ — not applied at launch", @"%@ — 今回の起動では未適用"), built];
+    return built;
 }
 
 static int MeshProgress(void *ctx, size_t done, size_t total, const char *path) {
@@ -3756,8 +3777,7 @@ static BOOL MeshRetirePackages(NSSet<NSString *> *ids) {
 
 static NSString *ReusableMeshPackage(NSString *inputs, int level, BOOL merge) {
     for (NSDictionary *p in InstalledPackages()) {
-        if (!IsMeshPackage(p) || ![p[@"meshoptInputs"] isEqual:inputs] ||
-            [p[@"meshoptVersion"] unsignedIntValue] != kMeshOptVersion ||
+        if (!IsMeshPackage(p) || MeshCheckInputs(p, inputs) != MeshInputsMatch ||
             [p[@"meshoptLevel"] intValue] != level || [p[@"meshoptMerge"] boolValue] != merge) continue;
         NSString *data = [PackageDir(p[@"id"]) stringByAppendingPathComponent:@"Data"];
         struct stat st;
@@ -4030,14 +4050,21 @@ static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) {
     NSArray<NSString *> *archives = MeshArchives();
     NSString *inputs = archives.count ? MeshInputsKey(archives) : nil;
     NSMutableArray<NSString *> *usable = [NSMutableArray array];
+    unsigned rejected = 0;
     for (NSString *pid in generated) {
-        NSDictionary *p = LoadPackage(pid);
-        if (inputs && [inputs isEqual:p[@"meshoptInputs"]] && [p[@"meshoptVersion"] unsignedIntValue] == kMeshOptVersion)
-            [usable addObject:pid];
+        enum MeshInputStatus status = MeshCheckInputs(LoadPackage(pid), inputs);
+        if (status == MeshInputsMatch) [usable addObject:pid];
+        else rejected |= status;
     }
-    const BOOL stale = usable.count < generated.count;
-    if (stale) notice = T(@"The optimized meshes are out of date. Rebuild them in Settings > MOD.",
-                          @"最適化したメッシュが古いため、今回は使いませんでした。設定のMODから作り直してください。");
+    const BOOL stale = (rejected & (MeshFormatChanged | MeshSourceChanged)) != 0;
+    if (!usable.count) {
+        if (rejected & MeshInputsUnavailable)
+            notice = T(@"Could not verify the original mesh archives at launch. The optimized meshes were skipped.",
+                       @"起動時に元のメッシュ用アーカイブを確認できなかったため、最適化したメッシュは今回使いませんでした。");
+        else if (stale)
+            notice = T(@"The optimized meshes are out of date. Rebuild them in Settings > MOD.",
+                       @"最適化したメッシュが古いため、今回は使いませんでした。設定のMODから作り直してください。");
+    }
     NSUInteger filtered = 0;
     if (usable.count) {
         NSData *ledger = MeshExclusionLedger(others, &filtered);
@@ -4056,6 +4083,9 @@ static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) {
     }
     fprintf(stderr, "IOS_MESHOPT deploy package=1 active=%d stale=%d filtered=%lu\n",
             usable.count ? 1 : 0, stale ? 1 : 0, (unsigned long)filtered);
+    if (rejected)
+        fprintf(stderr, "IOS_MESHOPT input_check unavailable=%d format_changed=%d source_changed=%d\n",
+                !!(rejected & MeshInputsUnavailable), !!(rejected & MeshFormatChanged), !!(rejected & MeshSourceChanged));
     [ids removeAllObjects];
     [ids addObjectsFromArray:usable];
     [ids addObjectsFromArray:others];

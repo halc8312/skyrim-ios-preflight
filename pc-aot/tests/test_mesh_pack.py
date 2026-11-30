@@ -213,11 +213,14 @@ class MeshPackTests(unittest.TestCase):
         schema = receiver.Schema()
         for line in ('IOS_MESHOPT summary level=2 merge=0 files=17254 changed=15582 kept=1500 rejected=0 unreadable=3 skipped_bsa=2 seconds=412 free_mb=18000',
                      'IOS_MESHOPT deploy package=1 active=1 stale=0 filtered=12',
+                     'IOS_MESHOPT input_check unavailable=1 format_changed=0 source_changed=0',
+                     'IOS_MESHOPT input_check unavailable=0 format_changed=1 source_changed=1',
                      'IOS_MESHOPT reject hash=0123456789abcdef reason=verify',
                      'IOS_DIAG_SETTING key=20 value=1', 'IOS_DIAG_SETTING key=22 value=0'):
             with self.subTest(line=line):
                 schema.line(line)
         for line in ('IOS_MESHOPT reject path=meshes/x.nif reason=verify', 'IOS_MESHOPT reject hash=0123456789abcdef reason=other',
+                     'IOS_MESHOPT input_check unavailable=1 format_changed=0 source_changed=0 file=Skyrim.bsa',
                      'IOS_MESHOPT summary level=3 merge=0 files=1 changed=1 kept=0 rejected=0 unreadable=0 skipped_bsa=0 seconds=1 free_mb=1',
                      'IOS_DIAG_SETTING key=23 value=1'):
             with self.subTest(line=line):
@@ -232,6 +235,66 @@ class MeshPackTests(unittest.TestCase):
         self.assertIn('HubOptimize, HubMesh, HubSafety', manager)
         ui = (PORT / 'mobile_ui.m').read_text()
         self.assertIn('"lightweight", "grids", "meshopt", "meshoptMerge"}', ui)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Foundation launch fixture requires macOS")
+    def test_launch_distinguishes_unavailable_archives_from_stale_meshes(self):
+        manager = (PORT / "mod_manager.m").read_text()
+        input_check = manager[manager.index("enum MeshInputStatus {"):manager.index("static unsigned MeshTargets(")]
+        launch = manager[manager.index("static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) {"):
+                         manager.index("enum { HubProfile,")]
+        fixture = r'''
+#import <Foundation/Foundation.h>
+#include <assert.h>
+#include <stdio.h>
+
+static const unsigned kMeshOptVersion = 2;
+static NSDictionary<NSString *, NSDictionary *> *packages;
+static NSString *inputKey;
+static BOOL IsMeshPackage(NSDictionary *package) { return [package[@"generated"] isEqual:@"meshopt"]; }
+static NSDictionary *LoadPackage(NSString *pid) { return packages[pid]; }
+static NSArray<NSString *> *MeshArchives(void) { return inputKey ? @[@"base"] : @[]; }
+static NSString *MeshInputsKey(NSArray<NSString *> *archives) { (void)archives; return inputKey; }
+static NSString *T(NSString *en, NSString *ja) { (void)ja; return en; }
+static NSData *MeshExclusionLedger(NSArray<NSString *> *ids, NSUInteger *filtered) {
+    (void)ids;
+    *filtered = 0;
+    return [@"ledger" dataUsingEncoding:NSUTF8StringEncoding];
+}
+static NSString *PackageDir(NSString *pid) { (void)pid; return NSProcessInfo.processInfo.environment[@"MESH_FIXTURE_DIR"]; }
+''' + input_check + launch + r'''
+int main(void) {
+    @autoreleasepool {
+        packages = @{
+            @"match": @{@"generated": @"meshopt", @"meshoptVersion": @2, @"meshoptInputs": @"base"},
+            @"old": @{@"generated": @"meshopt", @"meshoptVersion": @1, @"meshoptInputs": @"base"},
+            @"changed": @{@"generated": @"meshopt", @"meshoptVersion": @2, @"meshoptInputs": @"previous"},
+        };
+        NSMutableArray *ids = [@[@"match", @"skyui"] mutableCopy];
+        assert([MeshPrepareLaunch(ids) hasPrefix:@"Could not verify"]);
+        assert([ids isEqual:@[@"skyui"]]);
+        inputKey = @"base";
+        ids = [@[@"old", @"changed", @"skyui"] mutableCopy];
+        assert([MeshPrepareLaunch(ids) containsString:@"out of date"]);
+        assert([ids isEqual:@[@"skyui"]]);
+        ids = [@[@"old", @"skyui", @"match"] mutableCopy];
+        assert(MeshPrepareLaunch(ids) == nil);
+        assert(([ids isEqual:@[@"match", @"skyui"]]));
+    }
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="mesh-launch-") as temp:
+            source, binary = Path(temp) / "launch.m", Path(temp) / "launch"
+            source.write_text(fixture)
+            subprocess.run(["xcrun", "clang", "-fobjc-arc", "-framework", "Foundation",
+                            "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary)],
+                           check=True, timeout=60)
+            result = subprocess.run([str(binary)], env={**os.environ, "MESH_FIXTURE_DIR": temp},
+                                    check=True, capture_output=True, text=True, timeout=15)
+            for flags in ("unavailable=1 format_changed=0 source_changed=0",
+                          "unavailable=0 format_changed=1 source_changed=1"):
+                self.assertIn(f"IOS_MESHOPT input_check {flags}", result.stderr)
+            self.assertIn("active=0 stale=0 filtered=0", result.stderr)
+            self.assertIn("active=1 stale=1 filtered=0", result.stderr)
 
     def test_unreadable_and_foreign_files_are_counted_and_never_written(self):
         d = self.folder()

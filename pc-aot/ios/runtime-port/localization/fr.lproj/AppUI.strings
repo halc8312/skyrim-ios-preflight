@@ -688,3 +688,6 @@
 "Enter a width from 320 to 8192 and a height from 240 up to the width." = "Saisissez une largeur de 320 à 8192 et une hauteur d’au moins 240 qui ne dépasse pas la largeur.";
 "ENB presets are available for diagnostics. Rendering is unavailable." = "Les préréglages ENB peuvent être inspectés dans les diagnostics. Leurs effets ne sont pas disponibles en jeu.";
 "Could not read the ENB preset." = "Impossible de lire le préréglage ENB.";
+"Could not verify the original mesh archives." = "Impossible de vérifier les archives des maillages d’origine.";
+"Could not verify the original mesh archives at launch. The optimized meshes were skipped." = "Impossible de vérifier les archives des maillages d’origine au lancement. Les maillages optimisés n’ont pas été utilisés.";
+"%@ — not applied at launch" = "%@ — non appliqués au lancement";

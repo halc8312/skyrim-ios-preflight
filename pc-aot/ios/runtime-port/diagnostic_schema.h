@@ -110,6 +110,7 @@ typedef enum SkyrimDiagnosticSettingKey {
     X("IOS_LIGHT", "^IOS_LIGHT summary mode=[0-4] keys=[0-9]{1,3} read=[0-9]{1,3} changed=[0-9]{1,3} exempt=[0-9]{1,3} unread=(?:[A-Za-z0-9]{1,32}(?:,[A-Za-z0-9]{1,32}){0,100})?$") \
     X("IOS_MESHOPT", "^IOS_MESHOPT summary level=[0-2] merge=[01] files=[0-9]{1,7} changed=[0-9]{1,7} kept=[0-9]{1,7} rejected=[0-9]{1,7} unreadable=[0-9]{1,7} skipped_bsa=[0-5] seconds=[0-9]{1,7} free_mb=[0-9]{1,9}$") \
     X("IOS_MESHOPT", "^IOS_MESHOPT deploy package=[01] active=[01] stale=[01] filtered=[0-9]{1,7}$") \
+    X("IOS_MESHOPT", "^IOS_MESHOPT input_check unavailable=[01] format_changed=[01] source_changed=[01]$") \
     X("IOS_MESHOPT", "^IOS_MESHOPT reject hash=[0-9a-f]{16} reason=(?:verify|read|write)$") \
     X("IOS_SHADER_OPTION", "^IOS_SHADER_OPTION option=[0-7] enabled=[01]$") \
     X("IOS_SHADER_POLICY", "^IOS_SHADER_POLICY schema=1 module_cold=[01] cold_scope=[01]$") \
