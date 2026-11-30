@@ -119,6 +119,18 @@ class RequirementTests(unittest.TestCase):
         (linked_dir / "Scripts").symlink_to(real)
         self.assertEqual(self.check(skyui, linked_dir)[0], UNREADABLE)
 
+    def test_linked_data_roots_are_refused(self):
+        real = self.root("real", self.skyui(**{"Scripts/SKSE.pex": skse_pex(), "FNIS.esp": b"fnis"}))
+        linked = self.top / "linked"
+        linked.symlink_to(real, target_is_directory=True)
+        self.assertEqual(self.check(f"{real}/")[0], OK)
+        self.assertEqual(self.check("--xpmse", real), [0, 0, 0, 0, 1, 1, 0, 0])
+        for root in (str(linked), f"{linked}/"):
+            with self.subTest(root=root):
+                self.assertEqual(self.check(real, root)[0], UNREADABLE)
+            with self.subTest(xpmse=root):
+                self.assertEqual(self.check("--xpmse", real, root), [0, 0, 0, 0, 0, 0, 0, 8])
+
     def test_xpmse_reports_dependencies_in_profile_order(self):
         def packfile(pointer_bytes):
             return struct.pack("<IIII4BIIIII16sII", 0x57E0E057, 0x10C0C010, 0, 8,

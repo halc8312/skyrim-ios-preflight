@@ -17,7 +17,16 @@ enum { PATH_MAX_BYTES = 4096, PEX_LIMIT = 8 << 20 };
 /* 1 regular file found (path filled), 0 absent, -1 link, alias or error. */
 static int resolve(const char *root, const char *relative, char *out, size_t capacity) {
     char current[PATH_MAX_BYTES], part[256];
-    if (snprintf(current, sizeof current, "%s", root) >= (int)sizeof current) return -1;
+    if (!root || !*root) return -1;
+    size_t root_length = strnlen(root, sizeof current);
+    if (root_length == sizeof current) return -1;
+    /* A trailing slash makes lstat follow a link to a directory. */
+    while (root_length > 1 && root[root_length - 1] == '/') --root_length;
+    memcpy(current, root, root_length);
+    current[root_length] = '\0';
+    struct stat st;
+    if (lstat(current, &st)) return errno == ENOENT ? 0 : -1;
+    if (!S_ISDIR(st.st_mode)) return -1;
     while (*relative) {
         size_t n = strcspn(relative, "/");
         if (!n || n >= sizeof part) return -1;
@@ -27,7 +36,6 @@ static int resolve(const char *root, const char *relative, char *out, size_t cap
         int found = skyrim_plugin_child_path(current, part, next, sizeof next);
         if (found < 0) return -1;
         if (!found) return 0;
-        struct stat st;
         if (lstat(next, &st)) return errno == ENOENT ? 0 : -1;
         relative += n;
         const int last = !*relative;
