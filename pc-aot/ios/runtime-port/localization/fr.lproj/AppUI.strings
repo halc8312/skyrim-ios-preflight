@@ -668,6 +668,7 @@
 "HDT High Heels (player third-person trial)" = "HDT High Heels (essai pour le joueur à la troisième personne)";
 "Requires the SkyUI trial, supported High Heels files, and the original High Heels settings. Applies to the player in third person after a full restart." = "Nécessite l’essai SkyUI, les fichiers High Heels compatibles et les réglages d’origine de High Heels. S’applique au joueur à la troisième personne après un redémarrage complet de l’application.";
 "Enabled for this launch." = "Activé pour ce lancement.";
+"Disabled for this launch." = "Désactivé pour ce lancement.";
 "Off at startup." = "Désactivé au démarrage.";
 "Disabled by safe mode." = "Désactivé par le mode sans échec.";
 "The startup plugin list could not be verified." = "Impossible de vérifier la liste des modules au démarrage.";

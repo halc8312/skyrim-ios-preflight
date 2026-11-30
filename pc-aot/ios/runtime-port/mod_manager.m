@@ -3196,10 +3196,8 @@ static BOOL SaveProfileToggle(UISwitch *toggle, NSString *key) {
 }
 
 #if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
-static NSString *HighHeelLaunchText(NSString *profileID) {
-    if (![profileID isEqualToString:heelLaunchProfile]) return nil;
+static NSString *HighHeelLaunchReason(void) {
     switch (heelLaunchStatus) {
-    case HeelLaunchEnabled: return T(@"Enabled for this launch.", @"今回の起動では有効です。");
     case HeelLaunchOff: return T(@"Off at startup.", @"起動時の設定はオフでした。");
     case HeelLaunchSafeMode: return T(@"Disabled by safe mode.", @"セーフモードで無効になりました。");
     case HeelLaunchPluginList: return T(@"The startup plugin list could not be verified.", @"起動時のプラグイン一覧を確認できませんでした。");
@@ -3211,6 +3209,15 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
     case HeelLaunchSetupFailed: return T(@"High Heels could not be initialized.", @"High Heelsを初期化できませんでした。");
     default: return nil;
     }
+}
+
+static NSString *HighHeelLaunchText(NSString *profileID) {
+    if (![profileID isEqualToString:heelLaunchProfile]) return nil;
+    if (heelLaunchStatus == HeelLaunchEnabled)
+        return T(@"Enabled for this launch.", @"今回の起動では有効です。");
+    NSString *reason = HighHeelLaunchReason();
+    return reason ? [@[T(@"Disabled for this launch.", @"今回の起動では無効です。"), reason]
+        componentsJoinedByString:@" "] : nil;
 }
 #endif
 
