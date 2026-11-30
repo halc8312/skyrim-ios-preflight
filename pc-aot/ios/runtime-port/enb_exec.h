@@ -4,9 +4,8 @@
  * game's device (native DXVK in this port). It restores the game's state, never
  * calls Present and rejects a call made inside a scene.
  *
- * HLSL is compiled by an injected function (the app passes its vkd3d-shader
- * route; tests pass a libvkd3d-shader one), so this file has no compiler
- * dependency. A pass renders into a scratch texture when more passes follow;
+ * HLSL is compiled by an injected function. enb_shader_compile.cpp provides
+ * the vkd3d-shader implementation. A pass renders into a scratch texture when more passes follow;
  * the last pass writes the output surface. TextureColor is the previous pass's
  * result (the scene copy for the first pass).
  */

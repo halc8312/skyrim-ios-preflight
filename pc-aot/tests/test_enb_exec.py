@@ -8,10 +8,38 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 
+ROOT = Path(__file__).resolve().parents[1]
+PORT = ROOT / "ios/runtime-port"
+
+
 class EnbExecTests(unittest.TestCase):
+    def test_common_sm3_compiler_callback(self):
+        cxx = shutil.which(os.environ.get("CXX", "c++"))
+        if os.name != "posix" or not cxx:
+            self.skipTest("A POSIX C++ compiler is required.")
+        vendor = Path(os.environ.get("SKYRIM_SKYDREAM_SOURCE", ROOT / "vendor/skydream")) / "third_party"
+        native = vendor / "dxvk/include/native"
+        vkd3d = vendor / "vkd3d/include"
+        if not (native / "directx/d3d9.h").is_file() or not (vkd3d / "vkd3d_shader.h").is_file():
+            self.skipTest("Set SKYRIM_SKYDREAM_SOURCE to the pinned Skydream checkout.")
+        flags = []
+        if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
+            flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "test_enb_shader_compile"
+            subprocess.run([
+                cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DDXVK_NATIVE", "-D_WIN32_WINNT=0x0a00",
+                *flags, "-I", PORT, "-isystem", native / "directx", "-isystem", native / "windows",
+                "-isystem", native, "-isystem", vkd3d, PORT / "enb_shader_compile.cpp",
+                ROOT / "tests/native/test_enb_shader_compile.cpp", "-o", binary,
+            ], check=True, timeout=120)
+            subprocess.run([binary], check=True, timeout=10)
+
     def test_effects_render_expected_pixels(self):
         binary = os.environ.get("SKYRIM_ENB_EXEC_TEST")
         if not binary or not Path(binary).is_file():

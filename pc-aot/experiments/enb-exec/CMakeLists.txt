@@ -26,7 +26,7 @@ add_subdirectory("${dxvk}" dxvk)
 set(port "${CMAKE_CURRENT_SOURCE_DIR}/../../ios/runtime-port")
 set(CMAKE_C_STANDARD 11)
 add_executable(enb_exec_test enb_exec_test.cpp "${port}/enb_exec.cpp" "${port}/enb_runtime.cpp"
-    "${port}/enb_fx.c" "${port}/enb_ini.c" "${port}/enb_preset.c" "${port}/mod_plugins.c")
+    "${port}/enb_shader_compile.cpp" "${port}/enb_fx.c" "${port}/enb_ini.c" "${port}/enb_preset.c" "${port}/mod_plugins.c")
 target_compile_features(enb_exec_test PRIVATE cxx_std_17)
 target_compile_definitions(enb_exec_test PRIVATE DXVK_NATIVE NOMINMAX _WIN32_WINNT=0x0a00)
 target_include_directories(enb_exec_test PRIVATE "${port}" "${ENB_VKD3D_INCLUDE}")

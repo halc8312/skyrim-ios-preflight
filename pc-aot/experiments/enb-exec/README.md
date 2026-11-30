@@ -1,8 +1,12 @@
 # ENB effect execution check (Linux, software Vulkan)
 
-`enb_exec_test` lowers authored ENB-style effect files (`ios/runtime-port/enb_fx.c`), compiles their passes with
-libvkd3d-shader 2.0 and runs them with `EnbEffectExec` (`ios/runtime-port/enb_exec.cpp`) on the port's pinned native DXVK
-D3D9 device. It reads every output pixel back and compares it with a CPU value. It has no ENB binary, preset or game input.
+`enb_exec_test` lowers authored ENB-style effect files (`ios/runtime-port/enb_fx.c`) and compiles their passes through the
+`enb_compile_sm3` callback with libvkd3d-shader 2.0. It runs them with `EnbEffectExec` (`ios/runtime-port/enb_exec.cpp`)
+on the port's pinned native DXVK D3D9 device, then compares every output pixel with a CPU value. It has no ENB binary,
+preset or game input.
+
+`tests/test_enb_exec.py` also checks the standalone callback with the pinned Skydream headers and a fake compiler.
+Set `SKYRIM_SKYDREAM_SOURCE` if the checkout is outside `pc-aot/vendor/skydream`. This check needs a C++ compiler.
 
 Checked: one pixel-shader pass with a constant that changes between runs; two passes with a vertex shader at full and at
 half intermediate resolution; a second technique; a pass writing a named `RenderTarget64` that a later pass samples; an

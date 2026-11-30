@@ -3,6 +3,7 @@
  * software Vulkan driver here) and reads every output pixel back. No ENB binary, preset or game input. */
 #include "enb_exec.h"
 #include "enb_runtime.h"
+#include "enb_shader_compile.h"
 
 #include <cmath>
 #include <cstdio>
@@ -15,7 +16,6 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <SDL_vulkan.h>
-#include <vkd3d_shader.h>
 
 namespace {
 void expect(bool ok, const char* what) { if (!ok) throw std::runtime_error(what); }
@@ -31,22 +31,6 @@ template <class T> struct Ptr {
     T* get() const { return p; }
     T* operator->() const { return p; }
 };
-
-bool compileHlsl(const std::string& hlsl, const std::string& entry, const std::string& profile, std::vector<DWORD>& code,
-                 std::string& log) {
-    vkd3d_shader_hlsl_source_info source = {VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO, nullptr, entry.c_str(), {}, profile.c_str()};
-    vkd3d_shader_compile_info info = {VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO, &source, {hlsl.data(), hlsl.size()},
-                                      VKD3D_SHADER_SOURCE_HLSL, VKD3D_SHADER_TARGET_D3D_BYTECODE, nullptr, 0,
-                                      VKD3D_SHADER_LOG_WARNING, "enb"};
-    vkd3d_shader_code out = {};
-    char* messages = nullptr;
-    const int status = vkd3d_shader_compile(&info, &out, &messages);
-    if (messages) { log += messages; vkd3d_shader_free_messages(messages); }
-    if (status < 0) { vkd3d_shader_free_shader_code(&out); return false; }
-    code.assign(static_cast<const DWORD*>(out.code), static_cast<const DWORD*>(out.code) + out.size / 4);
-    vkd3d_shader_free_shader_code(&out);
-    return true;
-}
 
 constexpr DWORD quadrantColors[] = {0x23281030, 0xb4f0c060, 0x7f20ea10, 0xddcc4c20};
 
@@ -140,7 +124,7 @@ const char* effectNeedsBloom =
 bool lowerAndLoad(IDirect3DDevice9* d, EnbEffectExec& exec, const char* text, std::string& log) {
     EnbLowered lowered;
     expect(enb_fx_lower(text, std::strlen(text), &lowered) == 0, "lowering");
-    const bool ok = exec.load(d, lowered, compileHlsl, log);
+    const bool ok = exec.load(d, lowered, enb_compile_sm3, log);
     enb_lowered_free(&lowered);
     return ok;
 }
@@ -216,7 +200,7 @@ void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
               "technique T { pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS(); } }\n");
     EnbRuntime runtime;
     std::string log;
-    expect(runtime.load(d, root.c_str(), compileHlsl, log), "preset loads");
+    expect(runtime.load(d, root.c_str(), enb_compile_sm3, log), "preset loads");
     expect(runtime.effectsLoaded() == 3, "three effects loaded");
     Frame f;
     makeFrame(d, f, 32, 16);
@@ -267,14 +251,14 @@ void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
     writeFile(root + "/EnbSeries/enbbloom.fx", "float4 PS() : COLOR { return nothing; }\ntechnique T { pass P { PixelShader = compile ps_2_0 PS(); } }\n");
     EnbRuntime partial;
     log.clear();
-    expect(partial.load(d, root.c_str(), compileHlsl, log) && partial.effectsLoaded() == 2, "partial preset loads");
+    expect(partial.load(d, root.c_str(), enb_compile_sm3, log) && partial.effectsLoaded() == 2, "partial preset loads");
     expect(log.find("enbbloom.fx: switched off") != std::string::npos, "the broken effect is named");
     ++checks;
     // A missing include is reported and that effect is off.
     writeFile(root + "/EnbSeries/enbbloom.fx", "#include \"absent.fxh\"\ntechnique T { pass P { } }\n");
     log.clear();
     EnbRuntime missing;
-    expect(missing.load(d, root.c_str(), compileHlsl, log) && log.find("include not found: absent.fxh") != std::string::npos, "missing include reported");
+    expect(missing.load(d, root.c_str(), enb_compile_sm3, log) && log.find("include not found: absent.fxh") != std::string::npos, "missing include reported");
     ++checks;
     unlink((root + "/EnbSeries/enbbloom.fx").c_str());
     unlink((root + "/EnbSeries/enbeffect.fx").c_str());

@@ -17,7 +17,7 @@
 | passの実行（D3D9の公開インターフェース経由）：シェーダー作成、定数表（CTAB）からの定数・サンプラーの結び付け、HLSLの初期値、複数pass、縮小した中間画像、名前付き `RenderTarget<N>`、状態の保存と復元、シーン内での呼び出し拒否 | 実装。**ネイティブDXVK＋lavapipe上で、全画素をCPUの値と比較して合格** | `enb_exec.{h,cpp}`、`experiments/enb-exec` |
 | プリセット全体の実行：ini値のUI変数への反映、`#include` の展開、ENB変数、TextureBloom/Lens/Adaptationの受け渡し、品質ごとの縮小、省いた段の中立画像、効果単位の無効化 | 実装。同上のデバイスで合格（17件） | `enb_runtime.{h,cpp}` |
 | 起動時の選択・固定、`SKYRIM_IOS_ENB`、アプリのPresent経路への接続、ゲームの時刻・天候・室内の取得、HUD直前の位置 | **未実装**（Apple SDK・固定版生成物が必要） | — |
-| アプリ側のシェーダーコンパイル関数（`EnbEffectExec::Compile`） | 未実装。vkd3d-shaderの呼び出しは `enb_exec_test.cpp` の `compileHlsl` と `d3dx_shader.cpp` が手本 | — |
+| シェーダーコンパイル関数（`EnbEffectExec::Compile`） | `ps_3_0` と `vs_3_0` に対応する共通関数を実装。テスト用の実行経路から呼び出し。iOSホストへの接続は未実装 | `enb_shader_compile.{h,cpp}`、`tests/test_enb_exec.py` |
 | 深度（TextureDepth）の供給、ブルーム・順応・レンズの**内部の計算**（ENB本体が行う部分） | 未実装。現状は、プリセットの `enbbloom.fx` などが書く内容をそのまま実行するだけ。ENB本体固有の処理は再現していない | — |
 
 検証の範囲：Linuxのソフトウェア描画での画素の計算と状態の扱い。Apple GPUの速度、MoltenVKの出力、実際のプリセットは未確認です。
@@ -45,8 +45,8 @@ python3 scripts/enb_report.py /path/to/preset-a /path/to/preset-b ...
 
 再現手順は `experiments/enb-exec/README.md`。再利用できるもの：`enb_runtime`（プリセット全体）、`enb_exec`（pass実行）、`experiments/d3d9-present-grade`（最終画像への色調処理。`codex/first-wave-apple-check`）。
 
-1. **コンパイル関数**：`EnbEffectExec::Compile` を、ホストに静的リンク済みのvkd3d-shaderで実装する（`vkd3d_shader_compile`、HLSL→`VKD3D_SHADER_TARGET_D3D_BYTECODE`、`hlsl.profile` と `entry_point` を指定。`enb_exec_test.cpp` の `compileHlsl` と同じ）。
-2. **ビルドの選択**：`SKYRIM_IOS_ENB`（既定OFF）を `CMakeLists.txt` と `scripts/build-title-host.sh` に追加し、`enb_exec.cpp`、`enb_runtime.cpp` をホストへ加える。オフのときの出力と画素は変えない。
+1. **コンパイル関数**：`enb_compile_sm3` を `EnbEffectExec::Compile` として渡す。共通関数は `vkd3d_shader_compile` にHLSL、プロファイル、エントリポイントを渡し、D3D9のバイトコードを返す。
+2. **ビルドの選択**：`SKYRIM_IOS_ENB`（既定OFF）を `CMakeLists.txt` と `scripts/build-title-host.sh` に追加し、`enb_exec.cpp`、`enb_runtime.cpp`、`enb_shader_compile.cpp` をホストへ加える。オフのときの出力と画素は変えない。
 3. **起動時の固定**：`mod_manager.m` の `FreezeFeatures` と同じ仕組みでプロファイルのENBを選択・固定する（`SKYRIM_FEATURE_ENB` の `implemented` を1に）。`enb_preset_find` で勝者のDataルートを決める。`IOS_ENB` を出力する。
 4. **実行位置**：DXVKのPresent経路（present-gradeと同じ位置）で、フレームを読めるテクスチャへ複製（MSAAは解決）して `EnbRuntime::run` を呼ぶ。HUD直前の位置は固定版生成物から特定する（特定するまではHUD込みの画像に掛ける）。`EnbRuntime::release` はデバイスのリセット前に呼ぶ。
 5. **ゲームの状態**：時刻・天候・室内を固定版生成物から特定して `EnbRuntime::setGameState` に渡す（特定できない間は固定値か端末の時刻で近似し、診断で示す）。
