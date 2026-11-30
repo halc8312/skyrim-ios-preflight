@@ -382,6 +382,34 @@ void skyrim_diagnostics_set_log_path(const char *path) {
 BOOL skyrim_diagnostics_available(void) {
     return skyrim_diagnostics_valid_pairing([NSBundle.mainBundle objectForInfoDictionaryKey:@"PcDiagnostics"]);
 }
+
+static NSDictionary *captureCurrentReport(NSString *path, NSUInteger build) {
+    return skyrim_diagnostics_capture(path.stringByDeletingLastPathComponent, path, build, NULL);
+}
+
+void skyrim_diagnostics_prepare_share(void (^completion)(NSItemProvider *)) {
+    NSCAssert(NSThread.isMainThread, @"diagnostic requests run on the main thread");
+    NSString *path = currentLog;
+    NSUInteger build = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] integerValue];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSDictionary *report = captureCurrentReport(path, build);
+            NSData *body = report ? skyrim_diagnostics_encode(report, NULL) : nil;
+            NSItemProvider *item = nil;
+            if (body) {
+                item = [NSItemProvider new];
+                item.suggestedName = @"SkyrimIOS-diagnostics.json";
+                [item registerDataRepresentationForTypeIdentifier:@"public.json"
+                    visibility:NSItemProviderRepresentationVisibilityAll
+                    loadHandler:^NSProgress *(void (^load)(NSData *, NSError *)) {
+                        load(body, nil);
+                        return nil;
+                    }];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(item); });
+        }
+    });
+}
 void skyrim_diagnostics_send(void (^completion)(SkyrimDiagnosticStatus, NSString *)) {
     NSCAssert(NSThread.isMainThread, @"diagnostic requests run on the main thread");
     SKDiagnosticTransfer *sender = transfer();
@@ -394,7 +422,7 @@ void skyrim_diagnostics_send(void (^completion)(SkyrimDiagnosticStatus, NSString
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         @autoreleasepool {
             if (!sender.body) {
-                NSDictionary *report = skyrim_diagnostics_capture(path.stringByDeletingLastPathComponent, path, build, NULL);
+                NSDictionary *report = captureCurrentReport(path, build);
                 sender.body = report ? skyrim_diagnostics_encode(report, NULL) : nil;
                 if (sender.body) { sender.identifier = report[@"report_id"]; sender.contentSHA256 = digest(sender.body); }
             }

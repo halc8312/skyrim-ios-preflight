@@ -381,6 +381,8 @@
 "Select the benchmark profile below. Before restarting, open Settings → MOD → Save Check and swipe a manual save to copy it into Benchmark. Restart and load the copy. Switch back in Settings → MOD → Profiles." = "Sélectionnez le profil de test ci-dessous. Avant de relancer l’app, ouvrez Réglages → Mods → Vérifier les sauvegardes et balayez une sauvegarde manuelle pour la copier dans le profil de test. Relancez l’app et chargez la copie. Pour revenir, ouvrez Réglages → Mods → Profils.";
 "Select the generated output folder, without a MOD installer." = "Choisissez le dossier des fichiers générés, sans installateur de mod.";
 "Send diagnostics to PC" = "Envoyer le diagnostic au PC";
+"Share diagnostic report" = "Partager le rapport de diagnostic";
+"Share a filtered report of performance, settings and error codes. Choose where to save or share it. The report excludes game data and saves." = "Partagez un rapport filtré des performances, réglages et codes d’erreur. Choisissez où l’enregistrer ou le partager. Le rapport exclut les données du jeu et les sauvegardes.";
 "Send performance, settings and numeric error records from this launch and the previous launch to your paired PC. Game data and saves are excluded. Open the game system menu first; keep the PC awake and Tailscale connected. After receipt, tell us in the chat that you sent it." = "Envoyez au PC associé les performances, réglages et codes d’erreur du lancement actuel et du précédent. Les données du jeu et les sauvegardes sont exclues. Ouvrez d’abord le menu système du jeu. Laissez le PC allumé et Tailscale connecté. Prévenez-nous dans le chat après réception.";
 "Sending…" = "Envoi…";
 "Separate waits for drawing preparation" = "Séparer les attentes de préparation du rendu";

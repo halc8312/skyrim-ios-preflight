@@ -151,11 +151,16 @@ class DiagnosticUploadTests(unittest.TestCase):
                 "actual capture allowlist partial UTF8 prior-build settings PASS",
                 "read session line byte encode bounds and symlink rejection PASS",
                 "actual NSURLSession sender receipt busy immutable retry main-completion PASS",
+                "actual manual share unpaired filtered JSON and no requests PASS",
                 "DIAGNOSTIC_UPLOAD actual Foundation and mocked transport PASS",
             ):
                 self.assertIn(message, result.stdout)
             raw = (root / "captured-report.json").read_bytes()
             module = receiver()
+            shared = module.Schema().bundle((root / "shared-diagnostics.json").read_bytes())
+            self.assertEqual([s["build"] for s in shared["sessions"]], [12, 8])
+            self.assertEqual([line.split()[0] for line in shared["sessions"][0]["lines"]],
+                             ["IOS_DIAG_SETTING", "IOS_SHADER_OPTION", "IOS_RENDER_CAPTURE", "IOS_WATER_SUMMARY"])
             bundle = module.Schema().bundle(raw)
             self.assertEqual([s["build"] for s in bundle["sessions"]], [12, 8])
             now, previous = bundle["sessions"]

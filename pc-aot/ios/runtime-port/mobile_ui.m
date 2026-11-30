@@ -840,7 +840,7 @@ static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 @end
 
 @interface SKSettings : UITableViewController
-@property(nonatomic) BOOL sendingDiagnostics;
+@property(nonatomic) BOOL sendingDiagnostics, preparingDiagnosticShare;
 @property(nonatomic, strong) NSNumber *diagnosticsReceived;
 @end
 static NSArray *presets(void) { return @[L(@"Minimal", @"最軽量"),L(@"Performance", @"パフォーマンス"),L(@"Balanced", @"バランス"),L(@"High", @"高画質"),L(@"Ultra", @"最高画質")]; }
@@ -1144,7 +1144,7 @@ static NSString *benchmarkSummary(void) {
 - (void)viewWillDisappear:(BOOL)animated { shaderSettingsPermission(NO); [super viewWillDisappear:animated]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 10; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    return section==0 ? 4 : section==1 ? touchSettingRows + (focusAvailable() ? 1 : 0) : section==2 ? graphicsRows().count+5 : section==3 ? 2 : section==5 ? 3 : section==6 ? shaderRows().count : section==7 ? 2 : 1;
+    return section==0 ? 4 : section==1 ? touchSettingRows + (focusAvailable() ? 1 : 0) : section==2 ? graphicsRows().count+5 : section==3 ? 2 : section==5 ? 3 : section==6 ? shaderRows().count : section==7 ? 3 : 1;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
     return @[L(@"Frame rate & temperature", @"フレームレートと発熱"),L(@"Touch controls", @"タッチ操作"),L(@"Graphics — applies after restart", @"画質 — 次回起動から反映"),L(@"Control layout", @"ボタン配置"),L(@"Saving — applies after restart", @"保存 — 次回起動から反映"),L(@"Language / 言語", @"言語 / Language"),L(@"Shader trials — applies after restart", @"シェーダー改善の比較 — 次回起動から反映"),L(@"Diagnostics", @"診断"),L(@"MOD — applies after restart", @"MOD — 次回起動から反映"),L(@"Benchmark", @"ベンチマーク")][section];
@@ -1158,8 +1158,14 @@ static NSString *unevenCadenceNote(void) {
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     if (section==8) return modNoticeText() ?: L(@"Import a classic Skyrim package or folder here. Apply your selection by restarting.", @"2011年版（LE）用のパッケージやフォルダはここから追加できます。変更は次回起動時に反映されます。");
-    if (section==7) return L(@"Send performance, settings and numeric error records from this launch and the previous launch to your paired PC. Game data and saves are excluded. Open the game system menu first; keep the PC awake and Tailscale connected. After receipt, tell us in the chat that you sent it.",
-        @"今回と前回の起動の性能・設定・エラー番号を、登録した自分のPCへ送ります。ゲームデータやセーブは送りません。先にゲームのシステムメニューを開き、PCを起動してTailscaleを接続してください。送信できたら、このチャットで知らせてください。");
+    if (section==7) {
+        NSString *sharing = L(@"Share a filtered report of performance, settings and error codes. Choose where to save or share it. The report excludes game data and saves.",
+                              @"性能・設定・エラー番号に絞った診断ファイルです。保存先や共有先を選べます。ゲームデータやセーブは含まれません。");
+        if (!skyrim_diagnostics_available()) return sharing;
+        NSString *sending = L(@"Send performance, settings and numeric error records from this launch and the previous launch to your paired PC. Game data and saves are excluded. Open the game system menu first; keep the PC awake and Tailscale connected. After receipt, tell us in the chat that you sent it.",
+                              @"今回と前回の起動の性能・設定・エラー番号を、登録した自分のPCへ送ります。ゲームデータやセーブは送りません。先にゲームのシステムメニューを開き、PCを起動してTailscaleを接続してください。送信できたら、このチャットで知らせてください。");
+        return [NSString stringWithFormat:@"%@\n\n%@", sending, sharing];
+    }
     if (section==0) { NSString *base = L(@"FPS is a limit, not a target guarantee. A 30 FPS limit can reduce heat. Thermal protection caps FPS at 30 / 24 when iOS reports serious / critical heat. Detailed logs apply after restart.", @"FPSは上限です。発熱を抑えるなら30を目安に。自動抑制はiOSが高温を報告した時に30／24へ上限を下げます。詳細ログは次回起動から反映。"); NSString *note = unevenCadenceNote(); return note ? [base stringByAppendingFormat:@"\n%@", note] : base; }
     if (section==1 && touchSettingRows > 6 && value(@"menuTouch",1) != 0)
         return L(@"Tap the gamepad icon in a menu to switch between the usual and compact layouts.",
@@ -1251,6 +1257,13 @@ static NSString *unevenCadenceNote(void) {
         cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
+    if (p.section==7 && p.row==2) {
+        cell.textLabel.text=L(@"Share diagnostic report", @"診断ファイルを共有");
+        cell.imageView.image=[UIImage systemImageNamed:@"square.and.arrow.up"];
+        if (self.preparingDiagnosticShare)
+            cell.detailTextLabel.text=L(@"Preparing diagnostics…", @"診断ログを準備しています…");
+        return cell;
+    }
     if (p.section==7) {
         cell.textLabel.text=L(@"Send diagnostics to PC", @"診断ログをPCへ送信");
         cell.imageView.image=[UIImage systemImageNamed:@"arrow.up.doc"];
@@ -1297,6 +1310,34 @@ static NSString *unevenCadenceNote(void) {
     [NSFileManager.defaultManager removeItemAtPath:renderAttemptPath() error:NULL];
     persist(); [self.tableView reloadData]; [overlay message:L(@"Graphics saved. Applies after restart.", @"画質を保存しました。次回起動から反映します")];
 }
+- (void)shareDiagnosticReportFromRow:(NSIndexPath *)row {
+    if (self.sendingDiagnostics || self.preparingDiagnosticShare || self.presentedViewController) return;
+    self.preparingDiagnosticShare=YES;
+    [self.tableView reloadRowsAtIndexPaths:@[row] withRowAnimation:UITableViewRowAnimationNone];
+    logDiagnosticSettings();
+    skyrim_light_log_summary();
+    __weak SKSettings *weakSettings=self;
+    skyrim_diagnostics_prepare_share(^(NSItemProvider *item) {
+        SKSettings *controller=weakSettings;
+        if (!controller) return;
+        controller.preparingDiagnosticShare=NO;
+        [controller.tableView reloadData];
+        if (!controller.viewIfLoaded.window || controller.navigationController.topViewController != controller ||
+            controller.navigationController.isBeingDismissed || controller.presentedViewController ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+        if (!item) {
+            [overlay message:L(@"Could not prepare the report. The original logs are still on this iPhone.",
+                               @"診断ログを準備できませんでした。元のログはiPhoneに残っています。")];
+            return;
+        }
+        UIActivityItemsConfiguration *items=[[UIActivityItemsConfiguration alloc] initWithItemProviders:@[item]];
+        UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItemsConfiguration:items];
+        UIView *source=[controller.tableView cellForRowAtIndexPath:row] ?: controller.view;
+        share.popoverPresentationController.sourceView=source;
+        share.popoverPresentationController.sourceRect=source.bounds;
+        [controller presentViewController:share animated:YES completion:nil];
+    });
+}
 - (void)chooseWaterProbe {
     UIAlertController *confirm = [UIAlertController
         alertControllerWithTitle:L(@"Sample water rendering", @"水中描画を計測")
@@ -1334,8 +1375,12 @@ static NSString *unevenCadenceNote(void) {
         [self chooseWaterProbe];
         return;
     }
+    if (p.section==7 && p.row == 2) {
+        [self shareDiagnosticReportFromRow:p];
+        return;
+    }
     if (p.section==7) {
-        if (self.sendingDiagnostics) return;
+        if (self.sendingDiagnostics || self.preparingDiagnosticShare) return;
         self.sendingDiagnostics=YES; [table reloadRowsAtIndexPaths:@[p] withRowAnimation:UITableViewRowAnimationNone];
         logDiagnosticSettings();
         skyrim_light_log_summary();

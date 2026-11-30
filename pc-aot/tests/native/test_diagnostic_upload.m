@@ -410,6 +410,59 @@ static void transportTests(NSString *root) {
     sendAndWait(ReplyCreated, SkyrimDiagnosticCaptureFailed);
     puts("actual NSURLSession sender receipt busy immutable retry main-completion PASS");
 }
+static void shareTests(NSString *root) {
+    NSString *folder = directory(root, @"manual-share");
+    NSString *current = [folder stringByAppendingPathComponent:@"run-current.log"];
+    NSString *previous = [folder stringByAppendingPathComponent:@"run-previous.log"];
+    NSString *render = @"IOS_RENDER_CAPTURE schema=2 active=0 render=1564x720 drawable=2868x1320 window=2868x1320 viewport=2868x1320";
+    NSString *water = @"IOS_WATER_SUMMARY schema=1 scene=2 end=1 frames=3 checked=2 fixed=1 unknown=0 other=1 limited=0";
+    NSString *raw = [NSString stringWithFormat:@"%@%@\n%@\n%@ /private/hidden\nBearer secret-token\nperson@example.invalid\n",
+        simpleLog(12), render, water, render];
+    writeText(current, raw);
+    writeText(previous, simpleLog(8));
+    skyrim_diagnostics_set_log_path(current.fileSystemRepresentation);
+
+    fixturePairing = nil;
+    assert(!skyrim_diagnostics_available());
+    [requestLock lock]; NSUInteger requestCount = requests.count; [requestLock unlock];
+    __block NSItemProvider *item;
+    __block BOOL prepared = NO;
+    skyrim_diagnostics_prepare_share(^(NSItemProvider *value) {
+        assert(NSThread.isMainThread);
+        item = value;
+        prepared = YES;
+    });
+    pumpUntil(^BOOL { return prepared; });
+    assert([item.suggestedName isEqualToString:@"SkyrimIOS-diagnostics.json"]);
+    assert([item.registeredTypeIdentifiers isEqual:@[@"public.json"]]);
+    __block NSData *shared;
+    [item loadDataRepresentationForTypeIdentifier:@"public.json" completionHandler:^(NSData *data, NSError *error) {
+        assert(data && !error);
+        dispatch_async(dispatch_get_main_queue(), ^{ shared = data; });
+    }];
+    pumpUntil(^BOOL { return shared != nil; });
+    NSDictionary *report = [NSJSONSerialization JSONObjectWithData:shared options:0 error:NULL];
+    NSArray *sessions = report[@"sessions"];
+    assert(sessions.count == 2);
+    assert([sessions[0][@"lines"] isEqual:@[@"IOS_DIAG_SETTING key=0 value=60",
+        @"IOS_SHADER_OPTION option=0 enabled=0", render, water]]);
+    assert([sessions[1][@"build"] isEqual:@8]);
+    NSString *json = [[NSString alloc] initWithData:shared encoding:NSUTF8StringEncoding];
+    assert(![json containsString:root] && ![json containsString:@"Bearer"] &&
+        ![json containsString:@"/private/"] && ![json containsString:@"person@example.invalid"]);
+    assert([[[NSString alloc] initWithContentsOfFile:current encoding:NSUTF8StringEncoding error:NULL] isEqual:raw]);
+    writeData([root stringByAppendingPathComponent:@"shared-diagnostics.json"], shared);
+
+    skyrim_diagnostics_set_log_path(NULL);
+    prepared = NO;
+    skyrim_diagnostics_prepare_share(^(NSItemProvider *value) {
+        assert(NSThread.isMainThread && !value);
+        prepared = YES;
+    });
+    pumpUntil(^BOOL { return prepared; });
+    [requestLock lock]; assert(requests.count == requestCount); [requestLock unlock];
+    puts("actual manual share unpaired filtered JSON and no requests PASS");
+}
 int main(int argc, char **argv) { @autoreleasepool {
     assert(argc == 3);
     NSString *root = [NSString stringWithUTF8String:argv[1]];
@@ -419,6 +472,6 @@ int main(int argc, char **argv) { @autoreleasepool {
     fixturePairing = @{@"endpoint":@"https://fixture.tail0.ts.net/skyrim-diagnostics/v1/reports",
         @"token":[@"" stringByPaddingToLength:43 withString:@"a" startingAtIndex:0]};
     requestLock = [NSLock new]; requests = [NSMutableArray array];
-    pairingTests(); captureTests(root, fixture); captureStartupRecovery(root); captureLimits(root); transportTests(root);
+    pairingTests(); captureTests(root, fixture); captureStartupRecovery(root); captureLimits(root); transportTests(root); shareTests(root);
     puts("DIAGNOSTIC_UPLOAD actual Foundation and mocked transport PASS");
 } }

@@ -19,6 +19,11 @@ BOOL skyrim_diagnostics_available(void);
  * explicit user action calls this. Completion is always on the main queue. */
 void skyrim_diagnostics_send(void (^completion)(SkyrimDiagnosticStatus, NSString *));
 
+/* Prepares the same filtered snapshot for explicit sharing through iOS.
+ * Requires no pairing. The item contains JSON data, and completion runs on
+ * the main queue with nil if capture or encoding failed. */
+void skyrim_diagnostics_prepare_share(void (^completion)(NSItemProvider *));
+
 /* Foundation-only boundaries also exercised on the Apple validation host. */
 BOOL skyrim_diagnostics_valid_pairing(NSDictionary *pairing);
 NSDictionary *skyrim_diagnostics_capture(NSString *directory, NSString *current,
