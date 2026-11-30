@@ -444,8 +444,9 @@ static void shareTests(NSString *root) {
     NSDictionary *report = [NSJSONSerialization JSONObjectWithData:shared options:0 error:NULL];
     NSArray *sessions = report[@"sessions"];
     assert(sessions.count == 2);
-    assert([sessions[0][@"lines"] isEqual:@[@"IOS_DIAG_SETTING key=0 value=60",
-        @"IOS_SHADER_OPTION option=0 enabled=0", render, water]]);
+    NSArray *expectedLines = @[@"IOS_DIAG_SETTING key=0 value=60",
+        @"IOS_SHADER_OPTION option=0 enabled=0", render, water];
+    assert([sessions[0][@"lines"] isEqual:expectedLines]);
     assert([sessions[1][@"build"] isEqual:@8]);
     NSString *json = [[NSString alloc] initWithData:shared encoding:NSUTF8StringEncoding];
     assert(![json containsString:root] && ![json containsString:@"Bearer"] &&
