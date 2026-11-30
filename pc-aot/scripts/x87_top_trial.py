@@ -1,7 +1,9 @@
 """Apply the reviewed patch 0009 pass after Classic and MOD staging."""
 from hashlib import sha256
+import os
 from pathlib import Path
 import re
+from tempfile import NamedTemporaryFile
 
 
 PATCH = Path(__file__).resolve().parents[1] / "patches/skydream/0009-keep-x87-top-in-a-local.patch"
@@ -46,12 +48,23 @@ def rewrite_unit(data, transform):
 
 
 def write_trial_file(path, data):
-    if path.exists():
-        if path.read_bytes() != data:
-            raise ValueError(f"Different x87 trial output already exists: {path.name}")
-    else:
-        with path.open("xb") as stream:
-            stream.write(data)
+    if not path.exists():
+        stream = NamedTemporaryFile(dir=path.parent, prefix=".x87-", delete=False)
+        temporary = Path(stream.name)
+        try:
+            with stream:
+                stream.write(data)
+            try:
+                # Publish the closed file in one step without overwriting a
+                # completed output from a concurrent invocation.
+                os.link(temporary, path)
+                return
+            except FileExistsError:
+                pass
+        finally:
+            temporary.unlink()
+    if path.read_bytes() != data:
+        raise ValueError(f"Different x87 trial output already exists: {path.name}")
 
 
 def prepare_sources(sources, destination, protected_names):

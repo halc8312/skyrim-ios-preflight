@@ -4,15 +4,19 @@ Fixtures contain no game code. Apple commands are mocked here; a macOS run
 with the real SDK remains necessary before claiming native guest validation.
 """
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
+import errno
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import plistlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -21,6 +25,55 @@ ROOT=Path(__file__).resolve().parents[1]
 SPEC=importlib.util.spec_from_file_location("title_guest_builder",ROOT/"scripts/build_title_guest.py")
 builder=importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
+
+X87_SPEC = importlib.util.spec_from_file_location("x87_top_trial", ROOT / "scripts/x87_top_trial.py")
+x87 = importlib.util.module_from_spec(X87_SPEC)
+X87_SPEC.loader.exec_module(x87)
+
+
+class X87OutputTests(unittest.TestCase):
+    def test_retries_after_disk_fills_during_write(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "unit.c"
+            stream = tempfile.NamedTemporaryFile(dir=folder, delete=False)
+            write = stream.write
+
+            def partial_write(data):
+                write(data[:3])
+                raise OSError(errno.ENOSPC, "test disk full")
+
+            with mock.patch.object(x87, "NamedTemporaryFile", return_value=stream), \
+                 mock.patch.object(stream, "write", side_effect=partial_write):
+                with self.assertRaises(OSError) as failure:
+                    x87.write_trial_file(path, b"complete")
+            self.assertEqual(failure.exception.errno, errno.ENOSPC)
+            self.assertEqual(list(path.parent.iterdir()), [])
+            x87.write_trial_file(path, b"complete")
+            self.assertEqual(path.read_bytes(), b"complete")
+
+    def test_concurrent_writers_preserve_first_complete_file(self):
+        for data in (b"first", b"different"):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "unit.c"
+                ready = threading.Barrier(2)
+                link = os.link
+
+                def race(source, destination):
+                    ready.wait(timeout=10)
+                    link(source, destination)
+
+                def write(payload):
+                    try:
+                        x87.write_trial_file(path, payload)
+                    except ValueError:
+                        return False
+                    return True
+
+                with mock.patch.object(x87.os, "link", race), ThreadPoolExecutor(2) as pool:
+                    results = list(pool.map(write, (b"first", data)))
+                self.assertEqual(sum(results), 2 if data == b"first" else 1)
+                self.assertEqual(path.read_bytes(), b"first" if results[0] else data)
+                self.assertEqual(list(path.parent.iterdir()), [path])
 
 
 class ToolchainTests(unittest.TestCase):
