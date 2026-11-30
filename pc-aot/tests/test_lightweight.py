@@ -194,13 +194,13 @@ class OffPathAndWiringTests(unittest.TestCase):
         source = text(PORT / 'mobile_ui.m')
         size = source[source.index('void skyrim_mobile_render_size('):source.index('int skyrim_mobile_render_override')]
         self.assertIn('renderTrial720 ? trialHeight :', size)
-        self.assertIn('if (!selected && !cap) return;', size)
-        self.assertIn('const int target = cap && selected > cap ? cap : selected;', size)
+        self.assertIn('if (!selected && !custom && !cap) return;', size)
+        self.assertIn('const int target = cap && requested > cap ? cap : requested;', size)
         self.assertIn('skyrim_mobile_choose_render_size(w, h, target, &renderWidth, &renderHeight)', size)
         self.assertIn('skyrim_mobile_choose_render_size(*width, *height, target, &renderWidth, &renderHeight)', size)
         # Keep current lets the INI shim cap the original profile values. An explicit
         # choice is capped before publishing a single pair to INI and D3D9.
-        keep_current = size[size.index('    if (!selected) {'):size.index('    if (!skyrim_mobile_choose_render_size(w, h, target')]
+        keep_current = size[size.index('    if (!selected && !custom) {'):size.index('    if (custom && !renderRecovery)')]
         self.assertIn('skyrim_light_set_render_size_cap(capWidth, capHeight);', keep_current)
         self.assertNotIn('renderWidth', keep_current)
         self.assertNotIn('integerINI', size)
@@ -211,7 +211,7 @@ class OffPathAndWiringTests(unittest.TestCase):
         source = text(PORT / 'mobile_ui.m')
         rows = source[source.index('static NSArray<NSDictionary *> *graphicsRows(void) {'):source.index('/* Lightweight mode: its own row')]
         self.assertNotIn('lightweight', rows)
-        self.assertIn('section==2 ? graphicsRows().count+5 :', source)
+        self.assertIn('section==2 ? graphicsRows().count+6 :', source)
         self.assertIn('if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+1) return lightweightRow();', source)
         # The fifth step (Maximum + experimental) froze the game after loading on a device; no screen path selects mode 4.
         self.assertIn('@"values":@[@0,@1,@2,@3], @"default":@0', source)

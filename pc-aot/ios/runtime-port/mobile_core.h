@@ -21,6 +21,10 @@ uint64_t skyrim_mobile_now(void);
 void skyrim_mobile_landscape_size(int *width, int *height);
 int skyrim_mobile_choose_render_size(int width, int height, int requested,
                                     int *render_width, int *render_height);
+int skyrim_mobile_valid_custom_size(int width, int height);
+int skyrim_mobile_parse_render_dimension(const uint16_t *text, unsigned length);
+int skyrim_mobile_fit_custom_size(int width, int height, int max_width, int max_height,
+                                  int *render_width, int *render_height);
 typedef struct { int x, y, width, height; } SkyrimMobileViewport;
 SkyrimMobileViewport skyrim_mobile_viewport(int drawable_width, int drawable_height,
                                            unsigned render_width, unsigned render_height);

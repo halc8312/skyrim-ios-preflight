@@ -142,6 +142,31 @@ int main(void) {
     assert(width == 956 && height == 440);
     assert(!skyrim_mobile_choose_render_size(2868, 1320, 0, &width, &height));
     assert(width == 956 && height == 440);
+    const int new_heights[] = {576, 600, 640};
+    for (unsigned i = 0; i < sizeof new_heights / sizeof new_heights[0]; ++i) {
+        assert(skyrim_mobile_choose_render_size(2868, 1320, new_heights[i], &width, &height));
+        assert(height == new_heights[i] && !(width % 2));
+    }
+    assert(skyrim_mobile_fit_custom_size(2560, 1440, 2868, 1320, &width, &height));
+    assert(width == 2346 && height == 1320);
+    assert(skyrim_mobile_fit_custom_size(2560, 1440, 2868, 540, &width, &height));
+    assert(width == 960 && height == 540);
+    assert(skyrim_mobile_fit_custom_size(1920, 1080, 956, 1000, &width, &height));
+    assert(width == 956 && height == 536);
+    assert(skyrim_mobile_fit_custom_size(1281, 721, 2868, 1320, &width, &height));
+    assert(width == 1280 && height == 720);
+    assert(!skyrim_mobile_fit_custom_size(1440, 2560, 2868, 1320, &width, &height));
+    assert(!skyrim_mobile_fit_custom_size(9000, 1440, 2868, 1320, &width, &height));
+    assert(!skyrim_mobile_fit_custom_size(1280, 200, 2868, 1320, &width, &height));
+    assert(!skyrim_mobile_fit_custom_size(1280, 720, 0, 1320, &width, &height));
+    assert(width == 1280 && height == 720);
+    assert(skyrim_mobile_parse_render_dimension((const uint16_t[]){'2','5','6','0'}, 4) == 2560);
+    assert(skyrim_mobile_parse_render_dimension((const uint16_t[]){0x0662,0x0665,0x0666,0x0660}, 4) == 2560);
+    assert(skyrim_mobile_parse_render_dimension((const uint16_t[]){0x06F6,0x06F4,0x06F0}, 3) == 640);
+    assert(skyrim_mobile_parse_render_dimension((const uint16_t[]){0xFF16,0xFF10,0xFF10}, 3) == 600);
+    assert(!skyrim_mobile_parse_render_dimension((const uint16_t[]){'-','1'}, 2));
+    assert(!skyrim_mobile_parse_render_dimension((const uint16_t[]){'2','x','3'}, 3));
+    assert(!skyrim_mobile_parse_render_dimension((const uint16_t[]){'2','5','0','0','0'}, 5));
     SkyrimMobileViewport viewport = skyrim_mobile_viewport(2868, 1320, 1920, 1080);
     assert(viewport.x == 261 && viewport.y == 0 && viewport.width == 2346 && viewport.height == 1320);
     double x_norm = -1, y_norm = -1;
@@ -218,6 +243,9 @@ int main(void) {
     skyrim_mobile_set_thermal(2);assert(skyrim_mobile_fps_limit()==30);
     skyrim_mobile_set_thermal(0);assert(skyrim_mobile_fps_limit()==60);
     skyrim_mobile_set_limit(24,1);skyrim_mobile_set_thermal(2);assert(skyrim_mobile_fps_limit()==24);
+    skyrim_mobile_set_limit(45,1);assert(skyrim_mobile_fps_limit()==30);
+    skyrim_mobile_set_thermal(3);assert(skyrim_mobile_fps_limit()==24);
+    skyrim_mobile_set_thermal(0);assert(skyrim_mobile_fps_limit()==45);
     SkyrimFrameClock clock={0};uint64_t t=1000000000;
     assert(skyrim_mobile_frame_deadline(&clock,t,30)==t);
     assert(skyrim_mobile_frame_deadline(&clock,t+10000000,30)==t+33333333);
@@ -225,6 +253,8 @@ int main(void) {
     assert(skyrim_mobile_frame_deadline(&clock,t+2000000000,30)==t+2000000000); /* no catchup */
     assert(skyrim_mobile_frame_deadline(&clock,t+2010000000,60)==t+2010000000); /* change resets */
     assert(skyrim_mobile_frame_deadline(&clock,t+2010000001,0)==t+2010000001);
+    assert(skyrim_mobile_frame_deadline(&clock,t+3000000000,45)==t+3000000000);
+    assert(skyrim_mobile_frame_deadline(&clock,t+3000000001,45)==t+3022222222);
     pthread_t thread;assert(pthread_create(&thread,NULL,producer,NULL)==0);
     for(unsigned i=0;i<30000;i++) {p=skyrim_mobile_pad();assert(p.rt==0||p.rt==255);(void)skyrim_mobile_f5_down();}
     assert(pthread_join(thread,NULL)==0);skyrim_mobile_clear();

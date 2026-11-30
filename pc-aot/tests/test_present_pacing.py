@@ -110,7 +110,7 @@ class PresentPacingTests(unittest.TestCase):
         self.assertNotIn('setObject', note)
         self.assertNotIn('settings[', note)
         self.assertNotIn('persist', note)
-        self.assertIn('if (value(@"displaySync", 0) != 1) return nil;', note)
+        self.assertIn('if (value(@"displaySync", 0) != 1 && fps != 45) return nil;', note)
         self.assertIn('skyrim_present_even_cadence(hz, fps)', note)
         # Same count of format arguments in both languages (hz, fps).
         texts = re.findall(r'@"([^"]*%u[^"]*)"', note)

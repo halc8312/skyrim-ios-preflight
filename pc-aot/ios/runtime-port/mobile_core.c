@@ -32,6 +32,45 @@ int skyrim_mobile_choose_render_size(int width, int height, int requested,
     return 1;
 }
 
+int skyrim_mobile_valid_custom_size(int width, int height) {
+    return width >= 320 && width <= 8192 && height >= 240 && height <= width;
+}
+
+int skyrim_mobile_parse_render_dimension(const uint16_t *text, unsigned length) {
+    if (!text || !length || length > 4) return 0;
+    int value = 0;
+    for (unsigned i = 0; i < length; ++i) {
+        uint16_t digit = text[i];
+        if (digit >= 0x0660 && digit <= 0x0669) digit = digit - 0x0660 + '0';
+        else if (digit >= 0x06F0 && digit <= 0x06F9) digit = digit - 0x06F0 + '0';
+        else if (digit >= 0xFF10 && digit <= 0xFF19) digit = digit - 0xFF10 + '0';
+        if (digit < '0' || digit > '9') return 0;
+        value = value * 10 + digit - '0';
+    }
+    return value;
+}
+
+int skyrim_mobile_fit_custom_size(int width, int height, int max_width, int max_height,
+                                  int *render_width, int *render_height) {
+    if (!skyrim_mobile_valid_custom_size(width, height) || max_width < 2 || max_height < 2)
+        return 0;
+
+    int fit_width = width, fit_height = height;
+    if (width > max_width || height > max_height) {
+        if ((int64_t)width * max_height > (int64_t)height * max_width) {
+            fit_width = max_width;
+            fit_height = (int)((int64_t)height * max_width / width);
+        } else {
+            fit_height = max_height;
+            fit_width = (int)((int64_t)width * max_height / height);
+        }
+    }
+    if (fit_width < 2 || fit_height < 2) return 0;
+    *render_width = fit_width & ~1;
+    *render_height = fit_height & ~1;
+    return 1;
+}
+
 SkyrimMobileViewport skyrim_mobile_viewport(int drawable_width, int drawable_height,
                                            unsigned render_width, unsigned render_height) {
     if (drawable_width <= 0 || drawable_height <= 0) return (SkyrimMobileViewport){0};
@@ -220,7 +259,7 @@ int skyrim_mobile_f5_down(void) {
     return down;
 }
 void skyrim_mobile_set_limit(unsigned fps, int thermal_guard) {
-    if (fps != 0 && fps != 24 && fps != 30 && fps != 40 && fps != 60) fps = 0;
+    if (fps != 0 && fps != 24 && fps != 30 && fps != 40 && fps != 45 && fps != 60) fps = 0;
     pthread_mutex_lock(&lock);
     limit = fps; guard = !!thermal_guard;
     pthread_mutex_unlock(&lock);

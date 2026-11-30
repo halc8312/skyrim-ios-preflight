@@ -145,9 +145,7 @@ static const int trialHeight = 720;
 static unsigned iniCount;
 static NSTimeInterval mobileTime(void) { return (double)skyrim_mobile_now()/1e9; }
 static struct { const char *section, *key; char value[48]; } ini[40];
-/* Shown only when the display-pacing trial is selected and the chosen FPS limit cannot be shown
- * evenly at this screen's refresh rate (for example 24 or 40 on a 60 Hz screen). The setting is
- * never rewritten; the note only says why frames may stay on screen for unequal times. */
+/* Explain uneven refresh cadence for the display-pacing trial and 45 FPS. */
 static NSString *unevenCadenceNote(void);
 static double value(NSString *key, double fallback) {
     id number = settings[key];
@@ -193,10 +191,31 @@ static void integerINI(const char *section, const char *key, double v) {
     addINI(section, key, v);
     snprintf(ini[iniCount - 1].value, sizeof ini[0].value, "%d", (int)v);
 }
+
+static NSArray<NSNumber *> *fpsChoices(void) { return @[@0,@24,@30,@40,@45,@60]; }
+
+static BOOL customRenderSize(NSDictionary *preferences, int *width, int *height) {
+    if ([preferences[@"resolution"] intValue]) return NO;
+    double w = [preferences[@"customRenderWidth"] doubleValue];
+    double h = [preferences[@"customRenderHeight"] doubleValue];
+    if (!(w >= 320 && w <= 8192 && h >= 240 && h <= w) || w != trunc(w) || h != trunc(h))
+        return NO;
+    *width = (int)w;
+    *height = (int)h;
+    return skyrim_mobile_valid_custom_size(*width, *height);
+}
+
+static void clearCustomRenderSize(void) {
+    [settings removeObjectForKey:@"customRenderWidth"];
+    [settings removeObjectForKey:@"customRenderHeight"];
+}
+
 /* The explicit selection whitelist is shared with the settings screen. */
 static NSArray<NSDictionary *> *graphicsRows(void) {
     return @[
-      @{@"key":@"resolution", @"title":L(@"Render height", @"描画の高さ"), @"values":@[@0,@360,@540,@720,@900,@1080,@2160], @"labels":@[L(@"Keep current", @"維持"),@"360p",@"540p",@"720p",@"900p",@"1080p",L(@"Native pixels", @"画面の実ピクセル数")]},
+      @{@"key":@"resolution", @"title":L(@"Render resolution", @"描画解像度"),
+        @"values":@[@0,@360,@540,@576,@600,@640,@720,@900,@1080,@2160],
+        @"labels":@[L(@"Keep current", @"維持"),@"360p",@"540p",@"576p",@"600p",@"640p",@"720p",@"900p",@"1080p",L(@"Native pixels", @"画面の実ピクセル数")]},
       @{@"key":@"texture", @"title":L(@"Textures", @"テクスチャ"), @"values":@[@-1,@2,@1,@0], @"labels":@[L(@"Keep current", @"維持"),L(@"Low", @"低"),L(@"Medium", @"中"),L(@"Original resolution", @"元の解像度")]},
       @{@"key":@"anisotropy", @"title":L(@"Anisotropic filtering", @"異方性フィルター"), @"values":@[@-1,@1,@2,@4,@8,@16]},
       @{@"key":@"fxaa", @"title":@"FXAA", @"values":@[@-1,@0,@1], @"labels":@[L(@"Keep current", @"維持"),L(@"Off", @"オフ"),L(@"On", @"オン")]},
@@ -278,7 +297,9 @@ void skyrim_mobile_initialize(const char *profile) {
     }
     if (![lightweightRow()[@"values"] containsObject:@(value(@"lightweight",0))]) [settings removeObjectForKey:@"lightweight"];
     if (![gridsRow()[@"values"] containsObject:@(value(@"grids",0))]) [settings removeObjectForKey:@"grids"];
-    if (![@[@0,@24,@30,@40,@60] containsObject:@(value(@"fps",0))]) [settings removeObjectForKey:@"fps"];
+    if (![fpsChoices() containsObject:@(value(@"fps",0))]) [settings removeObjectForKey:@"fps"];
+    int customWidth, customHeight;
+    if (!customRenderSize(settings, &customWidth, &customHeight)) clearCustomRenderSize();
     if (![SKUILanguageChoices() containsObject:@(value(@"language",0))]) [settings removeObjectForKey:@"language"];
     if (![@[@0,@1,@(SKYRIM_GAME_ARABIC)] containsObject:@(value(@"game_text",0))])
         [settings removeObjectForKey:@"game_text"];
@@ -648,15 +669,18 @@ void skyrim_mobile_render_size(int *width, int *height) {
      * before the scene rotates, but the guest keeps its startup back buffer. */
     skyrim_mobile_landscape_size(width, height);
     int selected = renderTrial720 ? trialHeight : [startup[@"resolution"] intValue];
+    int customWidth = 0, customHeight = 0;
+    const BOOL custom = !renderTrial720 && customRenderSize(startup, &customWidth, &customHeight);
     const int cap = skyrim_light_render_height_cap();
-    const int target = cap && selected > cap ? cap : selected;
-    if (!selected && !cap) return;
+    const int requested = custom ? customHeight : selected;
+    const int target = cap && requested > cap ? cap : requested;
+    if (!selected && !custom && !cap) return;
     int w = 0, h = 0;
     if (renderRecovery || !skyrim_ios_window_pixel_size(&w, &h)) {
         w = *width;
         h = *height;
     }
-    if (!selected) {
+    if (!selected && !custom) {
         /* Keep the user's lower sizes when no explicit render size was chosen.
          * Only the game's INI reads are capped in this mode. */
         int capWidth, capHeight;
@@ -664,8 +688,11 @@ void skyrim_mobile_render_size(int *width, int *height) {
             skyrim_light_set_render_size_cap(capWidth, capHeight);
         return;
     }
-    if (!skyrim_mobile_choose_render_size(w, h, target, &renderWidth, &renderHeight)) return;
-    if (renderWidth > *width || renderHeight > *height) {
+    if (custom && !renderRecovery) {
+        skyrim_mobile_landscape_size(&w, &h);
+        if (!skyrim_mobile_fit_custom_size(customWidth, customHeight, w, MIN(h, target), &renderWidth, &renderHeight)) return;
+    } else if (!skyrim_mobile_choose_render_size(w, h, target, &renderWidth, &renderHeight)) return;
+    if ((custom && !renderRecovery) || renderWidth > *width || renderHeight > *height) {
         renderAttempt = [[NSData data] writeToFile:renderAttemptPath() options:NSDataWritingAtomic error:NULL];
         if (!renderAttempt) {
             skyrim_ios_stage("render-marker-unavailable");
@@ -673,8 +700,12 @@ void skyrim_mobile_render_size(int *width, int *height) {
                 renderWidth = renderHeight = 0;
         }
     }
-    fprintf(stderr, "IOS_RENDER_CHOICE schema=1 request=%d width=%d height=%d recovery=%u\n",
-            selected, renderWidth, renderHeight, (unsigned)renderRecovery);
+    if (custom)
+        fprintf(stderr, "IOS_RENDER_CUSTOM schema=1 request=%dx%d width=%d height=%d recovery=%u\n",
+                customWidth, customHeight, renderWidth, renderHeight, (unsigned)renderRecovery);
+    else
+        fprintf(stderr, "IOS_RENDER_CHOICE schema=1 request=%d width=%d height=%d recovery=%u\n",
+                selected, renderWidth, renderHeight, (unsigned)renderRecovery);
     if (renderTrial720)
         fprintf(stderr, "IOS_RENDER_TRIAL requested=%d width=%d height=%d\n",
                 trialHeight, renderWidth, renderHeight);
@@ -1140,6 +1171,8 @@ static NSString *benchmarkSummary(void) {
             [overlay clearInput];
             NSProcessInfo *process = NSProcessInfo.processInfo;
             unsigned requested = renderTrial720 ? (unsigned)trialHeight : [startup[@"resolution"] unsignedIntValue];
+            int customWidth, customHeight;
+            if (!renderTrial720 && customRenderSize(startup, &customWidth, &customHeight)) requested = (unsigned)customHeight;
             if (skyrim_benchmark_start(scene, skyrim_mobile_now(), requested,
                                        skyrim_mobile_fps_limit(), (unsigned)process.thermalState,
                                        process.lowPowerModeEnabled))
@@ -1171,14 +1204,14 @@ static NSString *benchmarkSummary(void) {
 - (void)viewWillDisappear:(BOOL)animated { shaderSettingsPermission(NO); [super viewWillDisappear:animated]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 10; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    return section==0 ? 4 : section==1 ? touchSettingRows + (focusAvailable() ? 1 : 0) : section==2 ? graphicsRows().count+5 : section==3 ? 2 : section==5 ? 3 : section==6 ? shaderRows().count : section==7 ? 3 : 1;
+    return section==0 ? 4 : section==1 ? touchSettingRows + (focusAvailable() ? 1 : 0) : section==2 ? graphicsRows().count+6 : section==3 ? 2 : section==5 ? 3 : section==6 ? shaderRows().count : section==7 ? 3 : 1;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
     return @[L(@"Frame rate & temperature", @"フレームレートと発熱"),L(@"Touch controls", @"タッチ操作"),L(@"Graphics — applies after restart", @"画質 — 次回起動から反映"),L(@"Control layout", @"ボタン配置"),L(@"Saving — applies after restart", @"保存 — 次回起動から反映"),L(@"Language / 言語", @"言語 / Language"),L(@"Shader trials — applies after restart", @"シェーダー改善の比較 — 次回起動から反映"),L(@"Diagnostics", @"診断"),L(@"MOD — applies after restart", @"MOD — 次回起動から反映"),L(@"Benchmark", @"ベンチマーク")][section];
 }
 static NSString *unevenCadenceNote(void) {
-    if (value(@"displaySync", 0) != 1) return nil;
     const unsigned fps = (unsigned)value(@"fps", 0), hz = (unsigned)UIScreen.mainScreen.maximumFramesPerSecond;
+    if (value(@"displaySync", 0) != 1 && fps != 45) return nil;
     if (!fps || skyrim_present_even_cadence(hz, fps)) return nil;
     return [NSString stringWithFormat:L(@"This screen refreshes at %u Hz, so a %u FPS limit cannot be shown evenly; some frames stay on screen longer. A limit that divides the refresh rate (for example 30 or 60) stays even.",
         @"この画面の更新は%uHzのため、%uFPS上限では均等にならず、一部のフレームが長く表示されます。更新率で割り切れる上限（30や60など）なら均等になります。"), hz, fps];
@@ -1227,7 +1260,7 @@ static NSString *unevenCadenceNote(void) {
 - (NSDictionary *)row:(NSIndexPath *)p {
     if (p.section==6) return shaderRows()[p.row];
     if (p.section==0) return @[
-       @{@"key":@"fps",@"title":L(@"FPS limit", @"FPS上限"),@"values":@[@0,@24,@30,@40,@60],@"labels":@[L(@"No additional limit", @"追加制限なし"),@"24",@"30",@"40",@"60"]},
+       @{@"key":@"fps",@"title":L(@"FPS limit", @"FPS上限"),@"values":fpsChoices(),@"labels":@[L(@"No additional limit", @"追加制限なし"),@"24",@"30",@"40",@"45",@"60"]},
        @{@"key":@"thermal",@"title":L(@"Thermal protection", @"高温時の自動抑制"),@"values":@[@0,@1],@"labels":@[L(@"Off", @"オフ"),L(@"On", @"オン")]},
        @{@"key":@"hud",@"title":L(@"Show FPS & thermal state", @"FPS・発熱状態の表示"),@"values":@[@0,@1],@"labels":@[L(@"Off", @"オフ"),L(@"On", @"オン")],@"default":@1},
        @{@"key":@"verbose",@"title":L(@"Detailed diagnostics", @"詳細診断ログ"),@"values":@[@0,@1],@"labels":@[L(@"Off (normal)", @"オフ（通常）"),L(@"On (diagnostics)", @"オン（調査用）")]}
@@ -1300,6 +1333,8 @@ static NSString *unevenCadenceNote(void) {
             ? L(@"Received", @"受信済み") : L(@"Not received", @"未受信");
         else cell.detailTextLabel.text=skyrim_diagnostics_available() ? nil : L(@"Not paired", @"未接続");
         return cell;
+    } else if (p.section==2 && p.row == (NSInteger)graphicsRows().count+5) {
+        cell.textLabel.text=L(@"Custom resolution", @"解像度を入力");
     } else if (p.section==2 && p.row == (NSInteger)graphicsRows().count+4) {
         unsigned width, height;
         skyrim_benchmark_get_render_size(&width, &height);
@@ -1316,11 +1351,17 @@ static NSString *unevenCadenceNote(void) {
         NSNumber *choice=settings[r[@"key"]] ?: r[@"default"] ?: (p.section==2 ? [r[@"values"] firstObject] : @0);
         cell.detailTextLabel.text=p.section==5 && p.row==1 && choice.unsignedIntValue==SKYRIM_GAME_ARABIC &&
             ![r[@"values"] containsObject:choice] ? L(@"Arabic MOD unavailable", @"アラビア語MODなし") : choiceLabel(r,choice);
-        if ([r[@"key"] isEqualToString:@"resolution"] &&
-            choice.unsignedIntValue != [startup[@"resolution"] unsignedIntValue]) {
-            cell.detailTextLabel.numberOfLines = 2;
-            cell.detailTextLabel.text = [NSString stringWithFormat:L(@"%@ · Restart to apply", @"%@・再起動で反映"),
-                                         cell.detailTextLabel.text];
+        if ([r[@"key"] isEqualToString:@"resolution"]) {
+            int width = 0, height = 0, startupWidth = 0, startupHeight = 0;
+            const BOOL custom = customRenderSize(settings, &width, &height);
+            const BOOL startupCustom = customRenderSize(startup, &startupWidth, &startupHeight);
+            if (custom) cell.detailTextLabel.text = [NSString stringWithFormat:@"%d × %d", width, height];
+            if (custom != startupCustom || width != startupWidth || height != startupHeight ||
+                choice.intValue != [startup[@"resolution"] intValue]) {
+                cell.detailTextLabel.numberOfLines = 2;
+                cell.detailTextLabel.text = [NSString stringWithFormat:L(@"%@ · Restart to apply", @"%@・再起動で反映"),
+                                             cell.detailTextLabel.text];
+            }
         }
     } else if(p.section==2) {cell.textLabel.text=L(@"Graphics preset", @"画質プリセット");cell.detailTextLabel.text=L(@"Choose", @"選択");}
     else cell.textLabel.text=p.row ? L(@"Reset control layout", @"配置を初期状態に戻す") : L(@"Edit control layout", @"ボタンをドラッグして配置");
@@ -1334,8 +1375,57 @@ static NSString *unevenCadenceNote(void) {
         {900,0,8,1,2,2048,6000,6000,12,1,1},{2160,0,16,0,4,4096,8000,9000,15,1,1}};
     NSArray *rows=graphicsRows();
     for (NSUInteger i=0;i<rows.count;++i) settings[rows[i][@"key"]]=@(v[p][i]);
+    clearCustomRenderSize();
     [NSFileManager.defaultManager removeItemAtPath:renderAttemptPath() error:NULL];
     persist(); [self.tableView reloadData]; [overlay message:L(@"Graphics saved. Applies after restart.", @"画質を保存しました。次回起動から反映します")];
+}
+
+static int customDimensionText(NSString *text) {
+    if (!text.length || text.length > 4) return 0;
+    unichar digits[4];
+    [text getCharacters:digits range:NSMakeRange(0, text.length)];
+    return skyrim_mobile_parse_render_dimension(digits, (unsigned)text.length);
+}
+
+- (void)editCustomResolution {
+    int width = 0, height = 0;
+    const BOOL custom = customRenderSize(settings, &width, &height);
+    UIAlertController *dialog = [UIAlertController alertControllerWithTitle:L(@"Custom resolution", @"解像度を入力")
+        message:L(@"Enter a landscape size in pixels. The screen and Lightweight mode may limit the actual size.",
+                  @"横長のサイズをピクセル単位で入力してください。実際のサイズには画面と軽量モードの上限が適用されます。")
+        preferredStyle:UIAlertControllerStyleAlert];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = L(@"Width (e.g. 2560)", @"幅（例 2560）");
+        field.accessibilityIdentifier = @"custom-render-width";
+        field.keyboardType = UIKeyboardTypeASCIICapableNumberPad;
+        if (custom) field.text = [NSString stringWithFormat:@"%d", width];
+    }];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = L(@"Height (e.g. 1440)", @"高さ（例 1440）");
+        field.accessibilityIdentifier = @"custom-render-height";
+        field.keyboardType = UIKeyboardTypeASCIICapableNumberPad;
+        if (custom) field.text = [NSString stringWithFormat:@"%d", height];
+    }];
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Cancel", @"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weakDialog = dialog;
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Apply", @"適用") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSArray<UITextField *> *fields = weakDialog.textFields;
+        const int inputWidth = customDimensionText(fields.firstObject.text);
+        const int inputHeight = customDimensionText(fields.lastObject.text);
+        if (!skyrim_mobile_valid_custom_size(inputWidth, inputHeight)) {
+            [overlay message:L(@"Enter a width from 320 to 8192 and a height from 240 up to the width.",
+                               @"幅は320〜8192、高さは240以上で幅以下の整数を入力してください。")];
+            return;
+        }
+        [settings removeObjectForKey:@"resolution"];
+        settings[@"customRenderWidth"] = @(inputWidth);
+        settings[@"customRenderHeight"] = @(inputHeight);
+        [NSFileManager.defaultManager removeItemAtPath:renderAttemptPath() error:NULL];
+        persist();
+        [self.tableView reloadData];
+        [overlay message:L(@"Graphics saved. Applies after restart.", @"画質を保存しました。次回起動から反映します")];
+    }]];
+    [self presentViewController:dialog animated:YES completion:nil];
 }
 - (void)shareDiagnosticReportFromRow:(NSIndexPath *)row {
     if (self.sendingDiagnostics || self.preparingDiagnosticShare || self.presentedViewController) return;
@@ -1440,6 +1530,10 @@ static NSString *unevenCadenceNote(void) {
     if (p.section==3 && !p.row) {
         [self dismissViewControllerAnimated:YES completion:^{[overlay beginLayout];}]; return;
     }
+    if (p.section==2 && p.row == (NSInteger)graphicsRows().count+5) {
+        [self editCustomResolution];
+        return;
+    }
     if (p.section==2 && p.row == (NSInteger)graphicsRows().count+4) return;
     if (p.section==2 && p.row == (NSInteger)graphicsRows().count+3) {
         skyrim_ios_stage("render-trial-tapped");
@@ -1465,13 +1559,16 @@ static NSString *unevenCadenceNote(void) {
         for (NSUInteger i=0;i<presets().count;++i) [sheet addAction:[UIAlertAction actionWithTitle:presets()[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){[self applyPreset:i];}]];
     } else {
         NSDictionary *row=[self row:p];
+        const BOOL resolution = [row[@"key"] isEqualToString:@"resolution"];
         for (NSNumber *choice in row[@"values"]) [sheet addAction:[UIAlertAction actionWithTitle:choiceLabel(row,choice) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            settings[row[@"key"]]=choice; persist(); [overlay refreshLanguage]; [overlay setNeedsLayout];
+            settings[row[@"key"]]=choice;
+            if (resolution) clearCustomRenderSize();
+            persist(); [overlay refreshLanguage]; [overlay setNeedsLayout];
             if (p.section == 5 && p.row == 0) {
                 SKRefreshUILanguage();
                 SKApplyMenuLanguage(self.navigationController);
             }
-            if ([row[@"key"] isEqualToString:@"resolution"])
+            if (resolution)
                 [NSFileManager.defaultManager removeItemAtPath:renderAttemptPath() error:NULL];
             if ([row[@"key"] isEqualToString:@"autosave"])
                 [overlay message:L(@"Autosave setting saved. Applies after restart.", @"自動保存の設定を保存しました。次回起動から反映します")];

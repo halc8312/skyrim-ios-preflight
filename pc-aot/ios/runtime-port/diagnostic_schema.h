@@ -87,7 +87,8 @@ typedef enum SkyrimDiagnosticSettingKey {
     X("IOS_WORK_QOS", "^IOS_WORK_QOS role=[0-9]{1,20} target=[0-9]{1,20} error=-?[0-9]{1,20}$") \
     X("IOS_BENCHMARK", "^IOS_BENCHMARK schema=1 run=[0-9]{1,10} scene=[1-6] status=[1-4] start_ns=[0-9]{1,20} end_ns=[0-9]{1,20} intervals=[0-9]{1,10} total_ns=[0-9]{1,20} over100=[0-9]{1,10} max_ns=[0-9]{1,20} p99_ms=[0-9]{1,4} render=[0-9]{1,10}x[0-9]{1,10} selected_height=[0-9]{1,10} cap=[0-9]{1,3},[0-9]{1,3} thermal=[0-3],[0-3] low_power=[01] seen=[0-9]{1,3} phase_ms=[0-9]{1,5}(?:,[0-9]{1,5}){7}$") \
     X("IOS_RENDER_TRIAL", "^IOS_RENDER_TRIAL requested=720 width=(?:0|[1-9][0-9]{0,3}|10000) height=(?:0|[1-9][0-9]?|[1-6][0-9]{2}|7[01][0-9]|720)$") \
-    X("IOS_RENDER_CHOICE", "^IOS_RENDER_CHOICE schema=1 request=(?:360|540|720|900|1080|2160) width=[0-9]{1,5} height=[0-9]{1,5} recovery=[01]$") \
+    X("IOS_RENDER_CHOICE", "^IOS_RENDER_CHOICE schema=1 request=(?:360|540|576|600|640|720|900|1080|2160) width=[0-9]{1,5} height=[0-9]{1,5} recovery=[01]$") \
+    X("IOS_RENDER_CUSTOM", "^IOS_RENDER_CUSTOM schema=1 request=[0-9]{3,4}x[0-9]{3,4} width=[0-9]{1,4} height=[0-9]{1,4} recovery=[01]$") \
     X("IOS_RENDER_DEVICE", "^IOS_RENDER_DEVICE schema=1 op=[01] begin=[01] width=[0-9]{1,10} height=[0-9]{1,10} result=[0-9a-f]{8}$") \
     X("IOS_RENDER_SURFACE", "^IOS_RENDER_SURFACE schema=1 measured=[01] width=[0-9]{1,10} height=[0-9]{1,10} result=[0-9a-f]{8}$") \
     X("IOS_RENDER_CAPTURE", "^IOS_RENDER_CAPTURE (?:schema=1 active=[01] render=[0-9]{1,10}x[0-9]{1,10} drawable=[0-9]{1,10}x[0-9]{1,10}|schema=2 active=[01] render=[0-9]{1,10}x[0-9]{1,10} drawable=[0-9]{1,10}x[0-9]{1,10} window=[0-9]{1,10}x[0-9]{1,10} viewport=[0-9]{1,10}x[0-9]{1,10})$") \
