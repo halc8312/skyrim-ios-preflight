@@ -865,9 +865,17 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
     NSMutableSet<NSString *> *listed = [NSMutableSet set];
     for (NSString *name in skyrim_mobile_loaded_plugins()) [listed addObject:name.lowercaseString];
     self.startupList = listed;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(pluginSelectionChanged:)
+                                               name:@"SKModsChanged" object:nil];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self refreshChoices];
+    [self.tableView reloadData];
+}
+- (void)pluginSelectionChanged:(NSNotification *)notification {
+    (void)notification;
+    if (self.editing || !self.viewIfLoaded.window) return;
     [self refreshChoices];
     [self.tableView reloadData];
 }
@@ -899,7 +907,12 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
 }
 - (void)toggleReorder {
     [self setEditing:!self.editing animated:YES];
-    self.navigationItem.rightBarButtonItem.title=self.editing ? L(@"Done", @"完了") : L(@"Reorder", @"並べ替え");
+    if (self.editing) {
+        self.navigationItem.rightBarButtonItem.title = L(@"Done", @"完了");
+    } else {
+        [self refreshChoices];
+        [self.tableView reloadData];
+    }
 }
 - (void)persistChoices:(NSArray<NSDictionary *> *)rows {
     BOOL saved = skyrim_mods_commit_plugin_choices(self.editor[@"profile"], self.editor[@"choices"], rows);
