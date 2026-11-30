@@ -164,6 +164,8 @@ def main(argv=None):
     p.add_argument("--mod-hooks", metavar="GROUPS",
                    help="With --classic-skse: comma-separated reviewed MOD hook groups to stage "
                         "(fuz_menu, fuz_world, vm_lifecycle, chargen_precache, chargen_slider)")
+    p.add_argument("--x87-top-trial", action="store_true",
+                   help="Apply patch 0009 only outside verified Classic and MOD units")
     p.add_argument("--llvm-bin",type=Path,help="Windows LLVM bin directory; defaults to SKYRIM_LLVM_BIN, PATH, or Program Files/LLVM/bin")
     p.add_argument("--darwin-headers",type=Path,help="Windows public any-darwin-any include directory; alternatively set SKYRIM_DARWIN_HEADERS")
     a=p.parse_args(argv)
@@ -188,6 +190,8 @@ def main(argv=None):
             mod_hooks_guest.validate_generation(state, stage)
         except ValueError as error:
             p.error(str(error))
+    if a.x87_top_trial and not hook_groups:
+        p.error("--x87-top-trial requires --classic-skse and --mod-hooks")
     inputs={key:state.get(key) for key in ("candidate_sha256","discovery_sha256")}
     if any(not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{64}",value) for value in inputs.values()):
         raise ValueError("Generation must bind exact candidate_sha256 and discovery_sha256")
@@ -201,6 +205,8 @@ def main(argv=None):
     build=stage/("arm64-ios-classic-skse" if a.classic_skse else "arm64-ios")
     if hook_groups:
         build=build.with_name(f"{build.name}-hooks-{hook_groups}")
+    if a.x87_top_trial:
+        build=build.with_name(f"{build.name}-x87-top-trial")
     objects=build/"objects"
     logs=build/"logs"
     objects.mkdir(parents=True,exist_ok=True)
@@ -218,6 +224,14 @@ def main(argv=None):
     if hook_groups:
         generated_sources, staged_units = mod_hooks_guest.prepare_sources(
             generated_sources, build/"mod-hook-sources", hook_groups, state, stage)
+    trial_header = None
+    trial_evidence = None
+    if a.x87_top_trial:
+        from x87_top_trial import prepare_sources as prepare_x87_trial
+        generated = (stage / "gen").resolve()
+        protected = {source.name for source in generated_sources if source.parent.resolve() != generated}
+        generated_sources, trial_header, trial_evidence = prepare_x87_trial(
+            generated_sources, build / "x87-sources", protected)
     sources=generated_sources+[ABI/"pc_guest_library.c"]
     contract={"compiler":output([tool["clang"],"--version"]),"toolchain":tool["identity"],
               "inputs":inputs,"source_commit":state["source_commit"],
@@ -231,6 +245,8 @@ def main(argv=None):
         contract.update(mod_hook_groups=hook_groups, mod_hook_group_names=mod_hooks_guest.group_names(hook_groups),
                         mod_hooks_header_sha256=mod_hooks_guest.header_hashes(),
                         mod_hook_staged_units=staged_units)
+    if trial_evidence:
+        contract["x87_top_trial"] = trial_evidence
     contract_file=build/"compile-contract.json"
     if contract_file.exists() and json.loads(contract_file.read_text())!=contract:
         raise ValueError("Compilation settings changed; preserve the old stage")
@@ -250,6 +266,8 @@ def main(argv=None):
             # Only the staged units and the hook library see the reviewed seam headers.
             options = [*options, "-I", str(mod_hooks_guest.SEAMS), "-I", str(mod_hooks_guest.SAVE_SEAMS),
                        f"-DPC_GUEST_MOD_HOOKS_COMPILED={hook_groups}u"]
+        if trial_evidence and source.name in trial_evidence["changed_units"]:
+            options = [*options, "-include", str(trial_header)]
         command([tool["clang"],*options,"-c",source,"-o",obj],logs/(source.stem+".log"))
         evidence = {"source_sha256":source_hash, "object_sha256":digest(obj),
                     "seconds":round(time.monotonic()-started,2)}
@@ -294,6 +312,8 @@ def main(argv=None):
         info["PcGuestClassicSkseExperiment"] = True
     if hook_groups:
         info["PcGuestModHooks"] = hook_groups
+    if trial_evidence:
+        info["PcGuestX87TopTrial"] = True
     (framework/"Info.plist").write_bytes(plistlib.dumps(info))
     result={"schema":1,"framework":str(framework),"bytes":binary.stat().st_size,
             "sha256":digest(binary),"translation_units":len(sources),"target":"arm64-apple-ios18.0",
@@ -306,6 +326,10 @@ def main(argv=None):
         result["classic_skse_experiment"] = True
     if hook_groups:
         result["mod_hook_groups"] = hook_groups
+    if trial_evidence:
+        result["x87_top_trial"] = {"patch_sha256":trial_evidence["patch_sha256"],
+                                   "changed_units":len(trial_evidence["changed_units"]),
+                                   "preserved_units":len(trial_evidence["preserved_units"])}
     (build/"result.json").write_text(json.dumps(result,indent=2)+"\n")
     print(json.dumps(result),flush=True)
 

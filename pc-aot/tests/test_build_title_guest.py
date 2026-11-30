@@ -314,6 +314,61 @@ class BuildTests(unittest.TestCase):
             self.assertEqual("-DPC_GUEST_MOD_HOOKS_COMPILED=8u" in cmd, hooked, name)
             self.assertEqual(str(hooks.SEAMS) in cmd, hooked, name)
 
+    def test_x87_top_trial_compiles_only_unprotected_generated_units_with_trial_prelude(self):
+        with mock.patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            import classic_skse_guest as classic
+            import mod_hooks_guest as hooks
+            self.state.update(hooks.reviewed_generation())
+            self.state_path.write_text(json.dumps(self.state))
+            gen = self.stage / "gen"
+            (gen / "funcs_exe.h").write_bytes(b"/* authored declarations */")
+            x87_function = (
+                b"void f_110000(CPU *c) {\n"
+                b"    /* register locals */\n"
+                b"    /* flags */\n"
+                b"    /* jump target */\n"
+                b"    (void)f; (void)jt_;\n"
+                b"    fpush(c, 2.0);\n"
+                b"    return;\n"
+                b"}\n"
+            )
+            classic_unit = b"\n".join(
+                b"void f_" + name + b"(CPU *c) { return; }" for name in classic.ENTRIES)
+            (gen / "exe_0.c").write_bytes(classic_unit + b"\n" + x87_function)
+            (gen / "exe_1.c").write_bytes(x87_function)
+            (gen / "exe_7.c").write_bytes(b"/* original MOD unit */\n" + x87_function)
+            table = b"\n".join(b"{0x" + name + b"u, f_" + name + b"}," for name in classic.ENTRIES)
+            (gen / "exe_table.c").write_bytes(table)
+            for name in ("PcGuestSkseABI.h", "pc_guest_skse_library.c", "pc_guest_mod_hooks_library.c"):
+                (self.abi / name).write_bytes(b"/* test */")
+            staged_unit = b"/* staged MOD unit */\n" + x87_function
+            base_args = [str(self.stage), "--jobs", "1", "--classic-skse", "--mod-hooks", "chargen_precache"]
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                builder.main([str(self.stage), "--x87-top-trial"])
+            with mock.patch.dict(hooks.STAGES, {"chargen_precache": lambda root: {"exe_7.c": staged_unit}}, clear=True):
+                builder.main(base_args)
+                self.calls.clear()
+                builder.main([*base_args, "--x87-top-trial"])
+                compiled = {Path(cmd[cmd.index("-c") + 1]).name: cmd for cmd in self.calls if "-c" in cmd}
+                self.assertEqual([name for name, cmd in compiled.items() if "-include" in cmd], ["exe_1.c"])
+                self.calls.clear()
+                builder.main([*base_args, "--x87-top-trial"])
+                self.assertFalse(any("-c" in cmd for cmd in self.calls))
+
+        normal = self.stage / "arm64-ios-classic-skse-hooks-8"
+        trial = self.stage / "arm64-ios-classic-skse-hooks-8-x87-top-trial"
+        normal_contract = json.loads((normal / "compile-contract.json").read_text())
+        self.assertNotIn("x87_top_trial", normal_contract)
+        trial_contract = json.loads((trial / "compile-contract.json").read_text())["x87_top_trial"]
+        self.assertEqual(set(trial_contract["preserved_units"]), {"exe_0.c", "exe_7.c", "exe_table.c"})
+        self.assertEqual(set(trial_contract["changed_units"]), {"exe_1.c"})
+        self.assertIn(b"FPUSH87(2.0);", (trial / "x87-sources/exe_1.c").read_bytes())
+        self.assertEqual((normal / "classic-sources/exe_0.c").read_bytes(),
+                         (trial / "classic-sources/exe_0.c").read_bytes())
+        self.assertEqual((trial / "mod-hook-sources/exe_7.c").read_bytes(), staged_unit)
+        self.assertEqual((gen / "exe_1.c").read_bytes(), x87_function)
+        self.assertEqual((gen / "exe_table.c").read_bytes(), table)
+
     def test_unknown_import_blocks_link_and_success_result(self):
         self.import_mock.return_value=(["_not_allowed"],["_not_allowed"])
         with self.assertRaisesRegex(RuntimeError,"Unexpected private framework imports"):
