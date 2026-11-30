@@ -155,11 +155,16 @@ int main(void) {
     assert(width == 956 && height == 536);
     assert(skyrim_mobile_fit_custom_size(1281, 721, 2868, 1320, &width, &height));
     assert(width == 1280 && height == 720);
+    // A failed custom 800x600 launch must not recover at 1300x600.
+    assert(skyrim_mobile_fit_custom_size(852, 393, 800, 600, &width, &height));
+    assert(width == 800 && height == 368);
+    assert(skyrim_mobile_fit_custom_size(852, 393, 800, 300, &width, &height));
+    assert(width == 650 && height == 300);
     assert(!skyrim_mobile_fit_custom_size(1440, 2560, 2868, 1320, &width, &height));
     assert(!skyrim_mobile_fit_custom_size(9000, 1440, 2868, 1320, &width, &height));
     assert(!skyrim_mobile_fit_custom_size(1280, 200, 2868, 1320, &width, &height));
     assert(!skyrim_mobile_fit_custom_size(1280, 720, 0, 1320, &width, &height));
-    assert(width == 1280 && height == 720);
+    assert(width == 650 && height == 300);
     assert(skyrim_mobile_parse_render_dimension((const uint16_t[]){'2','5','6','0'}, 4) == 2560);
     assert(skyrim_mobile_parse_render_dimension((const uint16_t[]){0x0662,0x0665,0x0666,0x0660}, 4) == 2560);
     assert(skyrim_mobile_parse_render_dimension((const uint16_t[]){0x06F6,0x06F4,0x06F0}, 3) == 640);

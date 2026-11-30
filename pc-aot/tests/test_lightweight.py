@@ -198,6 +198,8 @@ class OffPathAndWiringTests(unittest.TestCase):
         self.assertIn('const int target = cap && requested > cap ? cap : requested;', size)
         self.assertIn('skyrim_mobile_choose_render_size(w, h, target, &renderWidth, &renderHeight)', size)
         self.assertIn('skyrim_mobile_choose_render_size(*width, *height, target, &renderWidth, &renderHeight)', size)
+        self.assertIn('if ((custom && renderRecovery) || (needsMarker && !renderAttempt))', size)
+        self.assertIn('skyrim_mobile_fit_custom_size(*width, *height, customWidth, target, &renderWidth, &renderHeight)', size)
         # Keep current lets the INI shim cap the original profile values. An explicit
         # choice is capped before publishing a single pair to INI and D3D9.
         keep_current = size[size.index('    if (!selected && !custom) {'):size.index('    if (custom && !renderRecovery)')]

@@ -691,14 +691,20 @@ void skyrim_mobile_render_size(int *width, int *height) {
     if (custom && !renderRecovery) {
         skyrim_mobile_landscape_size(&w, &h);
         if (!skyrim_mobile_fit_custom_size(customWidth, customHeight, w, MIN(h, target), &renderWidth, &renderHeight)) return;
-    } else if (!skyrim_mobile_choose_render_size(w, h, target, &renderWidth, &renderHeight)) return;
-    if ((custom && !renderRecovery) || renderWidth > *width || renderHeight > *height) {
+    } else if (!custom && !skyrim_mobile_choose_render_size(w, h, target, &renderWidth, &renderHeight)) return;
+
+    const BOOL needsMarker = !renderRecovery && (custom || renderWidth > *width || renderHeight > *height);
+    if (needsMarker) {
         renderAttempt = [[NSData data] writeToFile:renderAttemptPath() options:NSDataWritingAtomic error:NULL];
-        if (!renderAttempt) {
-            skyrim_ios_stage("render-marker-unavailable");
-            if (!skyrim_mobile_choose_render_size(*width, *height, target, &renderWidth, &renderHeight))
-                renderWidth = renderHeight = 0;
-        }
+        if (!renderAttempt) skyrim_ios_stage("render-marker-unavailable");
+    }
+    if ((custom && renderRecovery) || (needsMarker && !renderAttempt)) {
+        // Use the startup window aspect ratio and fit inside both requested
+        // dimensions. Keeping only the requested height could increase pixels.
+        const BOOL fitted = custom
+            ? skyrim_mobile_fit_custom_size(*width, *height, customWidth, target, &renderWidth, &renderHeight)
+            : skyrim_mobile_choose_render_size(*width, *height, target, &renderWidth, &renderHeight);
+        if (!fitted) renderWidth = renderHeight = 0;
     }
     if (custom)
         fprintf(stderr, "IOS_RENDER_CUSTOM schema=1 request=%dx%d width=%d height=%d recovery=%u\n",
