@@ -83,7 +83,7 @@ class MetalPhoneBuildControls(unittest.TestCase):
             self.assertEqual(set(archive.namelist()), {"Payload/MetalProbe.app/" + name for name in build.APP_FILES})
             info = plistlib.loads(archive.read("Payload/MetalProbe.app/Info.plist"))
             self.assertEqual(info["CFBundleIdentifier"], build.DEFAULT_BUNDLE)
-            self.assertEqual(info["CFBundleVersion"], "5")
+            self.assertEqual(info["CFBundleVersion"], "6")
             self.assertEqual(info["MinimumOSVersion"], "26.0")
             provenance = json.loads(archive.read("Payload/MetalProbe.app/BuildInfo.json"))
             self.assertEqual(len(provenance["inputs"]), 14)
@@ -103,7 +103,7 @@ class MetalPhoneBuildControls(unittest.TestCase):
         self.assertFalse(list((run / "artifacts").glob("*.ipa")))
         with zipfile.ZipFile(run / "artifacts/MetalProbe-simulator.app.zip") as archive:
             self.assertIn("MetalProbe.app/MetalProbe", archive.namelist())
-            self.assertEqual(plistlib.loads(archive.read("MetalProbe.app/Info.plist"))["CFBundleVersion"], "5")
+            self.assertEqual(plistlib.loads(archive.read("MetalProbe.app/Info.plist"))["CFBundleVersion"], "6")
         compile_calls = [args for args, label, *_ in self.calls if label.startswith("compile-")]
         self.assertTrue(all("arm64-apple-ios26.0-simulator" in args for args in compile_calls))
 
@@ -158,7 +158,7 @@ class MetalPhoneBuildControls(unittest.TestCase):
     def test_old_or_forged_bundle_version_is_refused(self):
         template = self.root / "experiments/metal-compile/ios/Info.plist"
         value = plistlib.loads(template.read_bytes())
-        for version in ("4", 5, "05", "5.0", "6"):
+        for version in ("5", 6, "06", "6.0", "7"):
             with self.subTest(version=version):
                 value["CFBundleVersion"] = version
                 template.write_bytes(plistlib.dumps(value))
