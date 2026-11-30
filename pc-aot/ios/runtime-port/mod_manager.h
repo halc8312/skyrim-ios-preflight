@@ -41,15 +41,18 @@ void skyrim_mods_report_features_at_exit(void);
 #endif
 /* Text for the overlay after startup (nil when nothing to say). */
 NSString *skyrim_mods_launch_notice(void);
-/* Plugin on/off and order for the running profile (array of {name, on}). */
-NSArray<NSDictionary *> *skyrim_mods_plugin_choices(void);
+/* Main thread. The editor reads the next launch's selected profile.
+ * Choices carry all stored names (including currently unavailable files).
+ * Available names come from the original Data and enabled packages. */
+NSDictionary *skyrim_mods_plugin_editor_snapshot(void);
+BOOL skyrim_mods_commit_plugin_choices(NSString *profileID, NSArray<NSDictionary *> *expected,
+                                       NSArray<NSDictionary *> *rows);
 /* Frozen effective choices for this launch, accounting for disabled packages
  * and a safe-mode or failed-deployment fallback. */
 BOOL skyrim_mods_manages_plugins(void);
 NSArray<NSDictionary *> *skyrim_mods_launch_plugin_choices(void);
 void skyrim_mods_plugin_list_failed(void);
 void skyrim_mods_no_plugin_loaded(void);
-void skyrim_mods_set_plugin_choices(NSArray *rows);
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 /* Apply the selected profile's trial once, after guest binding and plugin
  * publication, before any guest code runs. */

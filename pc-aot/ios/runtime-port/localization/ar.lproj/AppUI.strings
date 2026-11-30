@@ -314,6 +314,13 @@
 "Password-protected archives are not supported." = "الأرشيفات المحمية بكلمة مرور غير مدعومة.";
 "Performance" = "الأداء";
 "Plugin order" = "ترتيب الإضافات";
+"Next launch · %@" = "التشغيل التالي · %@";
+"This launch · %@" = "التشغيل الحالي · %@";
+"The startup list shows what was passed to the game." = "تعرض قائمة بدء التشغيل ما أُعدّ للعبة.";
+"Startup list update failed" = "تعذّر تحديث قائمة بدء التشغيل";
+"In startup list" = "مُدرج في قائمة بدء التشغيل";
+"Absent from startup list" = "غير مُدرج في قائمة بدء التشغيل";
+"Could not save the plugin changes. Check the current selection and try again." = "تعذّر حفظ تغييرات الإضافات. تحقّق من الاختيار الحالي وحاول مجددًا.";
 "Plugins (.esp / .esm) — applies after restart" = "الإضافات ‎(.esp / .esm)‎ — بعد إعادة التشغيل";
 "Plugins: %@" = "الإضافات: %@";
 "Preparing diagnostics…" = "جارٍ تحضير التشخيص…";

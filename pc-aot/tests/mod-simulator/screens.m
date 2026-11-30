@@ -871,6 +871,11 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [[self findRow:@"Plugin order"] tap];
     [self setMod:@"AuthoredPrerequisite.esp" enabled:NO];
     [self goBackFrom:@"MOD"];
+    [[self findRow:@"Plugin order"] tap];
+    XCUIElement *nextPlugin = [self findRow:@"AuthoredPrerequisite.esp"];
+    XCTAssertEqualObjects(nextPlugin.switches.firstMatch.value, @"0");
+    XCTAssertTrue(nextPlugin.staticTexts[@"Turns off after restart"].exists);
+    [self goBackFrom:@"MOD"];
     [self openModDetails:@"AuthoredGenerated"];
     [self findRow:@"These generated files were added with a different MOD setup. Regenerate for this profile."];
     [self goBackFrom:@"AuthoredGenerated"];

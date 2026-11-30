@@ -87,6 +87,51 @@ static NSMutableDictionary *settings;
                            check=True, timeout=60, env=env)
             subprocess.run([str(binary)], check=True, timeout=10, env=env)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Apple Foundation host required")
+    def test_plugin_choice_edit_rejects_stale_state_and_rolls_back_on_storage_failure(self):
+        source = (PORT / "mod_manager.m").read_text(encoding="utf-8")
+
+        def function(start):
+            index = source.index(start)
+            return source[index:source.index("\n}", index) + 2]
+
+        probe = r'''
+#import <Foundation/Foundation.h>
+#include <assert.h>
+static NSMutableDictionary *selected;
+static BOOL saveSucceeds;
+static unsigned writes;
+static void EnsureState(void) {}
+static NSMutableDictionary *SelectedProfile(void) { return selected; }
+static BOOL SaveState(void) { ++writes; return saveSucceeds; }
+''' + function("static NSArray<NSDictionary *> *PluginChoiceSnapshot(") + "\n" + function(
+            "BOOL skyrim_mods_commit_plugin_choices(") + r'''
+int main(void) { @autoreleasepool {
+    NSMutableDictionary *existing = [@{@"name":@"CarryWeight.esp", @"on":@NO} mutableCopy];
+    NSDictionary *unavailable = @{@"name":@"PreviouslyInstalled.esp", @"on":@NO};
+    NSMutableArray *saved = [@[existing, unavailable] mutableCopy];
+    selected = [@{@"id":@"default", @"plugins":saved} mutableCopy];
+    NSArray *expected = PluginChoiceSnapshot(selected);
+    NSArray *edited = @[@{@"name":@"CarryWeight.esp", @"on":@YES}, unavailable];
+    assert(!skyrim_mods_commit_plugin_choices(@"another-profile", expected, edited) && !writes);
+    existing[@"on"] = @YES;
+    assert(!skyrim_mods_commit_plugin_choices(@"default", expected, edited) && !writes);
+    existing[@"on"] = @NO;
+    assert(!skyrim_mods_commit_plugin_choices(@"default", expected, edited) && writes == 1);
+    assert(selected[@"plugins"] == saved && [existing[@"on"] isEqual:@NO]);
+    saveSucceeds = YES;
+    assert(skyrim_mods_commit_plugin_choices(@"default", expected, edited) && writes == 2);
+    assert([PluginChoiceSnapshot(selected) isEqualToArray:edited]);
+} return 0; }
+'''
+        with tempfile.TemporaryDirectory(prefix="mod-plugin-edit-") as tmp:
+            native = Path(tmp) / "edit.m"
+            binary = Path(tmp) / "edit"
+            native.write_text(probe, encoding="utf-8")
+            subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-Wall", "-Werror",
+                            str(native), "-framework", "Foundation", "-o", str(binary)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
     def test_real_header_parsing_order_and_plugin_list(self):
         cc = shutil.which(os.environ.get("CC", "cc"))
         if not cc:

@@ -1379,16 +1379,52 @@ void skyrim_mods_no_plugin_loaded(void) {
     [NSFileManager.defaultManager removeItemAtPath:LaunchPath() error:NULL];
 }
 
-NSArray<NSDictionary *> *skyrim_mods_plugin_choices(void) {
-    EnsureState();
-    return [RunningProfile()[@"plugins"] copy] ?: @[];
+static NSArray<NSDictionary *> *PluginChoiceSnapshot(NSDictionary *profile) {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (id row in profile[@"plugins"]) {
+        if (![row isKindOfClass:NSDictionary.class] || ![row[@"name"] isKindOfClass:NSString.class]) continue;
+        [out addObject:@{@"name":row[@"name"], @"on":@([row[@"on"] boolValue])}];
+    }
+    return out;
 }
-void skyrim_mods_set_plugin_choices(NSArray *rows) {
+
+NSDictionary *skyrim_mods_plugin_editor_snapshot(void) {
     EnsureState();
-    NSMutableArray *out = [NSMutableArray array];
-    for (NSDictionary *row in rows) [out addObject:[@{@"name":row[@"name"], @"on":@([row[@"on"] boolValue])} mutableCopy]];
-    RunningProfile()[@"plugins"] = out;
-    SaveState();
+    NSDictionary *profile = SelectedProfile();
+    NSMutableDictionary<NSString *, NSString *> *available = [NSMutableDictionary dictionary];
+    char resolved[PATH_MAX];
+    if (originalGameDirectory &&
+        skyrim_plugin_child_path(originalGameDirectory.fileSystemRepresentation, "Data", resolved, sizeof resolved) == 1) {
+        NSString *data = @(resolved);
+        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:data error:NULL])
+            if (!skyrim_plugin_is_base(name.UTF8String) && skyrim_plugin_file_present(resolved, name.UTF8String))
+                available[name.lowercaseString] = name;
+    }
+    for (NSString *pid in EnabledPackageIds(profile)) {
+        for (id name in LoadPackage(pid)[@"plugins"]) {
+            if ([name isKindOfClass:NSString.class] && skyrim_plugin_name_valid([name UTF8String]) &&
+                !skyrim_plugin_is_base([name UTF8String]))
+                available[[name lowercaseString]] = name;
+        }
+    }
+    unsigned inheritedDlc = 0;
+    skyrim_plugin_read_profile_dlc(ProfileDir(profile).fileSystemRepresentation, &inheritedDlc);
+    return @{@"profile":profile[@"id"], @"title":ProfileName(profile), @"runningTitle":ProfileName(RunningProfile()),
+             @"choices":PluginChoiceSnapshot(profile), @"available":available, @"dlc":@(inheritedDlc)};
+}
+
+BOOL skyrim_mods_commit_plugin_choices(NSString *profileID, NSArray<NSDictionary *> *expected,
+                                       NSArray<NSDictionary *> *rows) {
+    EnsureState();
+    NSMutableDictionary *profile = SelectedProfile();
+    if (![profile[@"id"] isEqual:profileID] || ![PluginChoiceSnapshot(profile) isEqualToArray:expected]) return NO;
+    id previous = profile[@"plugins"];
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:rows.count];
+    for (NSDictionary *row in rows) [out addObject:[row mutableCopy]];
+    profile[@"plugins"] = out;
+    if (SaveState()) return YES;
+    profile[@"plugins"] = previous;
+    return NO;
 }
 
 void skyrim_mods_frame(uint64_t frames) {

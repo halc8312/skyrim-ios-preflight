@@ -448,24 +448,6 @@ static NSString *modNoticeText(void) {
     }
     return nil;
 }
-/* Choices are stored per profile by mod_manager.m. Rows for plugins that
- * are absent this launch (package off, safe mode) are kept, after the
- * present ones, so they come back unchanged. */
-static NSArray<NSDictionary *> *savedModChoices(void) {
-    NSMutableArray *result = [NSMutableArray array];
-    for (id item in skyrim_mods_plugin_choices())
-        if ([item isKindOfClass:NSDictionary.class] && [item[@"name"] isKindOfClass:NSString.class])
-            [result addObject:@{@"name":item[@"name"], @"on":@([item[@"on"] boolValue])}];
-    return result;
-}
-static void saveModChoices(NSArray *rows) {
-    NSMutableArray *out = [NSMutableArray arrayWithArray:rows];
-    NSMutableSet *present = [NSMutableSet set];
-    for (NSDictionary *row in rows) [present addObject:[row[@"name"] lowercaseString]];
-    for (NSDictionary *row in savedModChoices())
-        if (![present containsObject:[row[@"name"] lowercaseString]]) [out addObject:row];
-    skyrim_mods_set_plugin_choices(out);
-}
 static int readPluginHeader(NSString *path, SkyrimPluginHeader *header) {
     memset(header, 0, sizeof *header);
     FILE *f = fopen(path.fileSystemRepresentation, "rb");
@@ -869,34 +851,75 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
     return choice.stringValue;
 }
 
-/* Settings > MOD: on/off and order for plugins found at this launch. States
- * describe this launch; changes are saved immediately and apply next launch. */
+/* Edit the next launch's profile while showing the list prepared for this launch. */
 @interface SKMods : UITableViewController
-@property(nonatomic, strong) NSMutableArray<NSMutableDictionary *> *rows;
+@property(nonatomic, strong) NSDictionary *editor;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *choices;
+@property(nonatomic, strong) NSSet<NSString *> *startupList;
 @end
 @implementation SKMods
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title=L(@"MOD", @"MOD");
     self.tableView.estimatedRowHeight=60; self.tableView.rowHeight=UITableViewAutomaticDimension;
     if (!modPlugins) scanModPlugins(NO, NULL);
-    self.rows=[NSMutableArray array];
-    for (NSDictionary *row in modPlugins) [self.rows addObject:[row mutableCopy]];
-    if (self.rows.count)
-        self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Reorder", @"並べ替え") style:UIBarButtonItemStylePlain target:self action:@selector(toggleReorder)];
+    NSMutableSet<NSString *> *listed = [NSMutableSet set];
+    for (NSString *name in skyrim_mobile_loaded_plugins()) [listed addObject:name.lowercaseString];
+    self.startupList = listed;
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshChoices];
+    [self.tableView reloadData];
+}
+- (void)refreshChoices {
+    self.editor = skyrim_mods_plugin_editor_snapshot();
+    NSDictionary<NSString *, NSString *> *available = self.editor[@"available"];
+    NSMutableDictionary<NSString *, NSString *> *remaining = [available mutableCopy];
+    self.choices = [NSMutableArray array];
+    for (NSDictionary *choice in self.editor[@"choices"]) {
+        NSString *key = [choice[@"name"] lowercaseString];
+        NSString *name = remaining[key];
+        if (!name) continue;
+        [self.choices addObject:@{@"name":name, @"on":choice[@"on"]}];
+        [remaining removeObjectForKey:key];
+    }
+    NSArray<NSString *> *added = [remaining.allValues sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        int ra = skyrim_plugin_default_rank(a.UTF8String, [a.pathExtension.lowercaseString isEqualToString:@"esm"]);
+        int rb = skyrim_plugin_default_rank(b.UTF8String, [b.pathExtension.lowercaseString isEqualToString:@"esm"]);
+        return ra == rb ? [a caseInsensitiveCompare:b] : (ra < rb ? NSOrderedAscending : NSOrderedDescending);
+    }];
+    unsigned inheritedDlc = [self.editor[@"dlc"] unsignedIntValue];
+    for (NSString *name in added)
+        [self.choices addObject:@{@"name":name, @"on":@((skyrim_plugin_dlc_bit(name.UTF8String) & inheritedDlc) != 0)}];
+    if (self.choices.count < 2) [self setEditing:NO animated:NO];
+    self.navigationItem.rightBarButtonItem = self.choices.count >= 2
+        ? [[UIBarButtonItem alloc] initWithTitle:self.editing ? L(@"Done", @"完了") : L(@"Reorder", @"並べ替え")
+                                          style:UIBarButtonItemStylePlain target:self action:@selector(toggleReorder)]
+        : nil;
 }
 - (void)toggleReorder {
     [self setEditing:!self.editing animated:YES];
     self.navigationItem.rightBarButtonItem.title=self.editing ? L(@"Done", @"完了") : L(@"Reorder", @"並べ替え");
 }
-- (void)persist {
-    saveModChoices(self.rows);
-    [overlay message:L(@"MOD list saved. Save your game, then fully close and reopen the app.", @"MODの設定を保存しました。ゲーム内で保存し、アプリを完全終了して開き直すと反映します")];
+- (void)persistChoices:(NSArray<NSDictionary *> *)rows {
+    BOOL saved = skyrim_mods_commit_plugin_choices(self.editor[@"profile"], self.editor[@"choices"], rows);
+    [self refreshChoices];
+    [overlay message:saved ? L(@"MOD list saved. Save your game, then fully close and reopen the app.", @"MODの設定を保存しました。ゲーム内で保存し、アプリを完全終了して開き直すと反映します")
+                           : L(@"Could not save the plugin changes. Check the current selection and try again.", @"プラグインの変更を保存できませんでした。現在の選択を確認してやり直してください。")];
 }
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return self.rows.count ? (NSInteger)self.rows.count : 1; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return modPlugins.count || modNotice.kind != SKModNoticeNone ? 2 : 1; }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? (NSInteger)MAX(self.choices.count, 1) : (NSInteger)modPlugins.count;
+}
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
-    return L(@"Plugins (.esp / .esm) — applies after restart", @"プラグイン（.esp／.esm） — 次回起動から反映");
+    return section == 0 ? [NSString stringWithFormat:L(@"Next launch · %@", @"次回起動 · %@"), self.editor[@"title"]]
+                        : [NSString stringWithFormat:L(@"This launch · %@", @"今回の起動 · %@"), self.editor[@"runningTitle"]];
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
+    if (section) {
+        return modNoticeText() ?:
+            L(@"The startup list shows what was passed to the game.", @"起動時一覧はゲームに渡すために用意した構成を示します。");
+    }
     return L(@"Import a classic Skyrim (2011/LE) package under Settings → MOD. Masters load first, followed by their dependents. The selection applies after restarting. Keep a separate save when trying a MOD.",
              @"「設定 → MOD」でSkyrim 2011年版（LE）用のパッケージを追加できます。必要なマスターを先に読み込みます。変更は次回起動時に反映されます。MODを試すときはセーブを分けてください。");
 }
@@ -905,39 +928,72 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
     cell.textLabel.numberOfLines=2; cell.detailTextLabel.numberOfLines=3;
     cell.detailTextLabel.textColor=UIColor.secondaryLabelColor;
     cell.selectionStyle=UITableViewCellSelectionStyleNone;
-    if (!self.rows.count) {
+    if (p.section) {
+        NSDictionary *row = modPlugins[p.row];
+        NSString *name = row[@"name"];
+        cell.textLabel.text = name;
+        if (modNotice.kind == SKModNoticePublishFailed) {
+            cell.detailTextLabel.text = L(@"Startup list update failed", @"起動時一覧を更新できませんでした");
+        } else if ([self.startupList containsObject:name.lowercaseString]) {
+            cell.detailTextLabel.text = L(@"In startup list", @"起動時一覧に登録済み");
+        } else if ([row[@"state"] intValue] == SKYRIM_PLUGIN_LOAD) {
+            cell.detailTextLabel.text = L(@"Absent from startup list", @"起動時一覧にありません");
+        } else {
+            cell.detailTextLabel.text = modStateText(row);
+        }
+        return cell;
+    }
+    if (!self.choices.count) {
         cell.textLabel.text=L(@"No .esp / .esm files found", @".esp／.esmファイルはありません");
         cell.detailTextLabel.text=L(@"Use Add in the MOD screen, then restart the app.", @"MOD画面から追加した後、アプリを完全終了して開き直してください。");
         return cell;
     }
-    NSMutableDictionary *row=self.rows[p.row];
-    cell.textLabel.text=row[@"name"];
-    NSString *kind=[row[@"master"] boolValue] ? @"ESM" : @"ESP";
-    NSString *detail=[NSString stringWithFormat:@"%@ · %@", kind, modStateText(row)];
-    if ([row[@"on"] boolValue] != ([row[@"state"] intValue] != SKYRIM_PLUGIN_OFF))
-        detail=[detail stringByAppendingFormat:@"\n%@", [row[@"on"] boolValue] ? L(@"Turns on after restart", @"次回起動からオン") : L(@"Turns off after restart", @"次回起動からオフ")];
-    cell.detailTextLabel.text=detail;
-    UISwitch *toggle=[UISwitch new];
-    toggle.on=[row[@"on"] boolValue]; toggle.tag=p.row;
-    toggle.accessibilityLabel=row[@"name"];
+    NSDictionary *choice = self.choices[p.row];
+    NSString *name = choice[@"name"];
+    cell.textLabel.text = name;
+    BOOL on = [choice[@"on"] boolValue];
+    cell.detailTextLabel.text = on ? L(@"Turns on after restart", @"次回起動からオン")
+                                   : L(@"Turns off after restart", @"次回起動からオフ");
+    UISwitch *toggle = [UISwitch new];
+    toggle.on = on;
+    toggle.accessibilityLabel = name;
     [toggle addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged];
-    cell.accessoryView=toggle;
+    cell.accessoryView = toggle;
     return cell;
 }
 - (void)toggled:(UISwitch *)toggle {
-    if (toggle.tag < 0 || (NSUInteger)toggle.tag >= self.rows.count) return;
-    self.rows[toggle.tag][@"on"]=@(toggle.on);
-    [self persist];
-    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:toggle.tag inSection:0]] withRowAnimation:UITableViewRowAnimationNone];
+    NSString *name = toggle.accessibilityLabel;
+    if (!name.length || !self.editor[@"available"][name.lowercaseString]) return;
+    NSMutableArray<NSDictionary *> *rows = [self.editor[@"choices"] mutableCopy];
+    NSUInteger existing = [rows indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger index, BOOL *stop) {
+        (void)index; (void)stop;
+        return [row[@"name"] caseInsensitiveCompare:name] == NSOrderedSame;
+    }];
+    NSDictionary *value = @{@"name":name, @"on":@(toggle.on)};
+    if (existing != NSNotFound) rows[existing] = value;
+    else [rows addObject:value];
+    [self persistChoices:rows];
+    [self.tableView reloadData];
 }
-- (BOOL)tableView:(UITableView *)table canMoveRowAtIndexPath:(NSIndexPath *)p { return self.rows.count > 1; }
+- (BOOL)tableView:(UITableView *)table canMoveRowAtIndexPath:(NSIndexPath *)p { return p.section == 0 && self.choices.count >= 2; }
 - (UITableViewCellEditingStyle)tableView:(UITableView *)table editingStyleForRowAtIndexPath:(NSIndexPath *)p { return UITableViewCellEditingStyleNone; }
 - (BOOL)tableView:(UITableView *)table shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)p { return NO; }
+- (NSIndexPath *)tableView:(UITableView *)table targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)from
+      toProposedIndexPath:(NSIndexPath *)to {
+    return to.section == 0 ? to : [NSIndexPath indexPathForRow:(NSInteger)self.choices.count - 1 inSection:0];
+}
 - (void)tableView:(UITableView *)table moveRowAtIndexPath:(NSIndexPath *)from toIndexPath:(NSIndexPath *)to {
-    NSMutableDictionary *row=self.rows[from.row];
-    [self.rows removeObjectAtIndex:from.row]; [self.rows insertObject:row atIndex:to.row];
-    [self persist];
-    dispatch_async(dispatch_get_main_queue(), ^{ [self.tableView reloadData]; });  /* refresh switch tags */
+    if (from.section || to.section || (NSUInteger)from.row >= self.choices.count ||
+        (NSUInteger)to.row >= self.choices.count) return;
+    NSDictionary *choice = self.choices[from.row];
+    [self.choices removeObjectAtIndex:from.row];
+    [self.choices insertObject:choice atIndex:to.row];
+    NSMutableArray<NSDictionary *> *rows = [self.choices mutableCopy];
+    NSDictionary *available = self.editor[@"available"];
+    for (NSDictionary *saved in self.editor[@"choices"])
+        if (!available[[saved[@"name"] lowercaseString]]) [rows addObject:saved];
+    [self persistChoices:rows];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self.tableView reloadData]; });
 }
 @end
 

@@ -314,6 +314,13 @@
 "Password-protected archives are not supported." = "No se admiten archivos protegidos con contraseña.";
 "Performance" = "Rendimiento";
 "Plugin order" = "Orden de complementos";
+"Next launch · %@" = "Próximo inicio · %@";
+"This launch · %@" = "Sesión actual · %@";
+"The startup list shows what was passed to the game." = "La lista de inicio muestra lo que se ha preparado para el juego.";
+"Startup list update failed" = "No se pudo actualizar la lista de inicio";
+"In startup list" = "En la lista de inicio";
+"Absent from startup list" = "Fuera de la lista de inicio";
+"Could not save the plugin changes. Check the current selection and try again." = "No se pudieron guardar los cambios de los complementos. Comprueba la selección e inténtalo de nuevo.";
 "Plugins (.esp / .esm) — applies after restart" = "Complementos (.esp / .esm) — tras reiniciar";
 "Plugins: %@" = "Complementos: %@";
 "Preparing diagnostics…" = "Preparando el diagnóstico…";
