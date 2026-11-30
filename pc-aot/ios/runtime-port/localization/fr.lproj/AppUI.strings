@@ -320,6 +320,7 @@
 "Startup list update failed" = "Échec de la mise à jour de la liste de démarrage";
 "In startup list" = "Dans la liste de démarrage";
 "Absent from startup list" = "Absent de la liste de démarrage";
+"Could not read this profile’s previous DLC choices." = "Impossible de lire les anciens choix de DLC de ce profil.";
 "Could not save the plugin changes. Check the current selection and try again." = "Impossible d’enregistrer les changements des extensions. Vérifiez la sélection et réessayez.";
 "Plugins (.esp / .esm) — applies after restart" = "Plugins (.esp / .esm) — après redémarrage";
 "Plugins: %@" = "Plugins : %@";

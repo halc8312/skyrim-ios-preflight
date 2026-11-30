@@ -897,10 +897,18 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
         return ra == rb ? [a caseInsensitiveCompare:b] : (ra < rb ? NSOrderedAscending : NSOrderedDescending);
     }];
     unsigned inheritedDlc = [self.editor[@"dlc"] unsignedIntValue];
-    for (NSString *name in added)
-        [self.choices addObject:@{@"name":name, @"on":@((skyrim_plugin_dlc_bit(name.UTF8String) & inheritedDlc) != 0)}];
-    if (self.choices.count < 2) [self setEditing:NO animated:NO];
-    self.navigationItem.rightBarButtonItem = self.choices.count >= 2
+    BOOL reorderable = self.choices.count + added.count >= 2;
+    for (NSString *name in added) {
+        unsigned bit = skyrim_plugin_dlc_bit(name.UTF8String);
+        if (bit && ![self.editor[@"dlcReadable"] boolValue]) {
+            [self.choices addObject:@{@"name":name}];
+            reorderable = NO;
+        } else {
+            [self.choices addObject:@{@"name":name, @"on":@((bit & inheritedDlc) != 0)}];
+        }
+    }
+    if (!reorderable) [self setEditing:NO animated:NO];
+    self.navigationItem.rightBarButtonItem = reorderable
         ? [[UIBarButtonItem alloc] initWithTitle:self.editing ? L(@"Done", @"完了") : L(@"Reorder", @"並べ替え")
                                           style:UIBarButtonItemStylePlain target:self action:@selector(toggleReorder)]
         : nil;
@@ -964,7 +972,12 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
     NSDictionary *choice = self.choices[p.row];
     NSString *name = choice[@"name"];
     cell.textLabel.text = name;
-    BOOL on = [choice[@"on"] boolValue];
+    NSNumber *selected = choice[@"on"];
+    if (!selected) {
+        cell.detailTextLabel.text = L(@"Could not read this profile’s previous DLC choices.", @"このプロファイルの以前のDLC設定を読み取れませんでした。");
+        return cell;
+    }
+    BOOL on = selected.boolValue;
     cell.detailTextLabel.text = on ? L(@"Turns on after restart", @"次回起動からオン")
                                    : L(@"Turns off after restart", @"次回起動からオフ");
     UISwitch *toggle = [UISwitch new];

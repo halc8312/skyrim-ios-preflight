@@ -320,6 +320,7 @@
 "Startup list update failed" = "No se pudo actualizar la lista de inicio";
 "In startup list" = "En la lista de inicio";
 "Absent from startup list" = "Fuera de la lista de inicio";
+"Could not read this profile’s previous DLC choices." = "No se pudo leer la selección anterior de DLC de este perfil.";
 "Could not save the plugin changes. Check the current selection and try again." = "No se pudieron guardar los cambios de los complementos. Comprueba la selección e inténtalo de nuevo.";
 "Plugins (.esp / .esm) — applies after restart" = "Complementos (.esp / .esm) — tras reiniciar";
 "Plugins: %@" = "Complementos: %@";

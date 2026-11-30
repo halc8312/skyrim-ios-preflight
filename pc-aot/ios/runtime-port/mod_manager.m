@@ -314,16 +314,21 @@ BOOL skyrim_mods_select_benchmark_for_next_launch(void) {
 
 /* A disabled package's previous choice must not activate a same-named file
  * from another source. A second enabled package may still provide the name. */
-static NSArray<NSDictionary *> *EffectivePlugins(NSDictionary *profile) {
-    NSArray *choices = profile[@"plugins"];
-    if (!choices.count) return @[];
-    NSMutableSet *disabled = [NSMutableSet set], *enabled = [NSMutableSet set];
+static NSSet<NSString *> *DisabledPluginNames(NSDictionary *profile) {
+    NSMutableSet<NSString *> *disabled = [NSMutableSet set], *enabled = [NSMutableSet set];
     for (NSDictionary *row in profile[@"packages"]) {
         NSMutableSet *set = [row[@"on"] boolValue] ? enabled : disabled;
         for (id name in LoadPackage(row[@"id"])[@"plugins"])
             if ([name isKindOfClass:NSString.class]) [set addObject:[name lowercaseString]];
     }
     [disabled minusSet:enabled];
+    return disabled;
+}
+
+static NSArray<NSDictionary *> *EffectivePlugins(NSDictionary *profile) {
+    NSArray *choices = profile[@"plugins"];
+    if (!choices.count) return @[];
+    NSSet<NSString *> *disabled = DisabledPluginNames(profile);
     NSMutableArray *effective = [NSMutableArray array];
     for (id row in choices) {
         if (![row isKindOfClass:NSDictionary.class] || ![row[@"name"] isKindOfClass:NSString.class]) continue;
@@ -1391,14 +1396,17 @@ static NSArray<NSDictionary *> *PluginChoiceSnapshot(NSDictionary *profile) {
 NSDictionary *skyrim_mods_plugin_editor_snapshot(void) {
     EnsureState();
     NSDictionary *profile = SelectedProfile();
+    NSSet<NSString *> *disabled = DisabledPluginNames(profile);
     NSMutableDictionary<NSString *, NSString *> *available = [NSMutableDictionary dictionary];
     char resolved[PATH_MAX];
     if (originalGameDirectory &&
         skyrim_plugin_child_path(originalGameDirectory.fileSystemRepresentation, "Data", resolved, sizeof resolved) == 1) {
         NSString *data = @(resolved);
-        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:data error:NULL])
-            if (!skyrim_plugin_is_base(name.UTF8String) && skyrim_plugin_file_present(resolved, name.UTF8String))
-                available[name.lowercaseString] = name;
+        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:data error:NULL]) {
+            NSString *key = name.lowercaseString;
+            if (![disabled containsObject:key] && !skyrim_plugin_is_base(name.UTF8String) &&
+                skyrim_plugin_file_present(resolved, name.UTF8String)) available[key] = name;
+        }
     }
     for (NSString *pid in EnabledPackageIds(profile)) {
         for (id name in LoadPackage(pid)[@"plugins"]) {
@@ -1408,9 +1416,10 @@ NSDictionary *skyrim_mods_plugin_editor_snapshot(void) {
         }
     }
     unsigned inheritedDlc = 0;
-    skyrim_plugin_read_profile_dlc(ProfileDir(profile).fileSystemRepresentation, &inheritedDlc);
+    int dlcError = skyrim_plugin_read_profile_dlc(ProfileDir(profile).fileSystemRepresentation, &inheritedDlc);
     return @{@"profile":profile[@"id"], @"title":ProfileName(profile), @"runningTitle":ProfileName(RunningProfile()),
-             @"choices":PluginChoiceSnapshot(profile), @"available":available, @"dlc":@(inheritedDlc)};
+             @"choices":PluginChoiceSnapshot(profile), @"available":available,
+             @"dlc":@(inheritedDlc), @"dlcReadable":@(dlcError == 0)};
 }
 
 BOOL skyrim_mods_commit_plugin_choices(NSString *profileID, NSArray<NSDictionary *> *expected,
