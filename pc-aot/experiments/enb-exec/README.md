@@ -1,7 +1,7 @@
 # ENB effect execution check (Linux, software Vulkan)
 
 `enb_exec_test` lowers authored ENB-style effect files (`ios/runtime-port/enb_fx.c`) and compiles their passes through the
-`enb_compile_sm3` callback with libvkd3d-shader 2.0. It runs them with `EnbEffectExec` (`ios/runtime-port/enb_exec.cpp`)
+`enb_compile_d3d9` callback with libvkd3d-shader 2.0. It runs them with `EnbEffectExec` (`ios/runtime-port/enb_exec.cpp`)
 on the port's pinned native DXVK D3D9 device, then compares every output pixel with a CPU value. It has no ENB binary,
 preset or game input.
 

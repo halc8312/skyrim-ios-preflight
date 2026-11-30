@@ -17,7 +17,7 @@ PORT = ROOT / "ios/runtime-port"
 
 
 class EnbExecTests(unittest.TestCase):
-    def test_common_sm3_compiler_callback(self):
+    def test_common_d3d9_compiler_callback(self):
         cxx = shutil.which(os.environ.get("CXX", "c++"))
         if os.name != "posix" or not cxx:
             self.skipTest("A POSIX C++ compiler is required.")

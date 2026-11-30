@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vkd3d_shader.h>
 
 namespace {
@@ -12,6 +13,7 @@ enum class Reply { Good, Failed, SilentFailure, NullCode, ShortCode, PartialWord
 constexpr char hlsl[] = "float4 main(float4 color : COLOR0) : COLOR0 { return color; }";
 Reply reply = Reply::Good;
 const char* expectedProfile = "ps_3_0";
+DWORD expectedVersion = D3DPS_VERSION(3, 0);
 unsigned compileCalls = 0;
 unsigned outstandingCode = 0;
 unsigned outstandingMessages = 0;
@@ -31,9 +33,8 @@ int vkd3d_shader_compile(const vkd3d_shader_compile_info* info, vkd3d_shader_cod
     assert(std::strcmp(source.entry_point, "main") == 0);
     assert(std::strcmp(source.profile, expectedProfile) == 0);
 
-    const DWORD version = expectedProfile[0] == 'p' ? D3DPS_VERSION(3, 0) : D3DVS_VERSION(3, 0);
     const DWORD words[] = {
-        reply == Reply::BadVersion ? DWORD{D3DPS_VERSION(2, 0)} : version,
+        reply == Reply::BadVersion ? DWORD{D3DPS_VERSION(4, 0)} : expectedVersion,
         0x12345678,
         reply == Reply::NoEnd ? DWORD{0} : DWORD{D3DSIO_END},
     };
@@ -78,7 +79,7 @@ void vkd3d_shader_free_messages(char* messages) {
 int main() {
     std::vector<DWORD> code{42};
     std::string log = "existing\n";
-    assert(enb_compile_sm3(hlsl, "main", "ps_3_0", code, log));
+    assert(enb_compile_d3d9(hlsl, "main", "ps_3_0", code, log));
     assert((code == std::vector<DWORD>{D3DPS_VERSION(3, 0), 0x12345678, D3DSIO_END}));
     assert(log == "existing\nwarning: fixture\n");
     assert(!outstandingCode && !outstandingMessages);
@@ -86,12 +87,12 @@ int main() {
     const auto invalid = [&](const std::string& entry, const char* profile, const char* message) {
         log.clear();
         code = {42};
-        assert(!enb_compile_sm3(hlsl, entry, profile, code, log));
+        assert(!enb_compile_d3d9(hlsl, entry, profile, code, log));
         assert(code.empty());
         assert(log.find(message) != std::string::npos);
     };
-    invalid("main", "ps_2_0", "require");
-    invalid("main", "PS_3_0", "require");
+    invalid("main", "ps_4_0", "profile");
+    invalid("main", "PS_3_0", "profile");
     invalid("", "ps_3_0", "entry point");
     invalid(std::string("main\0x", 6), "ps_3_0", "entry point");
     assert(compileCalls == 1);
@@ -108,8 +109,15 @@ int main() {
     assert(compileCalls == 8);
 
     reply = Reply::Good;
-    expectedProfile = "vs_3_0";
-    assert(enb_compile_sm3(hlsl, "main", "vs_3_0", code, log));
-    assert((code == std::vector<DWORD>{D3DVS_VERSION(3, 0), 0x12345678, D3DSIO_END}));
-    assert(!outstandingCode && !outstandingMessages);
+    for (const auto& profile : {std::pair{"ps_2_0", DWORD{D3DPS_VERSION(2, 0)}},
+                                std::pair{"ps_2_b", DWORD{D3DPS_VERSION(2, 2)}},
+                                std::pair{"vs_2_a", DWORD{D3DVS_VERSION(2, 1)}},
+                                std::pair{"vs_3_0", DWORD{D3DVS_VERSION(3, 0)}}}) {
+        expectedProfile = profile.first;
+        expectedVersion = profile.second;
+        assert(enb_compile_d3d9(hlsl, "main", expectedProfile, code, log));
+        assert((code == std::vector<DWORD>{expectedVersion, 0x12345678, D3DSIO_END}));
+        assert(!outstandingCode && !outstandingMessages);
+    }
+    assert(compileCalls == 12);
 }

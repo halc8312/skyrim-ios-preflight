@@ -124,7 +124,7 @@ const char* effectNeedsBloom =
 bool lowerAndLoad(IDirect3DDevice9* d, EnbEffectExec& exec, const char* text, std::string& log) {
     EnbLowered lowered;
     expect(enb_fx_lower(text, std::strlen(text), &lowered) == 0, "lowering");
-    const bool ok = exec.load(d, lowered, enb_compile_sm3, log);
+    const bool ok = exec.load(d, lowered, enb_compile_d3d9, log);
     enb_lowered_free(&lowered);
     return ok;
 }
@@ -200,7 +200,7 @@ void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
               "technique T { pass P { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS(); } }\n");
     EnbRuntime runtime;
     std::string log;
-    expect(runtime.load(d, root.c_str(), enb_compile_sm3, log), "preset loads");
+    expect(runtime.load(d, root.c_str(), enb_compile_d3d9, log), "preset loads");
     expect(runtime.effectsLoaded() == 3, "three effects loaded");
     Frame f;
     makeFrame(d, f, 32, 16);
@@ -251,14 +251,14 @@ void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
     writeFile(root + "/EnbSeries/enbbloom.fx", "float4 PS() : COLOR { return nothing; }\ntechnique T { pass P { PixelShader = compile ps_2_0 PS(); } }\n");
     EnbRuntime partial;
     log.clear();
-    expect(partial.load(d, root.c_str(), enb_compile_sm3, log) && partial.effectsLoaded() == 2, "partial preset loads");
+    expect(partial.load(d, root.c_str(), enb_compile_d3d9, log) && partial.effectsLoaded() == 2, "partial preset loads");
     expect(log.find("enbbloom.fx: switched off") != std::string::npos, "the broken effect is named");
     ++checks;
     // A missing include is reported and that effect is off.
     writeFile(root + "/EnbSeries/enbbloom.fx", "#include \"absent.fxh\"\ntechnique T { pass P { } }\n");
     log.clear();
     EnbRuntime missing;
-    expect(missing.load(d, root.c_str(), enb_compile_sm3, log) && log.find("include not found: absent.fxh") != std::string::npos, "missing include reported");
+    expect(missing.load(d, root.c_str(), enb_compile_d3d9, log) && log.find("include not found: absent.fxh") != std::string::npos, "missing include reported");
     ++checks;
     unlink((root + "/EnbSeries/enbbloom.fx").c_str());
     unlink((root + "/EnbSeries/enbeffect.fx").c_str());

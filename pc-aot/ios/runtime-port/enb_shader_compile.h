@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-// EnbEffectExec::Compile callback for standalone D3D9 Shader Model 3 HLSL.
+// EnbEffectExec::Compile callback for standalone D3D9 HLSL.
 // Replaces bytecode on success, clears it on failure and appends diagnostics.
-bool enb_compile_sm3(const std::string& hlsl, const std::string& entry, const std::string& profile,
+bool enb_compile_d3d9(const std::string& hlsl, const std::string& entry, const std::string& profile,
                      std::vector<DWORD>& bytecode, std::string& log);

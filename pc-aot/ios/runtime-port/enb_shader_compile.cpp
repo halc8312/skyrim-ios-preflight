@@ -17,17 +17,35 @@ struct CompileOutput {
 };
 }
 
-bool enb_compile_sm3(const std::string& hlsl, const std::string& entry, const std::string& profile,
+bool enb_compile_d3d9(const std::string& hlsl, const std::string& entry, const std::string& profile,
                      std::vector<DWORD>& bytecode, std::string& log) {
     bytecode.clear();
 
-    DWORD version;
-    if (profile == "ps_3_0")
-        version = D3DPS_VERSION(3, 0);
-    else if (profile == "vs_3_0")
-        version = D3DVS_VERSION(3, 0);
-    else {
-        log += "ENB shaders require the ps_3_0 or vs_3_0 profile.\n";
+    // Profile names and version tokens used by the pinned vkd3d D3D9 backend.
+    static constexpr struct {
+        const char* name;
+        DWORD version;
+    } profiles[] = {
+        {"ps_1_0", D3DPS_VERSION(1, 0)}, {"ps_1_1", D3DPS_VERSION(1, 1)},
+        {"ps_1_2", D3DPS_VERSION(1, 2)}, {"ps_1_3", D3DPS_VERSION(1, 3)},
+        {"ps_1_4", D3DPS_VERSION(1, 4)}, {"ps_2_0", D3DPS_VERSION(2, 0)},
+        {"ps_2_a", D3DPS_VERSION(2, 1)}, {"ps_2_b", D3DPS_VERSION(2, 2)},
+        {"ps_2_sw", D3DPS_VERSION(2, 0)}, {"ps_3_0", D3DPS_VERSION(3, 0)},
+        {"ps_3_sw", D3DPS_VERSION(3, 0)},
+        {"vs_1_0", D3DVS_VERSION(1, 0)}, {"vs_1_1", D3DVS_VERSION(1, 1)},
+        {"vs_2_0", D3DVS_VERSION(2, 0)}, {"vs_2_a", D3DVS_VERSION(2, 1)},
+        {"vs_2_sw", D3DVS_VERSION(2, 0)}, {"vs_3_0", D3DVS_VERSION(3, 0)},
+        {"vs_3_sw", D3DVS_VERSION(3, 0)},
+    };
+    DWORD version = 0;
+    for (const auto& candidate : profiles) {
+        if (profile == candidate.name) {
+            version = candidate.version;
+            break;
+        }
+    }
+    if (!version) {
+        log += "Unsupported D3D9 shader profile.\n";
         return false;
     }
 
