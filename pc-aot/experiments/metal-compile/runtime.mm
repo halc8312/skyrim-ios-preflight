@@ -817,9 +817,9 @@ NSString* SkyrimMetalPhoneContentionResultText(NSDictionary* comparison) {
     id timeout = control[@"timeout_lifetime"];
     if ([timeout isKindOfClass:NSDictionary.class] && [timeout[@"schema"] isEqual:@1]) {
         NSString* timeoutStatus = timeout[@"status"];
-        if ([timeoutStatus isEqual:@"passed"])
+        if ([timeoutStatus isEqual:@"passed"] && [control[@"timeout_lifetime_verified"] isEqual:@YES])
             [lines addObject:@"\nMetal 4のタイムアウト後の解放：確認済み"];
-        else if ([timeoutStatus isEqual:@"failed"])
+        else if ([timeoutStatus isEqual:@"failed"] || [timeoutStatus isEqual:@"passed"])
             [lines addObject:@"\nMetal 4のタイムアウト後の解放：確認が必要"];
     }
     return [lines componentsJoinedByString:@"\n"];
@@ -1085,6 +1085,7 @@ NSDictionary* SkyrimMetalRunPhoneComparison(NSString* sourcePath, NSUInteger rep
             @"control_source_options": sourceOptions(), @"workloads": [NSMutableArray new],
             @"progress_timing": phoneProgressTiming(),
             @"serial_comparison_verified": @NO, @"contention_control_verified": @NO,
+            @"metal4_timeout_lifetime_verified": @NO,
             @"contention_control": @{ @"status": @"not_run", @"scope": @"separate authored MRC scheduling control" },
             @"samples": [NSMutableArray new], @"rejections": [NSMutableArray new],
             @"async_retention_checks": [NSMutableArray new],
@@ -1292,6 +1293,7 @@ NSDictionary* SkyrimMetalRunPhoneComparison(NSString* sourcePath, NSUInteger rep
                     throw std::runtime_error("contention control returned no result");
                 }
                 report[@"contention_control"] = contention;
+                report[@"metal4_timeout_lifetime_verified"] = @([contention[@"timeout_lifetime_verified"] isEqual:@YES]);
                 phoneCheckpoint(report, @"contention_control_complete", shouldContinue, progress);
                 NSString* contentionStatus = contention[@"status"];
                 if ([contentionStatus isEqual:@"stopped"] || [contentionStatus isEqual:@"interrupted"])

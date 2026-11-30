@@ -854,7 +854,10 @@ static void runSuite(NSMutableDictionary* report, NSString* path, BOOL metal4Fir
         report[@"timeout_lifetime"] = timeout;
         timeout[@"status"] = @"running";
         runTimeoutControl(device.get(), compiler.get(), base.get(), true, timeout);
+        report[@"timeout_lifetime_verified"] = @([timeout[@"status"] isEqual:@"passed"]);
         checkpoint(continued);
+        // Timing analysis accepts these records when the normal trials and
+        // rejection controls passed. The timeout has an independent verdict.
         report[@"status"] = @"passed";
         report[@"physical_iphone_verified"] = @YES;
         report[@"authored_gpu_outputs_verified"] = @YES;
@@ -891,6 +894,7 @@ NSDictionary* SkyrimMetalRunPhoneContention(NSString* path, BOOL metal4First, BO
                 @"worker_observation_budget_ms": @(std::chrono::duration_cast<std::chrono::milliseconds>(TimeoutSafetyBudget).count()),
                 @"controlled_publication_delay": @YES, @"measures_compiler_timeout": @NO,
             },
+            @"timeout_lifetime_verified": @NO,
             @"environment_before": environment(), @"physical_iphone_verified": @NO,
             @"authored_gpu_outputs_verified": @NO, @"mrc_async_lifetime_verified": @NO,
             @"metal4_task_lifetime_verified": @NO, @"production_moltenvk_lifetime_verified": @NO,
@@ -906,6 +910,7 @@ NSDictionary* SkyrimMetalRunPhoneContention(NSString* path, BOOL metal4First, BO
             @"comparison_scope": @"eight_blocks_of_four_conditions; eight_observations_each; fixed_kernel_options_input_with_distinct_semantic_salts; no_exact_source_crossover",
             @"order_scope": @"Williams_0_1_3_2_plus_block_mod4; backend_bit_swapped_for_alternate_panel; positions_and_source_lanes_balanced; inter_block_carryover_not_controlled",
             @"ownership_scope": @"manual_reference_counting; copied_inputs; retained_callback_results; adopted_task; worker_drain_before_adapter_release",
+            @"status_and_lifetime_flags_scope": @"normal_scheduling_trials_and_rejection_controls; use_timeout_lifetime_verified_for_timeout_control",
             @"exceptional_join_policy": @"disable_process_session_on_unconfirmed_retirement_and_retain_at_most_three_owners; further_runs_refused_until_app_restart",
             @"readback_scope": @"legacy_compute_PSO_and_command_after_all_trial_compilations; not_full_Metal4_rendering",
             @"limits": @"different_semantic_banks_can_have_different_cost; cache_and_time_order_not_eliminated; callbacks_may_finish_before_urgent; started_work_not_cancelled; no_completion_deadline"
