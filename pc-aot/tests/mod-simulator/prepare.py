@@ -53,11 +53,12 @@ def fixtures(directory):
             "enbseries/extra.dll": b"artificial bytes excluded from the preset",
             "d3d9.dll": b"artificial bytes excluded from the preset",
         }
-        with ZipFile(inputs / "AuthoredEnb.zip", "w", ZIP_DEFLATED) as archive:
+        # Keep both preset samples above the floating Files tab bar in landscape.
+        with ZipFile(inputs / "00 AuthoredEnb.zip", "w", ZIP_DEFLATED) as archive:
             for name, content in preset.items():
                 archive.writestr("Preset/" + name, content)
         for name, content in preset.items():
-            file = inputs / "AuthoredEnbFolder" / name
+            file = inputs / "01 AuthoredEnbFolder" / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(content)
     dlc_conditions = """<config><moduleName>Authored DLC check</moduleName><installSteps>
@@ -465,7 +466,7 @@ def verify_enb(container, assets, summary):
     assert len(profile["packages"]) == 2 and all(p["on"] for p in profile["packages"])
     names = set()
     allowed = {"enbseries.ini", "enbseries/enbeffect.fx"}
-    with ZipFile(assets / "Imports/AuthoredEnb.zip") as fixture:
+    with ZipFile(assets / "Imports/00 AuthoredEnb.zip") as fixture:
         for package in profile["packages"]:
             root = base / "Mods" / package["id"]
             metadata = json.loads((root / "package.json").read_text())
@@ -476,7 +477,7 @@ def verify_enb(container, assets, summary):
                     if p.is_file()} == allowed
             for name in allowed:
                 assert (root / "EnbPreset" / name).read_bytes() == fixture.read("Preset/" + name)
-    assert names == {"AuthoredEnb", "AuthoredEnbFolder"}
+    assert names == {"00 AuthoredEnb", "01 AuthoredEnbFolder"}
     assert not (base / "Views").exists() and not (base / "launch.json").exists()
     print("Bare ENB ZIP and folder import, original launch path, and unchanged game, saves and plugins verified.")
 

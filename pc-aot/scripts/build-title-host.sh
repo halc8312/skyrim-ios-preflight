@@ -275,6 +275,18 @@ check_mod_simulator() {
     "$1" "$MOD_DEPS_ROOT/prefix" "$MOD_DEPS_ROOT/mod-archive/iphonesimulator/prefix" "${2:-screens}"
 }
 if bash ios/dependencies/build-mod-archive-dependencies.sh iphonesimulator; then
+  if [[ "$ENB" == 1 ]]; then
+    enb_simulator_run="$RUN/mod-enb-simulator"
+    enb_simulator_status=0
+    check_mod_simulator "$enb_simulator_run" enb-preset || enb_simulator_status=$?
+    if [[ -d "$enb_simulator_run/evidence" ]]; then
+      ditto -c -k --keepParent "$enb_simulator_run/evidence" "$RUN/artifacts/mod-simulator-enb-checks.zip"
+    fi
+    if (( enb_simulator_status != 0 )); then
+      echo 'Required ENB preset import simulator check failed.' >&2
+      exit "$enb_simulator_status"
+    fi
+  fi
   check_mod_simulator "$mod_simulator_run" || MOD_SIMULATOR_STATUS=$?
   if (( MOD_SIMULATOR_STATUS != 0 )); then
     echo "MOD simulator attempt exited with status $MOD_SIMULATOR_STATUS. Retrying the full check on a fresh simulator."
@@ -297,18 +309,6 @@ fi
 if (( MOD_SIMULATOR_STATUS != 0 )); then
   echo "Required MOD simulator checks failed; no host package will be published." >&2
   exit "$MOD_SIMULATOR_STATUS"
-fi
-if [[ "$ENB" == 1 ]]; then
-  enb_simulator_run="$RUN/mod-enb-simulator"
-  enb_simulator_status=0
-  check_mod_simulator "$enb_simulator_run" enb-preset || enb_simulator_status=$?
-  if [[ -d "$enb_simulator_run/evidence" ]]; then
-    ditto -c -k --keepParent "$enb_simulator_run/evidence" "$RUN/artifacts/mod-simulator-enb-checks.zip"
-  fi
-  if (( enb_simulator_status != 0 )); then
-    echo 'Required ENB preset import simulator check failed.' >&2
-    exit "$enb_simulator_status"
-  fi
 fi
 if (( METAL_CHECK_STATUS != 0 )); then
   echo 'Required Metal checks failed; no host package or success result will be published.' >&2
