@@ -22,6 +22,17 @@ NS_ASSUME_NONNULL_END
 #include <cstdint>
 #include <stdexcept>
 namespace SkyrimContentionWorkload {
+inline bool acceptedCallbackAfterHandoff(bool timedOut, uint64_t returned,
+                                         uint64_t handedOff, uint64_t callbackEntered) {
+    return timedOut && returned != 0 && returned <= handedOff && handedOff < callbackEntered;
+}
+
+enum class TimeoutLibraryResult { unusable, success, warning };
+inline TimeoutLibraryResult timeoutLibraryResult(bool hasLibrary, bool hasKernel, bool hasDiagnostic) {
+    if (!hasLibrary || !hasKernel) return TimeoutLibraryResult::unusable;
+    return hasDiagnostic ? TimeoutLibraryResult::warning : TimeoutLibraryResult::success;
+}
+
 using Input = std::array<uint32_t, 128>;
 using Output = std::array<uint32_t, 64>;
 inline uint32_t rotate(uint32_t value, unsigned count) {

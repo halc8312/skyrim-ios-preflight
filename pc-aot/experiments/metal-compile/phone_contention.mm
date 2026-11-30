@@ -205,6 +205,7 @@ struct TimeoutObservation {
     Clock::time_point workerFinishedAt{};
     unsigned publications = 0, retirements = 0;
     bool callbackOnRetirementQueue = false, joined = false;
+    bool compilerWarning = false;
     std::string workerFailure;
 };
 static char timeoutRetirementQueueKey;
@@ -322,7 +323,11 @@ public:
                             [owned->device.get() newLibraryWithSource:owned->source.get()
                                 options:owned->compileOptions.get() completionHandler:callback];
                         }
-                        data->apiReturn = ns(epoch);
+                        const auto returned = ns(epoch);
+                        {
+                            std::lock_guard<std::mutex> lock(data->mutex);
+                            data->apiReturn = returned;
+                        }
                     } catch (const std::exception& e) {
                         std::lock_guard<std::mutex> lock(data->mutex);
                         data->failure = e.what(); data->launchFailed = true;
@@ -461,8 +466,8 @@ static void retireTimeoutRequest(const std::shared_ptr<Request>& request) {
                     library = std::move(state.library);
                     diagnostic = std::move(state.error);
                 }
-                const bool resultVerified = !diagnostic.get() &&
-                    [library.get().functionNames containsObject:@"phone_contention_kernel"];
+                const auto result = timeoutLibraryResult(library.get() != nil,
+                    [library.get().functionNames containsObject:@"phone_contention_kernel"], diagnostic.get() != nil);
                 request->releaseAdapterOwners();
                 library.reset();
                 diagnostic.reset();
@@ -471,7 +476,8 @@ static void retireTimeoutRequest(const std::shared_ptr<Request>& request) {
                     ++gate.retirements;
                     gate.joined = request->joined;
                     gate.retiredAt = ns(request->origin);
-                    require(resultVerified && gate.publications == 1 && !gate.callbackOnRetirementQueue,
+                    gate.compilerWarning = result == TimeoutLibraryResult::warning;
+                    require(result != TimeoutLibraryResult::unusable && gate.publications == 1 && !gate.callbackOnRetirementQueue,
                             "late callback did not publish exactly one successful result");
                 }
             } catch (const std::exception& e) { failure = e.what(); }
@@ -521,7 +527,14 @@ static void retireTimeoutRequest(const std::shared_ptr<Request>& request) {
     report[@"caller_timed_out"] = @(timedOut);
     report[@"caller_deadline_ns"] = @(deadlineNs);
     report[@"caller_released_request_ns"] = @(gate.handedOffAt);
+    report[@"api_return_ns"] = @(state->apiReturn);
     report[@"callback_enter_ns"] = @(state->callbackEnter);
+    report[@"compiler_warning"] = @(gate.compilerWarning);
+    if (metal4) {
+        const bool observed = acceptedCallbackAfterHandoff(timedOut && !state->launchFailed,
+            state->apiReturn, gate.handedOffAt, state->callbackEnter);
+        report[@"accepted_late_callback_observed"] = @(observed);
+    }
     report[@"publication_ns"] = @(gate.publishedAt);
     report[@"retirement_ns"] = @(gate.retiredAt);
     report[@"publications"] = @(gate.publications);

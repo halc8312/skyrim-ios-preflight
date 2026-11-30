@@ -139,6 +139,14 @@ static void resultDisplayControls() {
     withTimeout[@"timeout_lifetime"] = @{ @"schema": @1, @"status": @"passed" };
     check([SkyrimMetalPhoneContentionResultText(@{ @"schema": @5, @"contention_control": withTimeout })
         containsString:@"タイムアウト後の解放：確認が必要"], "inconsistent timeout evidence was shown as verified");
+    withTimeout[@"timeout_lifetime_verified"] = @YES;
+    for (NSNumber* observed in @[@NO, @YES]) {
+        withTimeout[@"timeout_lifetime"] = @{ @"schema": @1, @"status": @"passed",
+            @"accepted_late_callback_observed": observed, @"compiler_warning": @YES };
+        NSString* result = SkyrimMetalPhoneContentionResultText(@{ @"schema": @5, @"contention_control": withTimeout });
+        check([result containsString:[observed boolValue] ? @"実際の遅延通知を観測" : @"実際の遅延通知は未観測"] &&
+              [result containsString:@"警告付きでライブラリ"], "callback observation or warning was lost");
+    }
 
     NSArray* statuses = @[@"not_run", @"incomplete", @"stopped", @"unsupported", @"failed"];
     NSArray* labels = @[@"未実施", @"未完了", @"途中で停止", @"この環境では未対応", @"確認が必要な結果"];

@@ -606,6 +606,12 @@ lifetime flags cover the normal trials and compiler rejection controls. Use
 for the independent timeout verdict, including when the timing data is valid
 but the timeout check failed.
 
+The same record optionally reports `accepted_late_callback_observed` on Metal 4.
+This requires the API to have returned the task before the caller ends its wait
+and the real callback to enter afterward. Old reports omit the field. A
+successful library with a compiler warning is counted as usable and carries
+`compiler_warning`.
+
 `--probe-library-factory` is a separate opt-in diagnostic, run after the normal
 comparison (including an unsupported result). It records the default device,
 available device names/families, factory selector, and whether the factory can
