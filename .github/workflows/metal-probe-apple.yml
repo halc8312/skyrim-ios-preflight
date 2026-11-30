@@ -1,0 +1,66 @@
+name: Metal Probe Apple validation
+
+# A workflow_dispatch-only file on a new branch cannot be dispatched against
+# the branch before it exists on the default branch.
+on:
+  push:
+    branches:
+      - codex/metal-probe-apple-check
+
+permissions:
+  contents: read
+
+jobs:
+  metal-probe-apple:
+    if: ${{ github.event.repository.visibility == 'public' }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Check source scope and SDK
+        working-directory: pc-aot
+        run: |
+          set -euo pipefail
+          python3 scripts/check-public-tree.py
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphonesimulator --show-sdk-version
+      - name: Run the authored Mac tests and iPhone simulator check
+        id: verify
+        working-directory: pc-aot
+        run: python3 scripts/check-metal-probe-ios-mac.py
+      - name: Preserve a separate SDK build if a Mac test blocked packaging
+        if: ${{ failure() && steps.verify.outcome == 'failure' }}
+        working-directory: pc-aot
+        run: |
+          set -euo pipefail
+          for package in local/metal-probe-ios/run-*/artifacts/MetalProbe-unsigned.ipa; do
+            if [[ -f "$package" ]]; then exit 0; fi
+          done
+          bash scripts/build-metal-probe-ios.sh
+      - name: Retain the authored unsigned device IPA and SDK evidence
+        if: ${{ always() && steps.verify.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: metal-probe-unsigned
+          path: |
+            pc-aot/local/metal-probe-ios/run-*/artifacts/MetalProbe-unsigned.ipa
+            pc-aot/local/metal-probe-ios/run-*/artifacts/metal-probe-build-evidence.zip
+            pc-aot/local/metal-probe-ios/run-*/build-result.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain the Mac and simulator test evidence
+        if: ${{ always() && steps.verify.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: metal-probe-apple-checks
+          path: pc-aot/local/metal-probe-ios-checks/run-*/metal-probe-ios-checks.zip
+          if-no-files-found: warn
+          retention-days: 7
