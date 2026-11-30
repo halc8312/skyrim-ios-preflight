@@ -158,6 +158,15 @@ int main() {
         refused = false;
         try { (void)plan(8, 0, false); } catch (const std::out_of_range&) { refused = true; }
         check(refused, "out-of-bank scheduling plan accepted");
+        check(!acceptedCallbackAfterHandoff(true, 5, 20, 10), "early callback counted as late");
+        check(!acceptedCallbackAfterHandoff(true, 25, 20, 28), "late submission counted as pending");
+        check(!acceptedCallbackAfterHandoff(true, 0, 20, 28), "missing API return counted as pending");
+        check(!acceptedCallbackAfterHandoff(false, 5, 20, 28), "no timeout was reported as late");
+        check(acceptedCallbackAfterHandoff(true, 5, 20, 28), "late callback after acceptance missed");
+        check(timeoutLibraryResult(true, true, false) == TimeoutLibraryResult::success, "valid library rejected");
+        check(timeoutLibraryResult(true, true, true) == TimeoutLibraryResult::warning, "valid warning rejected");
+        check(timeoutLibraryResult(false, false, true) == TimeoutLibraryResult::unusable, "failed compile accepted");
+        check(timeoutLibraryResult(true, false, false) == TimeoutLibraryResult::unusable, "missing kernel accepted");
         std::puts("PHONE_CONTENTION_CPU golden_vectors=216 panels=2 balanced_trials=32 requests=96 unique_per_panel=96 gpu_execution_verified=0");
         return 0;
     } catch (const std::exception& e) {

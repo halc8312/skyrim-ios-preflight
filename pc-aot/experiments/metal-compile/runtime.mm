@@ -821,6 +821,12 @@ NSString* SkyrimMetalPhoneContentionResultText(NSDictionary* comparison) {
             [lines addObject:@"\nMetal 4のタイムアウト後の解放：確認済み"];
         else if ([timeoutStatus isEqual:@"failed"] || [timeoutStatus isEqual:@"passed"])
             [lines addObject:@"\nMetal 4のタイムアウト後の解放：確認が必要"];
+        id observed = timeout[@"accepted_late_callback_observed"];
+        if ([observed isKindOfClass:NSNumber.class])
+            [lines addObject:[observed boolValue] ? @"Metal 4の実際の遅延通知を観測しました。"
+                                                  : @"Metal 4の実際の遅延通知は未観測です。"];
+        if ([timeout[@"compiler_warning"] isEqual:@YES])
+            [lines addObject:@"コンパイラの警告付きでライブラリが生成されました。"];
     }
     return [lines componentsJoinedByString:@"\n"];
 }
