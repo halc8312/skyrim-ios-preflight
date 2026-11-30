@@ -19,6 +19,15 @@ an `#include`, ini values for UI variables, a bloom stage whose image the main e
 joins only when a depth image is given): the quality ladder (bloom at 1/1, 1/4 and dropped with a neutral image), the effect
 chain, one broken effect switched off and named while the rest runs, and a missing include reported.
 
+The result carries both the API status and an explicit `produced` flag. The flag is set after a successful draw to the
+requested destination, scene completion and state restoration. A terminal pass targeting only a private named texture
+does not count as frame output. The preset planner excludes those techniques from the chain, and a named-only
+auxiliary effect leaves its neutral input in use. Preset loading reports the reason when the first technique has no stage output. The 24 checks cover disabled effects, empty
+plans when depth is unavailable, auxiliary-only work, terminal named targets, and a failure after an earlier chain draw.
+The no-output cases compare the destination against a sentinel. A future presenter should leave the original frame
+unchanged unless `produced` is true, and initialize its separate destination for shaders that discard fragments.
+Arbitrary shaders that leave portions of intermediate targets unwritten still require separate coverage and initialization checks.
+
 This is the pixel arithmetic and state handling on a software driver. It says nothing about Apple GPU speed, MoltenVK output
 or real presets.
 

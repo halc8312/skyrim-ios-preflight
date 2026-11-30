@@ -6,8 +6,8 @@
  *
  * HLSL is compiled by an injected function. enb_shader_compile.cpp provides
  * the vkd3d-shader implementation. A pass renders into a scratch texture when more passes follow;
- * the last pass writes the output surface. TextureColor is the previous pass's
- * result (the scene copy for the first pass).
+ * the last pass writes the output surface when it has no named target.
+ * TextureColor is the last unnamed pass's result (initially the scene copy).
  */
 #pragma once
 #include <d3d9.h>
@@ -20,6 +20,13 @@
 extern "C" {
 #include "enb_fx.h"
 }
+
+// produced confirms a completed draw to the requested destination and successful state restoration.
+// It does not imply every pixel was covered; shaders may discard fragments.
+struct [[nodiscard]] EnbRenderResult {
+    HRESULT status;
+    bool produced;
+};
 
 class EnbEffectExec {
   public:
@@ -44,8 +51,11 @@ class EnbEffectExec {
     void setImage(const std::string& name, IDirect3DBaseTexture9* texture);
     unsigned techniqueCount() const;
     unsigned passCount(unsigned technique) const;
-    // Draw the technique's passes from scene (a sampleable copy of the frame) into output (A8R8G8B8 / X8R8G8B8 render target).
-    HRESULT run(IDirect3DDevice9* device, IDirect3DTexture9* scene, IDirect3DSurface9* output, const Options& options);
+    // Whether this technique can draw to the requested destination.
+    bool targetsOutput(unsigned technique) const;
+    // Draw from a separate sampleable scene copy into an A8R8G8B8 / X8R8G8B8 render target.
+    // A successful named-only technique produces no destination frame. On failure discard the destination.
+    EnbRenderResult run(IDirect3DDevice9* device, IDirect3DTexture9* scene, IDirect3DSurface9* output, const Options& options);
     void release();                  // before a device reset or teardown
     unsigned long long drawCount() const; // passes drawn so far
 

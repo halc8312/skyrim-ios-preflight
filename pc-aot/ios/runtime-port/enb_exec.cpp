@@ -354,6 +354,10 @@ void EnbEffectExec::setImage(const std::string& name, IDirect3DBaseTexture9* tex
 
 unsigned EnbEffectExec::techniqueCount() const { return unsigned(impl_->techniques.size()); }
 unsigned EnbEffectExec::passCount(unsigned t) const { return t < impl_->techniques.size() ? unsigned(impl_->techniques[t].size()) : 0; }
+bool EnbEffectExec::targetsOutput(unsigned technique) const {
+    const unsigned count = passCount(technique);
+    return count && !impl_->lowered.techniques[technique].passes[count - 1].render_target[0];
+}
 unsigned long long EnbEffectExec::drawCount() const { return impl_->draws; }
 
 void EnbEffectExec::release() {
@@ -368,27 +372,28 @@ void EnbEffectExec::release() {
     m.loaded = false;
 }
 
-HRESULT EnbEffectExec::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, IDirect3DSurface9* output, const Options& options) {
+EnbRenderResult EnbEffectExec::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, IDirect3DSurface9* output, const Options& options) {
     Impl& m = *impl_;
     if (!d || !scene || !output || !m.loaded || d != m.device || options.technique >= m.techniques.size() ||
         m.techniques[options.technique].empty() || !options.scaleDiv)
-        return D3DERR_INVALIDCALL;
+        return {D3DERR_INVALIDCALL, false};
     D3DSURFACE_DESC target{};
     HRESULT r = output->GetDesc(&target);
-    if (FAILED(r)) return r;
+    if (FAILED(r)) return {r, false};
     if (!(target.Usage & D3DUSAGE_RENDERTARGET) || target.MultiSampleType != D3DMULTISAMPLE_NONE ||
         (target.Format != D3DFMT_A8R8G8B8 && target.Format != D3DFMT_X8R8G8B8))
-        return D3DERR_NOTAVAILABLE;
+        return {D3DERR_NOTAVAILABLE, false};
     const auto& passes = m.techniques[options.technique];
     const unsigned small_w = std::max(1u, target.Width / options.scaleDiv), small_h = std::max(1u, target.Height / options.scaleDiv);
     if (passes.size() > 1) {
-        if (FAILED(r = m.ensureScratch(0, small_w, small_h, target.Format))) return r;
-        if (passes.size() > 2 && FAILED(r = m.ensureScratch(1, small_w, small_h, target.Format))) return r;
+        if (FAILED(r = m.ensureScratch(0, small_w, small_h, target.Format))) return {r, false};
+        if (passes.size() > 2 && FAILED(r = m.ensureScratch(1, small_w, small_h, target.Format))) return {r, false};
     }
     SavedState state;
-    if (FAILED(r = state.capture(d)) || FAILED(r = d->BeginScene())) return r;
+    if (FAILED(r = state.capture(d)) || FAILED(r = d->BeginScene())) return {r, false};
     IDirect3DBaseTexture9* color = scene;
     HRESULT result = D3D_OK;
+    bool produced = false;
     for (size_t i = 0; i < passes.size() && SUCCEEDED(result); ++i) {
         const bool last = i + 1 == passes.size();
         Ref<IDirect3DSurface9> surface;
@@ -419,10 +424,12 @@ HRESULT EnbEffectExec::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, IDirec
             h = small_h;
         }
         result = m.drawPass(d, passes[i], color, destination, w, h, state.targetCount);
-        if (!last) color = m.scratch[i % 2].get();
+        if (last) produced = SUCCEEDED(result);
+        else color = m.scratch[i % 2].get();
     }
     const HRESULT ended = d->EndScene();
     const HRESULT restored = state.restore(d);
-    if (FAILED(restored)) return restored;
-    return FAILED(result) ? result : ended;
+    if (FAILED(restored)) return {restored, false};
+    const HRESULT status = FAILED(result) ? result : ended;
+    return {status, SUCCEEDED(status) && produced};
 }

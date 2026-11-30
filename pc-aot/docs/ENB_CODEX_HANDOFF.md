@@ -64,7 +64,7 @@ python3 scripts/enb_report.py /path/to/preset-a /path/to/preset-b ...
 2. **ビルドの選択**：2026-12-01に診断用として実装済み。Apple SDKのビルド確認を行う。
 3. **起動時の固定**：2026-12-01に対象プリセットの選択・診断まで実装済み。描画対応を完了した時点で `SKYRIM_FEATURE_ENB` の `implemented` を1にする。
 4. **実行位置**：固定版の生成物から、HUD直前かつD3D9状態の保存・復元を行える地点を特定する。フレームを読み取り用の別テクスチャに複製（MSAAは解決）して `EnbRuntime::run` を呼ぶ。現行のpresent-gradeはVulkanのブリッター内で動く。D3D9のシーン開始や状態変更を伴うこの実行器には、D3D9を呼べる外側の地点が必要。`EnbRuntime::release` はデバイスのリセット前に呼ぶ。
-   既存の `B_IDirect3DDevice9_Present` と `B_IDirect3DSwapChain9_Present` の外側から、ゲームHUDを含む自作色調試験を始められる。ゲーム用バッファを書き換える前に別の入力と出力で実行し、フレーム出力が得られた場合だけ反映する。`EnbRuntime::run` の成功コードだけでは、計画が空の場合や中間画像だけを更新した場合もある。状態の排他・復元、Reset、デバイス喪失、ロード時のスレッド変更は別途確認する。
+   既存の `B_IDirect3DDevice9_Present` と `B_IDirect3DSwapChain9_Present` の外側から、ゲームHUDを含む自作色調試験を始められる。ゲーム用バッファを書き換える前に別の入力と出力で実行し、フレーム出力が得られた場合だけ反映する。`EnbRuntime::run` は終了状態と出力の有無を返し、指定の出力先まで成功した場合だけ `produced` が真になる。空の計画や中間画像だけの計画は出力なしとして扱う。シェーダーが画素を書かない場合に備えて出力先を初期化する。状態の排他・復元、Reset、デバイス喪失、ロード時のスレッド変更は別途確認する。
 5. **ゲームの状態**：時刻・天候・室内を固定版生成物から特定して `EnbRuntime::setGameState` に渡す。取得できない状態を必要とする効果は保留し、診断に記録する。
 6. **品質の自動調整**：`IOS_PERF` のフレーム時間と端末の発熱を `enb_governor_update` に渡し、返された品質を `run` に渡す。目標フレーム時間は約33.3 ms。
 7. **深度**：深度を使う効果のため、`setDepth` に読めるテクスチャを渡す（RESZ／INTZ、確認済みの手順は `d3d9-postprocess` を参照）。
@@ -94,7 +94,7 @@ python3 scripts/enb_report.py /path/to/preset-a /path/to/preset-b ...
 - `experiments/d3d9-postprocess`、`d3d9-present-grade`、`classic-d3d9-device` は `codex/first-wave-apple-check` にだけあり、このブランチにはない。必要なら取り込む。ENBの試験（`experiments/enb-exec`）はそれらに依存しない。
 
 **Linuxでの再現（所有者のPCはWindowsなので、WSLのUbuntuでよい）**
-- `experiments/enb-exec/README.md` の手順で、DXVKとvkd3d 2.0をビルドし、`enb_exec_test` を実行する。期待する出力は `Verified 17 ENB effect checks`。`tests/test_enb_exec.py` は環境変数 `SKYRIM_ENB_EXEC_TEST` にそのバイナリを指定したときだけ実行される。
+- `experiments/enb-exec/README.md` の手順で、DXVKとvkd3d 2.0をビルドし、`enb_exec_test` を実行する。期待する出力は `Verified 24 ENB effect checks`。`tests/test_enb_exec.py` は環境変数 `SKYRIM_ENB_EXEC_TEST` にそのバイナリを指定したときだけ実行される。
 - ENBの読み取り・計画の試験は `python3 -B -m unittest tests/test_enb.py`（`SKYRIM_TEST_SANITIZERS=1` でASan/UBSan）。
 - ルートの `.gitignore` は「すべて無視して許可したものだけ追跡」の方式。新しいファイルは `git add -f` するか許可の行を足す（`pc-aot/AGENTS.md` と `MOD_FIRST_WAVE_PLAN.md` §11 を参照）。
 

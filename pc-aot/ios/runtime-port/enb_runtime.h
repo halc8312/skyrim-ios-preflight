@@ -28,9 +28,10 @@ class EnbRuntime {
     void setGameState(const EnbGameState& state) { state_ = state; }
     // A sampleable depth image for the effects that use TextureDepth (not owned). Without one they are skipped.
     void setDepth(IDirect3DBaseTexture9* depth) { depth_ = depth; }
-    // Execute the plan for this quality. scene: a sampleable copy of the frame. output: where the result goes.
-    // With nothing to run the output is left untouched.
-    HRESULT run(IDirect3DDevice9* device, IDirect3DTexture9* scene, IDirect3DSurface9* output, unsigned quality);
+    // Execute the plan for this quality using separate scene and output surfaces.
+    // Present the destination only if produced is true. Empty and image-only plans leave it untouched.
+    // On error the destination is unusable even if a draw was already submitted.
+    EnbRenderResult run(IDirect3DDevice9* device, IDirect3DTexture9* scene, IDirect3DSurface9* output, unsigned quality);
     void release();
     const EnbPlan& lastPlan() const { return plan_; }
     unsigned effectsLoaded() const;

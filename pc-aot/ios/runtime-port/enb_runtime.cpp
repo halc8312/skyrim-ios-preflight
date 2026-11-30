@@ -115,6 +115,7 @@ void EnbRuntime::release() {
     m.chain[1].reset();
     m.device = nullptr;
     m.loaded = false;
+    plan_ = {};
 }
 
 bool EnbRuntime::load(IDirect3DDevice9* device, const char* root, const EnbEffectExec::Compile& compile, std::string& log) {
@@ -146,6 +147,7 @@ bool EnbRuntime::load(IDirect3DDevice9* device, const char* root, const EnbEffec
         const bool ok = exec->load(device, lowered, compile, effectLog);
         enb_lowered_free(&lowered);
         if (!ok) { log += name + ": switched off: " + effectLog; continue; }
+        if (!exec->targetsOutput(0)) log += name + ": first technique writes no stage output\n";
         // UI variables take their values from the ini (section [EFFECT], key = the variable's UIName).
         for (unsigned u = 0; u < scan->uniform_count; ++u) {
             const EnbFxUniform& uniform = scan->uniforms[u];
@@ -165,20 +167,25 @@ bool EnbRuntime::load(IDirect3DDevice9* device, const char* root, const EnbEffec
     return m.loaded;
 }
 
-HRESULT EnbRuntime::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, IDirect3DSurface9* output, unsigned quality) {
+EnbRenderResult EnbRuntime::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, IDirect3DSurface9* output, unsigned quality) {
     Impl& m = *impl_;
-    if (!m.loaded || d != m.device || !scene || !output) return D3DERR_INVALIDCALL;
+    plan_ = {};
+    if (!m.loaded || d != m.device || !scene || !output) return {D3DERR_INVALIDCALL, false};
     D3DSURFACE_DESC target{};
     HRESULT r = output->GetDesc(&target);
-    if (FAILED(r)) return r;
+    if (FAILED(r)) return {r, false};
     EnbPlan plan;
-    // Only effects that really loaded take part; the plan sees the preset with the rest switched off.
+    // A stage must be able to write its declared image or chain destination.
+    // Private named targets alone do not supply another stage or a frame.
     EnbPreset view = m.preset;
     view.ini = {};
-    for (int e = 0; e < ENB_EFFECT_COUNT; ++e) if (!m.stages[e].loaded) view.effects[e].enabled = 0;
+    for (int e = 0; e < ENB_EFFECT_COUNT; ++e) {
+        const auto& stage = m.stages[e];
+        if (!stage.loaded || !stage.exec->targetsOutput(0)) view.effects[e].enabled = 0;
+    }
     enb_plan_build(&view, quality, depth_ != nullptr, &plan);
     plan_ = plan;
-    if (!plan.count) return D3D_OK;
+    if (!plan.count) return {D3D_OK, false};
 
     EnbVars vars;
     enb_vars_compute(&state_, &vars);
@@ -203,11 +210,13 @@ HRESULT EnbRuntime::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, IDirect3D
     for (int image = 0; image <= ENB_EFFECT_LENS; ++image) {
         m.produced[image] = false;
         if (!m.neutral[image].get()) {
+            Ref<IDirect3DTexture9> texture;
             Ref<IDirect3DSurface9> surface;
-            if (FAILED(r = d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, target.Format, D3DPOOL_DEFAULT, m.neutral[image].put(), nullptr)) ||
-                FAILED(r = m.neutral[image].get()->GetSurfaceLevel(0, surface.put())) ||
+            if (FAILED(r = d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, target.Format, D3DPOOL_DEFAULT, texture.put(), nullptr)) ||
+                FAILED(r = texture.get()->GetSurfaceLevel(0, surface.put())) ||
                 FAILED(r = d->ColorFill(surface.get(), nullptr, image == ENB_EFFECT_ADAPTATION ? 0xffffffff : 0xff000000)))
-                return r;
+                return {r, false};
+            m.neutral[image] = std::move(texture);
         }
     }
     auto bindImages = [&]() {
@@ -225,11 +234,12 @@ HRESULT EnbRuntime::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, IDirect3D
     // Frame-sized chain textures for effects that follow one another.
     unsigned chainStages = 0;
     for (unsigned i = 0; i < plan.count; ++i) if (plan.steps[i].effect >= ENB_EFFECT_PREPASS) ++chainStages;
-    if (chainStages > 1 && (!m.chain[0].get() || m.chainDesc.Width != target.Width || m.chainDesc.Height != target.Height ||
+    if (chainStages > 1 && (!m.chain[0].get() || !m.chain[1].get() ||
+                            m.chainDesc.Width != target.Width || m.chainDesc.Height != target.Height ||
                             m.chainDesc.Format != target.Format)) {
         for (auto& c : m.chain) if (FAILED(r = d->CreateTexture(target.Width, target.Height, 1, D3DUSAGE_RENDERTARGET, target.Format,
-                                                                D3DPOOL_DEFAULT, c.put(), nullptr))) return r;
-        m.chain[0].get()->GetLevelDesc(0, &m.chainDesc);
+                                                                D3DPOOL_DEFAULT, c.put(), nullptr))) return {r, false};
+        m.chainDesc = target;
     }
     IDirect3DTexture9* current = scene;
     unsigned chainIndex = 0, chainDone = 0;
@@ -246,9 +256,11 @@ HRESULT EnbRuntime::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, IDirect3D
             if (m.images[step.effect].get()) m.images[step.effect].get()->GetLevelDesc(0, &have);
             if (!m.images[step.effect].get() || have.Width != w || have.Height != h || have.Format != target.Format)
                 if (FAILED(r = d->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, target.Format, D3DPOOL_DEFAULT,
-                                                m.images[step.effect].put(), nullptr))) return r;
-            if (FAILED(r = m.images[step.effect].get()->GetSurfaceLevel(0, surface.put()))) return r;
-            if (FAILED(r = exec->run(d, current, surface.get(), options))) return r;
+                                                m.images[step.effect].put(), nullptr))) return {r, false};
+            if (FAILED(r = m.images[step.effect].get()->GetSurfaceLevel(0, surface.put()))) return {r, false};
+            const EnbRenderResult result = exec->run(d, current, surface.get(), options);
+            if (FAILED(result.status)) return result;
+            if (!result.produced) return {D3DERR_NOTAVAILABLE, false};
             m.produced[step.effect] = true;
             bindImages();
             continue;
@@ -256,12 +268,14 @@ HRESULT EnbRuntime::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, IDirect3D
         const bool last = chainDone + 1 == chainStages;
         IDirect3DSurface9* destination = output;
         if (!last) {
-            if (FAILED(r = m.chain[chainIndex].get()->GetSurfaceLevel(0, surface.put()))) return r;
+            if (FAILED(r = m.chain[chainIndex].get()->GetSurfaceLevel(0, surface.put()))) return {r, false};
             destination = surface.get();
         }
-        if (FAILED(r = exec->run(d, current, destination, options))) return r;
+        const EnbRenderResult result = exec->run(d, current, destination, options);
+        if (FAILED(result.status)) return result;
+        if (!result.produced) return {D3DERR_NOTAVAILABLE, false};
         if (!last) { current = m.chain[chainIndex].get(); chainIndex ^= 1; }
         ++chainDone;
     }
-    return D3D_OK;
+    return {D3D_OK, chainDone != 0};
 }

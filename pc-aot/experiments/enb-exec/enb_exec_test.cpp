@@ -23,6 +23,12 @@ void tryCall(HRESULT r, const char* what) {
     if (FAILED(r)) { char b[96]; std::snprintf(b, sizeof b, "%s (0x%08x)", what, unsigned(r)); throw std::runtime_error(b); }
 }
 #define TRY(x) tryCall((x), #x)
+void tryFrame(EnbRenderResult result, const char* what) {
+    tryCall(result.status, what);
+    expect(result.produced, what);
+}
+#define TRY_FRAME(x) tryFrame((x), #x)
+bool failedWithoutFrame(EnbRenderResult result) { return FAILED(result.status) && !result.produced; }
 
 template <class T> struct Ptr {
     T* p = nullptr;
@@ -112,12 +118,29 @@ const char* effectNamedTarget =
     "technique T { pass Down { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PSDown(); RenderTarget = RenderTarget64; }\n"
     "              pass Final { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PSFinal(); } }\n";
 
+const char* effectNamedOnly =
+    "float4 PS(float2 uv : TEXCOORD0) : COLOR { return 0.5; }\n"
+    "technique T { pass P { PixelShader = compile ps_2_0 PS(); RenderTarget = RenderTarget64; } }\n";
+
+void unchangedDestination(IDirect3DDevice9* d, Frame& f, const char* what) {
+    check(d, f, [](DWORD, int* want) {
+        for (int c = 0; c < 4; ++c) want[c] = channel(0xff00ff00, c);
+    }, 0, what);
+}
+
+void originalDestination(IDirect3DDevice9* d, Frame& f, const char* what) {
+    check(d, f, [](DWORD src, int* want) {
+        for (int c = 0; c < 4; ++c) want[c] = channel(src, c);
+    }, 0, what);
+}
+
 const char* effectBadTarget =
     "float4 PS(float2 uv : TEXCOORD0) : COLOR { return 0.5; }\n"
     "technique T { pass A { PixelShader = compile ps_2_0 PS(); RenderTarget = SomethingElse; } pass B { PixelShader = compile ps_2_0 PS(); } }\n";
 
 const char* effectNeedsBloom =
-    "sampler2D S = sampler_state { Texture = <TextureColor>; };\nsampler2D B = sampler_state { Texture = <TextureBloom>; };\n"
+    "sampler2D S = sampler_state { Texture = <TextureColor>; MinFilter = Point; MagFilter = Point; };\n"
+    "sampler2D B = sampler_state { Texture = <TextureBloom>; MinFilter = Point; MagFilter = Point; };\n"
     "float4 PS(float2 uv : TEXCOORD0) : COLOR { return tex2D(S, uv) + tex2D(B, uv); }\n"
     "technique T { pass P0 { PixelShader = compile ps_2_0 PS(); } }\n";
 
@@ -173,6 +196,97 @@ void writeFile(const std::string& path, const std::string& text) {
     expect(bool(out), "write preset file");
 }
 
+void frameOutputChecks(IDirect3DDevice9* d, const std::string& root, unsigned& checks) {
+    const std::string ini = root + "/enbseries.ini", effects = root + "/EnbSeries/";
+    Frame f;
+    makeFrame(d, f, 32, 16);
+    std::string log;
+    // The existing depth fixture can compile, but there is no live depth texture.
+    {
+        writeFile(ini, "[EFFECT]\nEnableEffect=false\nEnableBloom=false\nEnableDepthOfField=false\n");
+        EnbRuntime runtime;
+        expect(!runtime.load(d, root.c_str(), enb_compile_d3d9, log), "all effects disabled");
+        const auto result = runtime.run(d, f.scene.get(), f.output.get(), 3);
+        expect(result.status == D3DERR_INVALIDCALL && !result.produced && !runtime.drawCount(), "off produces no output");
+        unchangedDestination(d, f, "off preserves destination");
+        ++checks;
+    }
+    {
+        writeFile(ini, "[EFFECT]\nEnableEffect=false\nEnableBloom=false\nEnableDepthOfField=true\n");
+        EnbRuntime runtime;
+        expect(runtime.load(d, root.c_str(), enb_compile_d3d9, log), "depth-only preset loads");
+        const auto result = runtime.run(d, f.scene.get(), f.output.get(), 3);
+        expect(result.status == D3D_OK && !result.produced && !runtime.lastPlan().count && !runtime.drawCount(),
+               "depth-only preset without depth is empty");
+        unchangedDestination(d, f, "skipped plan preserves destination");
+        ++checks;
+    }
+
+    writeFile(effects + "enbbloom.fx", effectA);
+    {
+        writeFile(ini, "[EFFECT]\nEnableEffect=false\nEnableBloom=true\nEnableDepthOfField=false\n");
+        EnbRuntime runtime;
+        expect(runtime.load(d, root.c_str(), enb_compile_d3d9, log), "bloom-only preset loads");
+        const auto result = runtime.run(d, f.scene.get(), f.output.get(), 3);
+        expect(result.status == D3D_OK && !result.produced && runtime.lastPlan().count == 1 &&
+               runtime.drawCount() == 1, "an auxiliary draw is not a frame");
+        unchangedDestination(d, f, "bloom-only preserves destination");
+        ++checks;
+    }
+
+    const std::string main = effects + "enbeffect.fx", post = effects + "enbeffectpostpass.fx";
+    writeFile(main, effectA);
+    writeFile(post, effectNamedOnly);
+    {
+        writeFile(ini, "[EFFECT]\nEnableEffect=true\nEnableBloom=false\nEnableDepthOfField=false\nEnableEffectPostpass=true\n");
+        EnbRuntime runtime;
+        expect(runtime.load(d, root.c_str(), enb_compile_d3d9, log) && runtime.effectsLoaded() == 2,
+               "main and terminal named effect load");
+        expect(log.find("enbeffectpostpass.fx: first technique writes no stage output") != std::string::npos,
+               "named-only stage reports why it cannot supply frame output");
+        TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
+        expect(runtime.lastPlan().count == 1 && runtime.lastPlan().steps[0].effect == ENB_EFFECT_MAIN,
+               "named-only terminal stage does not consume the final frame slot");
+        originalDestination(d, f, "main still reaches final destination");
+        TRY(d->ColorFill(f.output.get(), nullptr, 0xff00ff00));
+        TRY(d->BeginScene());
+        expect(failedWithoutFrame(runtime.run(d, f.scene.get(), f.output.get(), 3)), "a previous frame result is not reused");
+        TRY(d->EndScene());
+        unchangedDestination(d, f, "failed frame preserves destination");
+        ++checks;
+    }
+
+    writeFile(main, effectNeedsBloom);
+    writeFile(effects + "enbbloom.fx", effectNamedOnly);
+    {
+        writeFile(ini, "[EFFECT]\nEnableEffect=true\nEnableBloom=true\nEnableDepthOfField=false\nEnableEffectPostpass=false\n");
+        EnbRuntime runtime;
+        expect(runtime.load(d, root.c_str(), enb_compile_d3d9, log) && runtime.effectsLoaded() == 2, "named-only auxiliary loads");
+        TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
+        expect(runtime.lastPlan().count == 1 && runtime.drawCount() == 1, "named-only auxiliary does not replace the neutral image");
+        check(d, f, [](DWORD src, int* want) {
+            want[0] = 255; // The existing neutral bloom texture is opaque black.
+            for (int c = 1; c < 4; ++c) want[c] = channel(src, c);
+        }, 0, "main samples neutral bloom");
+        ++checks;
+    }
+
+    writeFile(main, effectA);
+    writeFile(post, effectBadTarget);
+    {
+        writeFile(ini, "[EFFECT]\nEnableEffect=true\nEnableBloom=false\nEnableDepthOfField=false\nEnableEffectPostpass=true\n");
+        EnbRuntime runtime;
+        expect(runtime.load(d, root.c_str(), enb_compile_d3d9, log), "runtime failure fixture compiles");
+        TRY(d->ColorFill(f.output.get(), nullptr, 0xff00ff00));
+        const auto result = runtime.run(d, f.scene.get(), f.output.get(), 3);
+        expect(result.status == D3DERR_NOTFOUND && !result.produced && runtime.drawCount() == 1,
+               "earlier chain draw must not validate destination after terminal-stage failure");
+        unchangedDestination(d, f, "late failure preserves destination");
+        ++checks;
+    }
+    unlink(post.c_str());
+}
+
 // A whole preset on disk: an ini with UI values, an include, a bloom stage that makes TextureBloom,
 // a main effect that adds it, and a depth-of-field effect that only runs with a depth image.
 void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
@@ -206,7 +320,7 @@ void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
     makeFrame(d, f, 32, 16);
     runtime.setGameState({13.0f, 0, 1.0f, 32, 16, 85.0f});
     // Quality 3, no depth image: bloom at full resolution, then the main effect; depth of field is skipped.
-    TRY(runtime.run(d, f.scene.get(), f.output.get(), 3));
+    TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
     expect(runtime.lastPlan().count == 2 && runtime.lastPlan().steps[0].effect == ENB_EFFECT_BLOOM, "plan without depth");
     auto full = [&](DWORD src, int* want) {
         want[0] = channel(src, 0);
@@ -217,13 +331,13 @@ void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
     ++checks;
     // Quality 1 runs the bloom stage at a quarter of the resolution; the uniform quadrants keep the same colours.
     TRY(d->ColorFill(f.output.get(), nullptr, 0xff00ff00));
-    TRY(runtime.run(d, f.scene.get(), f.output.get(), 1));
+    TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 1));
     expect(runtime.lastPlan().steps[0].scale_div == 4, "quarter resolution at quality 1");
     check(d, f, full, 3, "whole preset at quality 1");
     ++checks;
     // Quality 0 drops the bloom stage; the main effect still runs with a black bloom image.
     TRY(d->ColorFill(f.output.get(), nullptr, 0xff00ff00));
-    TRY(runtime.run(d, f.scene.get(), f.output.get(), 0));
+    TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 0));
     expect(runtime.lastPlan().count == 1, "only the main effect at quality 0");
     check(d, f, [&](DWORD src, int* want) {
         want[0] = channel(src, 0);
@@ -236,7 +350,7 @@ void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
     TRY(d->CreateTexture(32, 16, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, depth.put(), nullptr));
     runtime.setDepth(depth.get());
     TRY(d->ColorFill(f.output.get(), nullptr, 0xff00ff00));
-    TRY(runtime.run(d, f.scene.get(), f.output.get(), 3));
+    TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
     expect(runtime.lastPlan().count == 3 && runtime.lastPlan().needs_depth, "plan with depth");
     check(d, f, [&](DWORD src, int* want) {
         want[0] = clamp255(channel(src, 0) * 0.5f);
@@ -260,6 +374,7 @@ void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
     EnbRuntime missing;
     expect(missing.load(d, root.c_str(), enb_compile_d3d9, log) && log.find("include not found: absent.fxh") != std::string::npos, "missing include reported");
     ++checks;
+    frameOutputChecks(d, root, checks);
     unlink((root + "/EnbSeries/enbbloom.fx").c_str());
     unlink((root + "/EnbSeries/enbeffect.fx").c_str());
     unlink((root + "/EnbSeries/enbdepthoffield.fx").c_str());
@@ -297,7 +412,7 @@ int run() {
         makeFrame(d, f, 32, 16);
         const float tint[4] = {0.5f, 1.0f, 0.25f, 1.0f};   // r,g,b,a
         exec.setConstant("Tint", tint, 4);
-        TRY(exec.run(d, f.scene.get(), f.output.get(), {}));
+        TRY_FRAME(exec.run(d, f.scene.get(), f.output.get(), {}));
         check(d, f, [&](DWORD src, int* want) {
             want[0] = clamp255(channel(src, 0) * 1.0f);
             want[1] = clamp255(channel(src, 1) * 0.5f);
@@ -309,7 +424,7 @@ int run() {
         const float tint2[4] = {1.0f, 0.5f, 1.0f, 0.5f};
         exec.setConstant("Tint", tint2, 4);
         TRY(d->ColorFill(f.output.get(), nullptr, 0xff00ff00));
-        TRY(exec.run(d, f.scene.get(), f.output.get(), {}));
+        TRY_FRAME(exec.run(d, f.scene.get(), f.output.get(), {}));
         check(d, f, [&](DWORD src, int* want) {
             want[0] = clamp255(channel(src, 0) * 0.5f);
             want[1] = clamp255(channel(src, 1) * 1.0f);
@@ -321,7 +436,7 @@ int run() {
         // A multisampled or non-render-target output is refused.
         Ptr<IDirect3DSurface9> plain;
         TRY(d->CreateOffscreenPlainSurface(32, 16, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, plain.put(), nullptr));
-        expect(FAILED(exec.run(d, f.scene.get(), plain.get(), {})), "non render target refused");
+        expect(failedWithoutFrame(exec.run(d, f.scene.get(), plain.get(), {})), "non render target refused");
     }
 
     // 2. Two passes with a vertex shader, at full and at half intermediate resolution, and the one-pass technique.
@@ -341,7 +456,7 @@ int run() {
             makeFrame(d, f, 32, 16);
             EnbEffectExec::Options options;
             options.scaleDiv = scale;
-            TRY(exec.run(d, f.scene.get(), f.output.get(), options));
+            TRY_FRAME(exec.run(d, f.scene.get(), f.output.get(), options));
             check(d, f, both, 2, scale == 1 ? "two passes at full resolution" : "two passes, half-resolution intermediate");
             ++checks;
         }
@@ -349,14 +464,14 @@ int run() {
         makeFrame(d, f, 32, 16);
         EnbEffectExec::Options one;
         one.technique = 1;
-        TRY(exec.run(d, f.scene.get(), f.output.get(), one));
+        TRY_FRAME(exec.run(d, f.scene.get(), f.output.get(), one));
         check(d, f, [&](DWORD src, int* want) {
             want[0] = channel(src, 0);
             for (int c = 1; c < 4; ++c) want[c] = 255 - channel(src, c);
         }, 2, "second technique");
         ++checks;
         one.technique = 5;
-        expect(FAILED(exec.run(d, f.scene.get(), f.output.get(), one)), "unknown technique refused");
+        expect(failedWithoutFrame(exec.run(d, f.scene.get(), f.output.get(), one)), "unknown technique refused");
     }
 
     // 2b. A pass that writes a named intermediate image which a later pass samples; unknown names are refused.
@@ -366,15 +481,23 @@ int run() {
         expect(lowerAndLoad(d, exec, effectNamedTarget, log), "named target effect loads");
         Frame f;
         makeFrame(d, f, 32, 16);
-        TRY(exec.run(d, f.scene.get(), f.output.get(), {}));
+        TRY_FRAME(exec.run(d, f.scene.get(), f.output.get(), {}));
         check(d, f, [&](DWORD src, int* want) {
             want[0] = clamp255(channel(src, 0) * 0.5f);   // the first pass halves alpha too
             for (int c = 1; c < 4; ++c) want[c] = clamp255(channel(src, c) * 0.5f + 25.5f);
         }, 3, "named render target");
         ++checks;
+        EnbEffectExec namedOnly;
+        expect(lowerAndLoad(d, namedOnly, effectNamedOnly, log), "named-only effect loads");
+        expect(!namedOnly.targetsOutput(0), "named-only planned target");
+        TRY(d->ColorFill(f.output.get(), nullptr, 0xff00ff00));
+        const auto result = namedOnly.run(d, f.scene.get(), f.output.get(), {});
+        expect(result.status == D3D_OK && !result.produced && namedOnly.drawCount() == 1, "private named draw is not a frame");
+        unchangedDestination(d, f, "named-only effect preserves output");
+        ++checks;
         EnbEffectExec bad;
         expect(lowerAndLoad(d, bad, effectBadTarget, log), "bad target effect loads");
-        expect(FAILED(bad.run(d, f.scene.get(), f.output.get(), {})), "unknown render target name refused");
+        expect(failedWithoutFrame(bad.run(d, f.scene.get(), f.output.get(), {})), "unknown render target name refused");
         ++checks;
     }
 
@@ -387,17 +510,18 @@ int run() {
         makeFrame(d, f, 32, 16);
         GameState game(d);
         game.verify(d);
-        TRY(exec.run(d, f.scene.get(), f.output.get(), {}));
+        TRY_FRAME(exec.run(d, f.scene.get(), f.output.get(), {}));
         game.verify(d);
         TRY(d->BeginScene());
-        expect(FAILED(exec.run(d, f.scene.get(), f.output.get(), {})), "scene in progress refused");
+        expect(failedWithoutFrame(exec.run(d, f.scene.get(), f.output.get(), {})), "scene in progress refused");
         TRY(d->EndScene());
         game.verify(d);
         ++checks;
         // A missing image is an error, not a black frame, and the state is still restored.
         EnbEffectExec missing;
         expect(lowerAndLoad(d, missing, effectNeedsBloom, log), "bloom effect loads");
-        expect(missing.run(d, f.scene.get(), f.output.get(), {}) == D3DERR_NOTFOUND, "missing image reported");
+        const EnbRenderResult absent = missing.run(d, f.scene.get(), f.output.get(), {});
+        expect(absent.status == D3DERR_NOTFOUND && !absent.produced, "missing image reported");
         game.verify(d);
         Ptr<IDirect3DTexture9> bloom;
         TRY(d->CreateTexture(32, 16, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, bloom.put(), nullptr));
@@ -405,7 +529,7 @@ int run() {
         TRY(bloom->GetSurfaceLevel(0, bloomSurface.put()));
         TRY(d->ColorFill(bloomSurface.get(), nullptr, 0x00101010));
         missing.setImage("TextureBloom", bloom.get());
-        TRY(missing.run(d, f.scene.get(), f.output.get(), {}));
+        TRY_FRAME(missing.run(d, f.scene.get(), f.output.get(), {}));
         check(d, f, [&](DWORD src, int* want) {
             for (int c = 0; c < 4; ++c) want[c] = clamp255(channel(src, c) + (c == 0 ? 0 : 16));
         }, 3, "second image bound by name");
@@ -422,7 +546,7 @@ int run() {
         expect(!log.empty() && exec.techniqueCount() == 0, "log text and no kept state");
         Frame f;
         makeFrame(d, f, 8, 8);
-        expect(FAILED(exec.run(d, f.scene.get(), f.output.get(), {})), "unloaded effect refused");
+        expect(failedWithoutFrame(exec.run(d, f.scene.get(), f.output.get(), {})), "unloaded effect refused");
         EnbEffectExec none;
         expect(!lowerAndLoad(d, none, "float4 PS() : COLOR { return 1; }\n", log) || none.techniqueCount() == 0, "no technique");
         ++checks;
