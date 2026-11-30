@@ -667,3 +667,14 @@
 "Could not verify the MOD archives or save the exclusion list. The optimized meshes were not used." = "No se pudieron verificar los archivos de los mods o guardar la lista de exclusiones. En este inicio se usaron las mallas originales.";
 "HDT High Heels (player third-person trial)" = "HDT High Heels (prueba para el jugador en tercera persona)";
 "Requires the SkyUI trial, supported High Heels files, and the original High Heels settings. Applies to the player in third person after a full restart." = "Requiere la prueba de SkyUI, los archivos compatibles de High Heels y su configuración original. Se aplica al jugador en tercera persona tras reiniciar completamente la aplicación.";
+"Enabled for this launch." = "Activado en este inicio.";
+"Off at startup." = "Estaba desactivado al iniciar.";
+"Disabled by safe mode." = "Desactivado por el modo seguro.";
+"The startup plugin list could not be verified." = "No se pudo verificar la lista de complementos al iniciar.";
+"The SkyUI trial was inactive at startup." = "La prueba de SkyUI estaba desactivada al iniciar.";
+"The game build lacks the required High Heels hooks." = "A esta compilación le falta el soporte necesario para High Heels.";
+"hdtHighHeel.esm was inactive at startup." = "hdtHighHeel.esm estaba desactivado al iniciar.";
+"The required original High Heels files could not be verified." = "No se pudieron verificar los archivos originales necesarios de High Heels.";
+"The original High Heels INI is required." = "Se requiere el archivo INI original de High Heels.";
+"High Heels could not be initialized." = "No se pudo inicializar High Heels.";
+"Switch applies on the next full restart." = "El interruptor se aplica tras el próximo reinicio completo.";

@@ -296,6 +296,7 @@ BOOL skyrim_mods_select_benchmark_for_next_launch(void) {
         newProfile[@"skyuiTrial"] = source[@"skyuiTrial"];
         newProfile[@"inventoryFit"] = source[@"inventoryFit"];
         newProfile[@"skyuiDensity"] = source[@"skyuiDensity"];
+        newProfile[@"highHeelPlayerTrial"] = source[@"highHeelPlayerTrial"];
         if ([source[@"features"] isKindOfClass:NSDictionary.class])
             newProfile[@"features"] = [source[@"features"] mutableCopy];
         [Profiles() addObject:newProfile];
@@ -705,6 +706,25 @@ static HighHeelIdentityResult PrepareHighHeelObservers(NSString *game, bool want
 }
 
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+typedef enum {
+    HeelLaunchUnknown, HeelLaunchOff, HeelLaunchSafeMode, HeelLaunchPluginList,
+    HeelLaunchSkyUI, HeelLaunchHooks, HeelLaunchPluginMissing, HeelLaunchAssets,
+    HeelLaunchSettings, HeelLaunchSetupFailed, HeelLaunchEnabled
+} HeelLaunchStatus;
+
+static HeelLaunchStatus heelLaunchStatus;
+static NSString *heelLaunchProfile;
+
+static HeelLaunchStatus HighHeelPrerequisite(bool requested, bool safeMode, bool pluginListFailed,
+                                             bool classicActive, bool hasHooks) {
+    if (!requested) return HeelLaunchOff;
+    if (pluginListFailed) return HeelLaunchPluginList;
+    if (safeMode) return HeelLaunchSafeMode;
+    if (!classicActive) return HeelLaunchSkyUI;
+    if (!hasHooks) return HeelLaunchHooks;
+    return HeelLaunchPluginMissing;
+}
+
 static uint32_t HighHeelPlayerTrialGroups(void) {
     return PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE | PC_GUEST_MOD_HOOK_VM_LIFECYCLE |
            PC_GUEST_MOD_HOOK_HIGHHEEL_TRANSFORM_REQUIRED | PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM;
@@ -776,8 +796,9 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
     bool heelPlayerTrial = false;
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
     const uint32_t heelTrialGroups = HighHeelPlayerTrialGroups();
-    heelPlayerTrial = heelTrialRequested && pc_guest_classic_skse_active &&
-                      (compiled & heelTrialGroups) == heelTrialGroups;
+    heelLaunchStatus = HighHeelPrerequisite(heelTrialRequested, launchWithoutMods, launchPluginListFailed,
+        pc_guest_classic_skse_active, (compiled & heelTrialGroups) == heelTrialGroups);
+    heelPlayerTrial = heelLaunchStatus == HeelLaunchPluginMissing;
 #else
     (void)heelTrialRequested;
 #endif
@@ -796,6 +817,10 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
                     if (result == HIGHHEEL_IDENTITY_MATCH) observers |= heelGroups;
                     if (effectReady) observers |= PC_GUEST_MOD_HOOK_HIGHHEEL_EFFECT_OBSERVE;
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+                    if (heelPlayerTrial) {
+                        heelLaunchStatus = !effectReady ? HeelLaunchAssets :
+                            !stockSettings ? HeelLaunchSettings : HeelLaunchSetupFailed;
+                    }
                     if (heelPlayerTrial && effectReady && stockSettings && skyrim_highheel_scene_prepare_player_trial()) {
                         trialReady = skyrim_highheel_native_prepare(skyrim_highheel_scene_queue_player_update, NULL);
                         if (trialReady) observers |= heelTrialGroups;
@@ -890,6 +915,8 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
         inventoryFit && !launchWithoutMods && !launchPluginListFailed, heelTrialRequested, saveProfile, game, &plan);
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
     const bool heelTrialSelected = (plan.groups & PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM) != 0;
+    if (heelTrialSelected) heelLaunchStatus = HeelLaunchEnabled;
+    heelLaunchProfile = profile[@"id"];
     if (heelProfileRequested && heelTrialSelected) launchSetup[@"highHeelPlayerTrial"] = @YES;
     fprintf(stderr, "IOS_CLASSIC_HIGHHEEL_SELECTION schema=1 requested=%u selected=%u\n",
             (unsigned)heelTrialRequested, (unsigned)heelTrialSelected);
@@ -3166,6 +3193,25 @@ static BOOL SaveProfileToggle(UISwitch *toggle, NSString *key) {
     return NO;
 }
 
+#if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
+static NSString *HighHeelLaunchText(NSString *profileID) {
+    if (![profileID isEqualToString:heelLaunchProfile]) return nil;
+    switch (heelLaunchStatus) {
+    case HeelLaunchEnabled: return T(@"Enabled for this launch.", @"今回の起動では有効です。");
+    case HeelLaunchOff: return T(@"Off at startup.", @"起動時の設定はオフでした。");
+    case HeelLaunchSafeMode: return T(@"Disabled by safe mode.", @"セーフモードで無効になりました。");
+    case HeelLaunchPluginList: return T(@"The startup plugin list could not be verified.", @"起動時のプラグイン一覧を確認できませんでした。");
+    case HeelLaunchSkyUI: return T(@"The SkyUI trial was inactive at startup.", @"起動時にSkyUI試験が無効でした。");
+    case HeelLaunchHooks: return T(@"The game build lacks the required High Heels hooks.", @"ゲーム部分に必要なHigh Heelsフックがありません。");
+    case HeelLaunchPluginMissing: return T(@"hdtHighHeel.esm was inactive at startup.", @"起動時にhdtHighHeel.esmが無効でした。");
+    case HeelLaunchAssets: return T(@"The required original High Heels files could not be verified.", @"必要なHigh Heelsの元ファイルを確認できませんでした。");
+    case HeelLaunchSettings: return T(@"The original High Heels INI is required.", @"High Heelsの初期INIが必要です。");
+    case HeelLaunchSetupFailed: return T(@"High Heels could not be initialized.", @"High Heelsを初期化できませんでした。");
+    default: return nil;
+    }
+}
+#endif
+
 @interface SKFeatures : UITableViewController
 @property(nonatomic) SkyrimFeatureScan scan;
 @property(nonatomic, strong) NSArray<NSNumber *> *found;
@@ -3211,6 +3257,13 @@ static BOOL SaveProfileToggle(UISwitch *toggle, NSString *key) {
     }
     NSMutableArray *found = [NSMutableArray array];
     for (unsigned f = 0; f < SKYRIM_FEATURE_COUNT; ++f) if (self.scan.features[f].providers) [found addObject:@(f)];
+#if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
+    if (!self.scan.features[SKYRIM_FEATURE_HDT_HIGHHEELS].providers &&
+        ([profile[@"highHeelPlayerTrial"] isEqual:@YES] ||
+         ([self.shownProfileID isEqualToString:heelLaunchProfile] &&
+          heelLaunchStatus != HeelLaunchOff && heelLaunchStatus != HeelLaunchUnknown)))
+        [found addObject:@(SKYRIM_FEATURE_HDT_HIGHHEELS)];
+#endif
     self.found = found;
     [self.tableView reloadData];
 }
@@ -3232,14 +3285,18 @@ static BOOL SaveProfileToggle(UISwitch *toggle, NSString *key) {
     c.textLabel.text = FeatureName(f);
 #if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
     if (f == SKYRIM_FEATURE_HDT_HIGHHEELS) {
+        c.textLabel.text = T(@"HDT High Heels (player third-person trial)", @"HDT High Heels（プレイヤー三人称の試験）");
+        NSString *current = HighHeelLaunchText(self.shownProfileID);
         if (HighHeelPlayerTrialGroups() & ~pc_guest_mod_hooks_compiled()) {
-            c.detailTextLabel.text = T(@"Found. The game build in this app lacks the needed hooks; rebuild the guest with them.",
-                                       @"検出しました。このアプリのゲーム部分に必要なフックがありません。ゲストの再ビルドが必要です。");
+            c.detailTextLabel.text = current ?: T(@"The game build lacks the required High Heels hooks.",
+                                                   @"ゲーム部分に必要なHigh Heelsフックがありません。");
             return c;
         }
-        c.textLabel.text = T(@"HDT High Heels (player third-person trial)", @"HDT High Heels（プレイヤー三人称の試験）");
-        c.detailTextLabel.text = T(@"Requires the SkyUI trial, supported High Heels files, and the original High Heels settings. Applies to the player in third person after a full restart.",
-                                   @"SkyUI試験、対応するHigh Heelsのファイル、High Heelsの初期設定が必要です。アプリを完全に再起動すると、プレイヤーの三人称視点で反映されます。");
+        NSString *next = T(@"Switch applies on the next full restart.", @"スイッチは次回の完全再起動から反映されます。");
+        if (!current)
+            current = T(@"Requires the SkyUI trial, supported High Heels files, and the original High Heels settings. Applies to the player in third person after a full restart.",
+                        @"SkyUI試験、対応するHigh Heelsのファイル、High Heelsの初期設定が必要です。アプリを完全に再起動すると、プレイヤーの三人称視点で反映されます。");
+        c.detailTextLabel.text = [@[next, current] componentsJoinedByString:@"\n"];
         UISwitch *toggle = [UISwitch new];
         toggle.on = [SelectedProfile()[@"highHeelPlayerTrial"] isEqual:@YES];
         toggle.accessibilityLabel = c.textLabel.text;

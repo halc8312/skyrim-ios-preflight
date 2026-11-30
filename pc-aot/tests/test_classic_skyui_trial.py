@@ -1,5 +1,7 @@
 """The real MOD list writer and Classic trial selection, with authored data."""
 from pathlib import Path
+import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -23,6 +25,31 @@ def function(source, signature):
 
 
 class ClassicSkyUITrialTests(unittest.TestCase):
+    def test_highheels_startup_prerequisites(self):
+        compiler = shutil.which(os.environ.get("CC", "cc"))
+        if not compiler:
+            self.skipTest("C compiler required")
+        manager = (PORT / "mod_manager.m").read_text(encoding="utf-8")
+        states = between(manager, "typedef enum {\n    HeelLaunchUnknown", "static HeelLaunchStatus heelLaunchStatus;")
+        gate = function(manager, "static HeelLaunchStatus HighHeelPrerequisite(")
+        program = "#include <assert.h>\n#include <stdbool.h>\n" + states + gate + r'''
+int main(void) {
+    assert(HighHeelPrerequisite(false, false, false, true, true) == HeelLaunchOff);
+    assert(HighHeelPrerequisite(true, true, false, true, true) == HeelLaunchSafeMode);
+    assert(HighHeelPrerequisite(true, true, true, true, true) == HeelLaunchPluginList);
+    assert(HighHeelPrerequisite(true, false, false, false, true) == HeelLaunchSkyUI);
+    assert(HighHeelPrerequisite(true, false, false, true, false) == HeelLaunchHooks);
+    assert(HighHeelPrerequisite(true, false, false, true, true) == HeelLaunchPluginMissing);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "test.c"
+            binary = source.with_suffix(".exe" if os.name == "nt" else "")
+            source.write_text(program, encoding="utf-8")
+            subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", source, "-o", binary], check=True)
+            subprocess.run([binary], check=True)
+
     def test_skyui_trial_is_decided_after_guest_binding_and_before_guest_execution(self):
         source = (PORT / "ios_entry.m").read_text(encoding="utf-8")
         order = [source.index(call) for call in (
