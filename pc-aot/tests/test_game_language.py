@@ -104,7 +104,7 @@ static const char *k_win_user_prefix = "\\users\\player\\";
         commit_profiles = mods[mods.index("static BOOL MeshCommitProfiles("):
                                mods.index("static BOOL MeshRetirePackages(")]
         retire_marker = mods[mods.index("void skyrim_mods_no_plugin_loaded(void)"):
-                             mods.index("NSArray<NSDictionary *> *skyrim_mods_plugin_choices(void)")]
+                             mods.index("static NSArray<NSDictionary *> *PluginChoiceSnapshot(")]
         with tempfile.TemporaryDirectory(prefix="game-language-apple-") as tmp:
             native = Path(tmp) / "startup.m"
             native.write_text(r'''

@@ -96,7 +96,7 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     + function(manager, "static BOOL SkyUITrialSelected(")
     + function(manager, "BOOL skyrim_mods_prepare_skyui_trial(")
     + function(manager, "static void RestoreLastGoodSetup(")
-    + between(manager, "BOOL skyrim_mods_manages_plugins(", "NSArray<NSDictionary *> *skyrim_mods_plugin_choices(")
+    + between(manager, "BOOL skyrim_mods_manages_plugins(", "static NSArray<NSDictionary *> *PluginChoiceSnapshot(")
     + function(manager, "void skyrim_mods_frame(")
     + between(mobile, "typedef enum {\n    SKModNoticeNone,", "\n\n/* Keep the launch finding") + "\n"
     + between(mobile, "static int readPluginHeader(", "static NSString *modStateText(") + r'''
