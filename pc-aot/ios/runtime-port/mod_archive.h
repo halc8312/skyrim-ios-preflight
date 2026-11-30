@@ -53,6 +53,15 @@ int skyrim_zip_normalize(const char *name, size_t length, int utf8_flag, char *o
 /* Select a normalized archive or folder path under the case-insensitive
  * prefix returned by skyrim_mod_data_root. NULL or "" selects any path. */
 const char *skyrim_archive_relative_path(const char *path, const char *prefix);
+
+typedef enum {
+    SKYRIM_ARCHIVE_ALL, SKYRIM_ARCHIVE_GAME_DATA, SKYRIM_ARCHIVE_ENB_PRESET
+} SkyrimArchiveSelection;
+/* A bare preset has exactly one enbseries.ini. Returns its prefix for private
+ * preset storage, or 0 when absent, unsafe or ambiguous. */
+int skyrim_archive_enb_root(const char *const *paths, size_t count, char *prefix, size_t capacity);
+/* Filter an already normalized path, returning the relative name selected for extraction. */
+const char *skyrim_archive_selected_path(const char *path, const char *prefix, SkyrimArchiveSelection selection);
 /* Extract entry index to dest_root/relative (relative must already be a
  * normalized path from this archive, optionally with a prefix removed).
  * Parent directories are created; existing files are never replaced. */

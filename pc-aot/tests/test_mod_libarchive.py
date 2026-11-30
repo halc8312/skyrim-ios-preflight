@@ -87,6 +87,24 @@ class ModLibarchiveTests(unittest.TestCase):
         self.assertEqual((dest / "meshes/body.nif").read_bytes(), b"body")
         self.assertEqual((dest / "meshes/behavior.hkx").read_bytes(), b"behavior")
 
+    def test_7z_bare_enb_keeps_preset_assets_only(self):
+        archive = self.seven_zip("bare-enb.7z", {
+            "Pack/enbseries.ini": b"[EFFECT]",
+            "pack/EnbSeries/enbeffect.fx": b"authored effect",
+            "pack/EnbSeries/textures/photo.png": b"authored image",
+            "Pack/enbseries/WinSupport.dll": b"ignored DLL",
+            "Pack/D3D9.DLL": b"ignored DLL",
+            "Pack/custom.exe": b"ignored EXE",
+        })
+        dest = self.dir / "bare-enb"
+        dest.mkdir()
+        out = self.drive("enb-extract", archive, dest)
+        self.assertIn("enb-root 1 [Pack/]", out)
+        self.assertIn("extract ok files 3", out)
+        self.assertEqual({p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()}, {
+            "enbseries.ini", "EnbSeries/enbeffect.fx", "EnbSeries/textures/photo.png",
+        })
+
     def test_installer_and_duplicates(self):
         archive = self.seven_zip("f.7z", {"fomod/ModuleConfig.xml": b"<config/>", "00 Core/meshes/a.nif": b"x"})
         self.assertIn("installer 1", self.drive("list", archive))
@@ -106,6 +124,19 @@ class ModLibarchiveTests(unittest.TestCase):
                 self.assertIn("root 1 [Data/] installer 0", self.drive("list", archive))
                 self.assertIn("extract ok files 1", self.drive("extract", archive, dest))
                 self.assertEqual((dest / "textures/sample.dds").read_bytes(), data)
+
+    def test_rar_and_rar5_bare_enb_ini(self):
+        data = b"[EFFECT]"
+        for label, make in (("rar4", rar4_stored), ("rar5", rar5_stored)):
+            with self.subTest(label=label):
+                archive = self.dir / (label + "-enb.rar")
+                archive.write_bytes(make("Preset/enbseries.ini", data))
+                dest = self.dir / (label + "-enb")
+                dest.mkdir()
+                out = self.drive("enb-extract", archive, dest)
+                self.assertIn("enb-root 1 [Preset/]", out)
+                self.assertIn("extract ok files 1", out)
+                self.assertEqual((dest / "enbseries.ini").read_bytes(), data)
 
     def test_libarchive_reader_refuses_zip(self):
         archive = self.dir / "zip-disguised-as.7z"

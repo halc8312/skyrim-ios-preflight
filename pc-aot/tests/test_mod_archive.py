@@ -74,6 +74,65 @@ class ModArchiveTests(unittest.TestCase):
         # Existing files are never replaced.
         self.assertIn("extract CoolMod.esp write", self.run_driver("extract", z, dest))
 
+    def test_bare_enb_is_staged_outside_the_game_data_with_no_binaries(self):
+        archive = self.make_zip("bare-preset.zip", {
+            "Preset/EnbSeries.INI": b"[EFFECT]\nEnableEffect=true\n",
+            "Preset/enblocal.ini": b"[MEMORY]",
+            "preset/enbseries/enbeffect.fx": b"authored effect",
+            "Preset/enbseries/includes/common.fxh": b"authored include",
+            "Preset/enbseries/textures/lens.png": b"authored texture",
+            "Preset/d3d9.dll": b"native DLL fixture must not be copied",
+            "preset/enbseries/addon.DLL": b"native DLL fixture must not be copied",
+            "Preset/enbseries/notes.exe": b"native executable fixture must not be copied",
+            "Preset/README.txt": b"readme",
+            "Other/not-selected.ini": b"[OTHER]",
+        })
+        before = archive.read_bytes()
+        self.assertIn("root 0 [] installer 0", self.run_driver("root", archive))
+        package = self.dir / "host-only-enb"
+        root = package / "EnbPreset"
+        data = package / "Data"
+        root.mkdir(parents=True)
+        data.mkdir()
+        self.assertIn("enb-root 1 [Preset/]", self.run_driver("enb-extract", archive, root))
+        staged = {f.relative_to(root).as_posix() for f in root.rglob("*") if f.is_file()}
+        self.assertEqual(staged, {
+            "EnbSeries.INI", "enblocal.ini", "enbseries/enbeffect.fx",
+            "enbseries/includes/common.fxh", "enbseries/textures/lens.png",
+        })
+        self.assertEqual(archive.read_bytes(), before)
+        self.assertEqual(list(data.iterdir()), [])
+
+        # Even if the package's Data folder is given to the deployment builder,
+        # only the separate host folder owns ENB files.
+        game = self.dir / "Skyrim-enb-fixture"
+        (game / "Data").mkdir(parents=True)
+        (game / "Data/Skyrim.esm").write_bytes(b"authored original master")
+        (game / "TESV.exe").write_bytes(b"authored original executable")
+        view = self.dir / "enb-fixture-view"
+        conflicts = self.dir / "enb-fixture-conflicts"
+        originals = {p.relative_to(game): p.read_bytes() for p in game.rglob("*") if p.is_file()}
+        self.assertIn("deploy 0", self.run_driver("deploy", game, view, conflicts, "enb-fixture", data))
+        self.assertEqual({p.relative_to(game): p.read_bytes() for p in game.rglob("*") if p.is_file()}, originals)
+        self.assertEqual({p.name for p in (view / "Data").iterdir()}, {"Skyrim.esm"})
+
+    def test_bare_enb_does_not_choose_between_alternatives_or_override_game_data(self):
+        alternatives = self.make_zip("enb-alternatives.zip", {
+            "First/enbseries.ini": b"[EFFECT]",
+            "Second/ENBSERIES.INI": b"[EFFECT]",
+        })
+        mixed = self.make_zip("enb-and-game-data.zip", {
+            "Wrapper/enbseries.ini": b"[EFFECT]",
+            "Wrapper/enbseries/textures/only-preset.png": b"preset",
+            "Wrapper/Data/textures/game.dds": b"game asset",
+        })
+        root = self.dir / "unselected-enb"
+        root.mkdir()
+        self.assertIn("enb-root 0 []", self.run_driver("enb-extract", alternatives, root))
+        self.assertIn("root 1 [Wrapper/Data/]", self.run_driver("root", mixed))
+        self.assertIn("enb-root 0 [Wrapper/Data/]", self.run_driver("enb-extract", mixed, root))
+        self.assertEqual(list(root.iterdir()), [])
+
     def test_stored_zip64_and_installer_detection(self):
         path = self.dir / "z64.zip"
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as z:

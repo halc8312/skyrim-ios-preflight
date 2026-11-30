@@ -444,6 +444,33 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 #endif
 
+#ifdef SKYRIM_IOS_ENB
+- (void)testBareEnbPresetImport {
+    [self.app launch];
+    [self openHub];
+    [[self findRow:@"Add an archive or character preset"] tap];
+    [self pick:@"AuthoredEnb.zip" folder:NO];
+    [self openModDetails:@"AuthoredEnb"];
+    [self findRow:@"ENB presets are available for diagnostics. Rendering is unavailable."];
+    [self capture:@"enb-preset-archive"];
+    [self goBackFrom:@"AuthoredEnb"];
+
+    [[self findRow:@"Add a folder"] tap];
+    [self pick:@"AuthoredEnbFolder" folder:YES];
+    [self openModDetails:@"AuthoredEnbFolder"];
+    [self findRow:@"ENB presets are available for diagnostics. Rendering is unavailable."];
+    [self capture:@"enb-preset-folder"];
+
+    [self.app terminate];
+    self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-InspectAuthoredEnb"];
+    [self.app launch];
+    [self openHub];
+    [self findRow:@"AuthoredEnb"];
+    [self findRow:@"AuthoredEnbFolder"];
+    [self capture:@"enb-preset-restart"];
+}
+#endif
+
 - (void)checkAdditionalAppLanguages {
     NSString *languageRow = @"App language";
     for (NSArray<NSString *> *choice in @[

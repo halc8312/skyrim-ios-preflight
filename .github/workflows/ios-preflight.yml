@@ -15,6 +15,10 @@ on:
         description: Build the unsigned iPhone host with the opt-in Fuz and PapyrusUtil trials
         type: boolean
         default: false
+      enb_preset_trial:
+        description: Build the unsigned iPhone host with ENB import and preset diagnostics
+        type: boolean
+        default: false
       dll_probe:
         description: Check the isolated LE DLL diagnostic with the device SDK and simulator
         type: boolean
@@ -37,7 +41,7 @@ permissions:
 
 jobs:
   apple-sdk-preflight:
-    if: ${{ !inputs.full_title_host && !inputs.classic_trial && !inputs.dll_probe && !inputs.first_wave_trial && !inputs.mod_screens && !inputs.native_menu_screens && !inputs.guest_tls_sdk }}
+    if: ${{ !inputs.full_title_host && !inputs.classic_trial && !inputs.dll_probe && !inputs.first_wave_trial && !inputs.mod_screens && !inputs.native_menu_screens && !inputs.guest_tls_sdk && !inputs.enb_preset_trial }}
     runs-on: macos-26
     timeout-minutes: 25
     env:
@@ -84,13 +88,14 @@ jobs:
           retention-days: 7
 
   standard-title-host:
-    if: ${{ inputs.full_title_host || inputs.classic_trial || inputs.first_wave_trial }}
+    if: ${{ inputs.full_title_host || inputs.classic_trial || inputs.first_wave_trial || inputs.enb_preset_trial }}
     runs-on: macos-26
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       IPHONEOS_DEPLOYMENT_TARGET: '18.0'
-      SKYRIM_IOS_CLASSIC_SKSE: ${{ (inputs.classic_trial || inputs.first_wave_trial) && '1' || '0' }}
+      SKYRIM_IOS_CLASSIC_SKSE: ${{ (inputs.classic_trial || inputs.first_wave_trial || inputs.enb_preset_trial) && '1' || '0' }}
+      SKYRIM_IOS_ENB: ${{ inputs.enb_preset_trial && '1' || '0' }}
       SKYRIM_IOS_SKSE_DLL_PROBE: ${{ (inputs.dll_probe || inputs.first_wave_trial) && '1' || '0' }}
       SKYRIM_IOS_MOD_HOOKS: ${{ inputs.first_wave_trial && '1' || '0' }}
       SKYRIM_IOS_CLASSIC_PAPYRUSUTIL: ${{ inputs.first_wave_trial && '1' || '0' }}
@@ -139,6 +144,25 @@ jobs:
             exit 1
           fi
           tail -n 15 "$log"
+      - name: Verify the opt-in iPhone ENB build
+        if: ${{ inputs.enb_preset_trial }}
+        working-directory: pc-aot
+        run: |
+          set -euo pipefail
+          runs=(local/title-host/run-*)
+          test "${#runs[@]}" -eq 1
+          xcrun ar -t "${runs[0]}/build/libskyrim_ios_runtime.a" > "$RUNNER_TEMP/enb-host-objects.txt"
+          for unit in enb_exec enb_runtime enb_shader_compile; do
+            grep -Fxq "$unit.cpp.o" "$RUNNER_TEMP/enb-host-objects.txt"
+          done
+          python3 - "${runs[0]}/artifacts/result.json" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          if json.loads(Path(sys.argv[1]).read_text()).get("enb_preset_diagnostics") is not True:
+              raise SystemExit("The host build did not enable ENB preset diagnostics")
+          PY
       - name: Verify the translation bridge in the iPhone executable
         working-directory: pc-aot
         run: |
@@ -184,6 +208,7 @@ jobs:
           name: standard-title-host-checks
           path: |
             ${{ runner.temp }}/title-host.log
+            ${{ runner.temp }}/enb-host-objects.txt
             pc-aot/local/title-host/run-*/artifacts/mod-simulator*.zip
             pc-aot/local/title-host/run-*/mod-simulator/evidence/*.log
             pc-aot/local/title-host/run-*/mod-dll-simulator/evidence/*.log

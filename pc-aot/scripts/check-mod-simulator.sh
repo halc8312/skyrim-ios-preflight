@@ -2,7 +2,7 @@
 # The simulator and this bundle contain only authored public fixtures.
 set -euo pipefail
 if [[ "$(uname -s)" != Darwin || $# -lt 3 || $# -gt 4 ]]; then
-    echo "Usage on a Mac with an iOS 18+ simulator: $0 OUTPUT SDL_PREFIX SIMULATOR_ARCHIVE_PREFIX [screens|native-menu|nexus-live|dll-probe]" >&2
+    echo "Usage on a Mac with an iOS 18+ simulator: $0 OUTPUT SDL_PREFIX SIMULATOR_ARCHIVE_PREFIX [screens|native-menu|nexus-live|dll-probe|enb-preset]" >&2
     exit 2
 fi
 mode="${4:-screens}"
@@ -17,6 +17,7 @@ case "$mode" in
     nexus-live) method=testLiveNexusListing ;;
     native-menu) method=testNativeMenuControls ;;
     dll-probe) method=testInstalledModDllDiagnostics; export SKYRIM_IOS_SKSE_DLL_PROBE=1 ;;
+    enb-preset) method=testBareEnbPresetImport; export SKYRIM_IOS_ENB=1 SKYRIM_IOS_CLASSIC_SKSE=1 ;;
     *) echo "Unknown simulator test mode: $mode" >&2; exit 2 ;;
 esac
 tests=("-only-testing:ModScreensUITests/ModScreensTests/$method")
@@ -91,6 +92,8 @@ elif sys.argv[4] == "dll-probe":
     required = {"installed-dll-diagnosis"}
 elif sys.argv[4] == "native-menu":
     required = {"native-menu-compact"}
+elif sys.argv[4] == "enb-preset":
+    required = {"enb-preset-archive", "enb-preset-folder", "enb-preset-restart"}
 elif os.environ.get("SKYRIM_IOS_SKSE_DLL_PROBE") == "1":
     required.add("installed-dll-diagnosis")
 if sys.argv[4] == "screens" and os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1":
@@ -152,6 +155,10 @@ container="$(xcrun simctl get_app_container "$UDID" org.skyrimios.tests.modscree
 if [[ "$mode" == dll-probe ]]; then
     python3 "$PREP" verify-dll "$container" "$RUN/work/Fixtures" "$EVIDENCE/summary.json"
     echo "MOD_SIMULATOR: the shipping MOD details opened the isolated DLL diagnostic."
+    exit 0
+fi
+if [[ "$mode" == enb-preset ]]; then
+    python3 "$PREP" verify-enb "$container" "$RUN/work/Fixtures" "$EVIDENCE/summary.json"
     exit 0
 fi
 python3 "$PREP" verify "$container" "$RUN/work/Fixtures" "$EVIDENCE/summary.json"

@@ -225,7 +225,13 @@ static void copyFixture(NSURL *source, NSURL *destination) {
     NSURL *plugins = [profile URLByAppendingPathComponent:@"Documents/Skyrim/plugins.txt"];
     NSURL *baseline = [fixtures URLByAppendingPathComponent:@"initial-plugins.txt"];
     BOOL reimport = [NSProcessInfo.processInfo.arguments containsObject:@"-ReimportAuthoredExport"];
-    if (!reimport) {
+    BOOL inspectEnb = NO;
+#ifdef SKYRIM_IOS_ENB
+    inspectEnb = [NSProcessInfo.processInfo.arguments containsObject:@"-InspectAuthoredEnb"];
+    if (inspectEnb)
+        [NSUserDefaults.standardUserDefaults setObject:@{@"verbose":@1} forKey:@"mobile-settings-v1"];
+#endif
+    if (!reimport && !inspectEnb) {
         copyFixture([fixtures URLByAppendingPathComponent:@"Imports"], inputs);
         copyFixture([inputs URLByAppendingPathComponent:@"AuthoredZip.zip"],
             [docs URLByAppendingPathComponent:@"MOD Inbox/AuthoredZip.zip"]);

@@ -3,6 +3,7 @@
  *
  * Layout under Application Support/SkyrimIOS:
  *   Mods/<id>/Data/...        immutable imported package files
+ *   Mods/<id>/EnbPreset/...   host-only ENB preset assets
  *   Mods/<id>/package.json    name, source, digest, plugins, reports
  *   Profile/                  default runtime profile (existing saves)
  *   Profiles/<id>/            other runtime profiles (own saves and INIs)
@@ -116,6 +117,9 @@ static NSString *launchNotice;
 static BOOL launchWithoutMods, healthyMarked;
 static NSArray<NSDictionary *> *launchPlugins;
 static NSArray<NSString *> *launchPackageIds; /* conflict owner order for the running view */
+#ifdef SKYRIM_IOS_ENB
+static NSArray<NSString *> *launchEnbPackageIds; /* selected package order, including host-only presets */
+#endif
 static NSMutableDictionary *launchSetup;
 static BOOL launchHasPackages, launchPluginListFailed;
 
@@ -347,6 +351,8 @@ static NSArray<NSDictionary *> *EffectivePlugins(NSDictionary *profile) {
     return effective;
 }
 
+static BOOL IsEnbPresetPackage(NSDictionary *package) { return [package[@"enbPresetOnly"] isEqual:@YES]; }
+
 static BOOL AnyOn(NSArray *rows) {
     for (NSDictionary *row in rows) if ([row[@"on"] boolValue]) return YES;
     return NO;
@@ -369,7 +375,11 @@ static NSArray<NSString *> *DataRootsFor(NSArray<NSString *> *packageIds, NSMuta
     for (NSString *pid in packageIds) {
         NSString *dir = PackageDir(pid);
         if (!dir) continue;
-        [roots addObject:[dir stringByAppendingPathComponent:@"Data"]];
+        NSString *leaf = @"Data";
+#ifdef SKYRIM_IOS_ENB
+        if (IsEnbPresetPackage(LoadPackage(pid))) leaf = @"EnbPreset";
+#endif
+        [roots addObject:[dir stringByAppendingPathComponent:leaf]];
         if (labels) {
             id name = LoadPackage(pid)[@"name"];
             [labels addObject:[name isKindOfClass:NSString.class] && [name length] ? name : pid];
@@ -879,9 +889,11 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
 #endif
 
 #ifdef SKYRIM_IOS_ENB
-static void InspectLaunchEnb(NSArray<NSString *> *roots, BOOL firstIsOriginal) {
+static void InspectLaunchEnb(void) {
     if (!skyrim_mobile_verbose()) return;
     const bool blocked = launchWithoutMods || launchPluginListFailed;
+    BOOL firstIsOriginal;
+    NSArray<NSString *> *roots = DataRootsFor(blocked ? @[] : launchEnbPackageIds, nil, &firstIsOriginal);
     const NSUInteger firstPackage = firstIsOriginal ? 1 : 0;
     const size_t count = blocked ? 0 : roots.count - firstPackage;
     const char **paths = count ? calloc(count, sizeof *paths) : NULL;
@@ -904,7 +916,7 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     BOOL firstIsOriginal;
     NSArray<NSString *> *roots = DataRootsFor(launchWithoutMods ? @[] : launchPackageIds, nil, &firstIsOriginal);
 #ifdef SKYRIM_IOS_ENB
-    InspectLaunchEnb(roots, firstIsOriginal);
+    InspectLaunchEnb();
 #endif
     SkyrimFeatureScan scan = FeatureScanRoots(roots, firstIsOriginal);
     uint32_t mask = 0;
@@ -1177,7 +1189,8 @@ static NSDictionary *GeneratedInputFingerprint(NSDictionary *profile, NSArray<NS
     NSMutableSet<NSString *> *sourcePlugins = [NSMutableSet set];
     for (NSString *packageID in enabled) {
         NSDictionary *package = LoadPackage(packageID);
-        if (package[@"generatedFor"] || IsReviewedArabicTextPack(package) || IsMeshPackage(package)) continue;
+        if (package[@"generatedFor"] || IsReviewedArabicTextPack(package) || IsMeshPackage(package) ||
+            IsEnbPresetPackage(package)) continue;
         [inputs addObject:packageID];
         for (id name in package[@"plugins"])
             if ([name isKindOfClass:NSString.class]) [sourcePlugins addObject:[name lowercaseString]];
@@ -1279,14 +1292,31 @@ static void RecordOmittedLaunchPackages(NSSet<NSString *> *excluded) {
     launchSetup[@"packages"] = packages;
 }
 
+#ifdef SKYRIM_IOS_ENB
+static void CaptureEnbPackageOrder(NSArray<NSString *> *ordered, NSArray<NSString *> *deployed) {
+    NSSet *deployedSet = [NSSet setWithArray:deployed];
+    NSMutableArray *retained = [NSMutableArray array];
+    for (NSString *pid in ordered) {
+        if ([deployedSet containsObject:pid] || IsEnbPresetPackage(LoadPackage(pid))) [retained addObject:pid];
+    }
+    launchEnbPackageIds = [retained copy];
+}
+#endif
+
 NSString *skyrim_mods_prepare_game(NSString *game, BOOL arabicText) {
     EnsureState();
     originalGameDirectory = game;
     launchPackageIds = nil;
     NSMutableDictionary *profile = RunningProfile();
     NSArray<NSString *> *selectedIds = launchWithoutMods ? @[] : EnabledPackageIdsForText(profile, arabicText);
-    NSMutableArray<NSString *> *ids = [selectedIds mutableCopy];
+    NSMutableArray<NSString *> *selectedGameIds = [NSMutableArray array];
+    for (NSString *pid in selectedIds)
+        if (!IsEnbPresetPackage(LoadPackage(pid))) [selectedGameIds addObject:pid];
+    NSMutableArray<NSString *> *ids = [selectedGameIds mutableCopy];
     NSString *meshNotice = launchWithoutMods ? nil : MeshPrepareLaunch(ids);
+#ifdef SKYRIM_IOS_ENB
+    CaptureEnbPackageOrder(selectedIds, ids);
+#endif
     if (meshNotice) launchNotice = launchNotice ? [launchNotice stringByAppendingFormat:@"\n%@", meshNotice] : meshNotice;
     launchHasPackages = ids.count > 0;
     launchPluginListFailed = NO;
@@ -1303,8 +1333,8 @@ NSString *skyrim_mods_prepare_game(NSString *game, BOOL arabicText) {
      * launch. Retain an independent copy of what actually started. */
     launchSetup = [@{@"packages":[[NSArray alloc] initWithArray:profile[@"packages"] copyItems:YES],
                      @"plugins":[[NSArray alloc] initWithArray:profile[@"plugins"] copyItems:YES]} mutableCopy];
-    if (selectedIds.count != ids.count) {
-        NSMutableSet<NSString *> *excluded = [NSMutableSet setWithArray:selectedIds];
+    if (selectedGameIds.count != ids.count) {
+        NSMutableSet<NSString *> *excluded = [NSMutableSet setWithArray:selectedGameIds];
         [excluded minusSet:[NSSet setWithArray:ids]];
         RecordOmittedLaunchPackages(excluded);
     }
@@ -1358,6 +1388,9 @@ NSString *skyrim_mods_exclude_failed_arabic_text(NSString *gameView) {
     if (!view) return UseOriginalAfterDeploymentFailure(originalGameDirectory);
     launchPackageIds = [ids copy];
     launchHasPackages = ids.count > 0;
+#ifdef SKYRIM_IOS_ENB
+    CaptureEnbPackageOrder(launchEnbPackageIds, ids);
+#endif
     RecordOmittedLaunchPackages(excluded);
     if (!AnyOn(launchPlugins)) skyrim_mods_no_plugin_loaded();
     return view;
@@ -1715,6 +1748,10 @@ static void AttachPackage(NSMutableDictionary *profile, NSDictionary *package) {
     NSString *skyuiWarning = providesSkyUI ? SkyUIRequirementText(SkyUIRequirementsFor(EnabledPackageIds(profile))) : nil;
     if (skyuiWarning) added = [added stringByAppendingFormat:@"\n%@", skyuiWarning];
 #endif
+    if (IsEnbPresetPackage(package))
+        added = [added stringByAppendingFormat:@"\n%@", T(
+            @"ENB presets are available for diagnostics. Rendering is unavailable.",
+            @"ENBプリセットは診断に使えます。ゲーム内描画は未対応です。")];
     Notice(added);
 }
 
@@ -1759,6 +1796,17 @@ static BOOL ReuseInstalledArchive(NSString *digest, NSString *targetProfileID) {
 static void PublishStaged(NSString *staging, NSMutableDictionary *package, NSString *targetProfileID) {
     NSString *data = [staging stringByAppendingPathComponent:@"Data"];
     NSString *message = nil;
+#ifdef SKYRIM_IOS_ENB
+    if (IsEnbPresetPackage(package)) {
+        __attribute__((objc_precise_lifetime)) NSString *preset = [staging stringByAppendingPathComponent:@"EnbPreset"];
+        const char *root = preset.fileSystemRepresentation;
+        if (enb_preset_find(&root, 1) != 0) {
+            skyrim_remove_tree(staging.fileSystemRepresentation);
+            Notice(T(@"Could not read the ENB preset.", @"ENBプリセットを読み込めませんでした。"));
+            return;
+        }
+    }
+#endif
     if (!ProcessStaged(data, package, &message)) {
         skyrim_remove_tree(staging.fileSystemRepresentation);
         Notice(message ?: T(@"This MOD cannot be used.", @"このMODは使えません。"));
@@ -1792,6 +1840,22 @@ static NSString *NewStagingWithPrefix(NSString *prefix) {
     return s;
 }
 static NSString *NewStaging(void) { return NewStagingWithPrefix(@".staging-"); }
+static BOOL FindBareEnbPreset(const char *const *paths, size_t count, char *prefix, size_t capacity) {
+#ifdef SKYRIM_IOS_ENB
+    return skyrim_archive_enb_root(paths, count, prefix, capacity) != 0;
+#else
+    (void)paths; (void)count; (void)prefix; (void)capacity;
+    return NO;
+#endif
+}
+
+static NSString *StagedDataDirectory(NSString *staging, BOOL enbOnly) {
+    if (!enbOnly) return [staging stringByAppendingPathComponent:@"Data"];
+    NSString *directory = [staging stringByAppendingPathComponent:@"EnbPreset"];
+    return [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:NO
+                                                    attributes:nil error:NULL] ? directory : nil;
+}
+
 static NSString *ZipErrorText(int status) {
     switch (status) {
     case SKYRIM_ZIP_NOT_ZIP: return T(@"This is not a zip file.", @"zipファイルではありません。");
@@ -1916,6 +1980,8 @@ static BOOL ImportOther(NSString *path, NSString *name, NSString *digest, NSStri
     }
     char prefix[1024]; int installer = 0;
     int found = skyrim_mod_data_root((const char *const *)list.paths, list.count, prefix, sizeof prefix, &installer);
+    BOOL enbOnly = !found && !installer &&
+        FindBareEnbPreset((const char *const *)list.paths, list.count, prefix, sizeof prefix);
     skyrim_archive_list_free(&list);
     NSMutableDictionary *package = [@{@"id":NSUUID.UUID.UUIDString, @"name":name.stringByDeletingPathExtension,
         @"archive":name, @"sha256":digest ?: @"", @"imported":@(NSDate.date.timeIntervalSince1970)} mutableCopy];
@@ -1925,20 +1991,23 @@ static BOOL ImportOther(NSString *path, NSString *name, NSString *digest, NSStri
     if (installer) {
         NSString *raw = [staging stringByAppendingPathComponent:@"raw"];
         [NSFileManager.defaultManager createDirectoryAtPath:raw withIntermediateDirectories:YES attributes:nil error:NULL];
-        status = skyrim_archive_extract(path.fileSystemRepresentation, "", 0, raw.fileSystemRepresentation, &files, &bytes);
+        status = skyrim_archive_extract(path.fileSystemRepresentation, "", SKYRIM_ARCHIVE_ALL, raw.fileSystemRepresentation, &files, &bytes);
         if (status) { skyrim_remove_tree(staging.fileSystemRepresentation); Notice(ZipErrorText(status)); return YES; }
         RunInstallerFromRaw(staging, raw, package, targetProfileID);
         return YES;
     }
-    if (!found) {
+    if (!found && !enbOnly) {
         skyrim_remove_tree(staging.fileSystemRepresentation);
         Notice(T(@"No Skyrim game files were found in this archive.", @"この圧縮ファイルにSkyrimのゲーム用ファイルが見つかりませんでした。"));
         return YES;
     }
-    status = skyrim_archive_extract(path.fileSystemRepresentation, prefix, 1,
-                                    [staging stringByAppendingPathComponent:@"Data"].fileSystemRepresentation, &files, &bytes);
+    NSString *destination = StagedDataDirectory(staging, enbOnly);
+    SkyrimArchiveSelection selection = enbOnly ? SKYRIM_ARCHIVE_ENB_PRESET : SKYRIM_ARCHIVE_GAME_DATA;
+    status = destination ? skyrim_archive_extract(path.fileSystemRepresentation, prefix, selection,
+                                                  destination.fileSystemRepresentation, &files, &bytes) : SKYRIM_ZIP_WRITE;
     if (status) { skyrim_remove_tree(staging.fileSystemRepresentation); Notice(ZipErrorText(status)); return YES; }
     package[@"files"] = @(files); package[@"bytes"] = @(bytes); package[@"dataPrefix"] = @(prefix);
+    if (enbOnly) package[@"enbPresetOnly"] = @YES;
     PublishStaged(staging, package, targetProfileID);
     return YES;
 #else
@@ -1960,13 +2029,15 @@ static void ImportZip(NSString *path, NSString *name, NSString *digest, NSString
         return;
     }
     const char **paths = calloc(zip.count ? zip.count : 1, sizeof *paths);
+    if (!paths) { skyrim_zip_close(&zip); Notice(ZipErrorText(SKYRIM_ZIP_NO_MEMORY)); return; }
     size_t n = 0;
     for (size_t i = 0; i < zip.count; ++i) if (!zip.entries[i].is_dir) paths[n++] = zip.entries[i].path;
     char prefix[1024]; int installer = 0;
     int found = skyrim_mod_data_root(paths, n, prefix, sizeof prefix, &installer);
+    BOOL enbOnly = !found && !installer && FindBareEnbPreset(paths, n, prefix, sizeof prefix);
     free(paths);
     if (installer && RunInstaller(&zip, package, targetProfileID)) { skyrim_zip_close(&zip); return; }
-    if (!found) {
+    if (!found && !enbOnly) {
         skyrim_zip_close(&zip);
         Notice(installer ? T(@"This MOD needs its installer, which is not available in this version.", @"このMODはインストーラーが必要ですが、この版では使えません。")
                          : T(@"No Skyrim game files were found in this archive.", @"この圧縮ファイルにSkyrimのゲーム用ファイルが見つかりませんでした。"));
@@ -1974,14 +2045,16 @@ static void ImportZip(NSString *path, NSString *name, NSString *digest, NSString
     }
     NSString *staging = NewStaging();
     if (!staging) { skyrim_zip_close(&zip); Notice(T(@"Could not save the MOD.", @"MODを保存できませんでした。")); return; }
-    NSString *data = [staging stringByAppendingPathComponent:@"Data"];
+    NSString *data = StagedDataDirectory(staging, enbOnly);
+    SkyrimArchiveSelection selection = enbOnly ? SKYRIM_ARCHIVE_ENB_PRESET : SKYRIM_ARCHIVE_GAME_DATA;
+    if (!data) status = SKYRIM_ZIP_WRITE;
     size_t files = 0;
     uint64_t bytes = 0;
     for (size_t i = 0; i < zip.count && !status; ++i) {
         SkyrimZipEntry *e = &zip.entries[i];
         if (e->is_dir) continue;
-        const char *rel = skyrim_archive_relative_path(e->path, prefix);
-        if (!rel || !strncasecmp(rel, "fomod/", 6)) continue;
+        const char *rel = skyrim_archive_selected_path(e->path, prefix, selection);
+        if (!rel) continue;
         status = skyrim_zip_extract(&zip, i, data.fileSystemRepresentation, rel);
         ++files; bytes += e->size;
     }
@@ -1989,6 +2062,7 @@ static void ImportZip(NSString *path, NSString *name, NSString *digest, NSString
     if (status) { skyrim_remove_tree(staging.fileSystemRepresentation); Notice(ZipErrorText(status)); return; }
     package[@"files"] = @(files); package[@"bytes"] = @(bytes);
     package[@"dataPrefix"] = [NSString stringWithUTF8String:prefix];
+    if (enbOnly) package[@"enbPresetOnly"] = @YES;
     PublishStaged(staging, package, targetProfileID);
 }
 
@@ -2057,20 +2131,23 @@ static void ImportFolder(NSString *folder, NSString *targetProfileID, NSDictiona
     for (NSUInteger i = 0; i < rels.count; ++i) paths[i] = rels[i].UTF8String;
     char prefix[1024]; int installer = 0;
     int found = skyrim_mod_data_root(paths, rels.count, prefix, sizeof prefix, &installer);
+    BOOL enbOnly = !generatedFor && !found && !installer && FindBareEnbPreset(paths, rels.count, prefix, sizeof prefix);
     free(paths);
     if (installer && generatedFor) {
         Notice(T(@"Select the generated output folder, without a MOD installer.",
                  @"MODインストーラーを含まない生成済み出力フォルダを選んでください。"));
         return;
     }
-    if (!found && !installer) {
+    if (!found && !installer && !enbOnly) {
         Notice(T(@"No Skyrim game files were found in this folder.", @"このフォルダにSkyrimのゲーム用ファイルが見つかりませんでした。"));
         return;
     }
     NSString *staging = NewStaging();
     if (!staging) { Notice(T(@"Could not save the MOD.", @"MODを保存できませんでした。")); return; }
-    NSString *destination = [staging stringByAppendingPathComponent:installer ? @"raw" : @"Data"];
-    int status = SKYRIM_ZIP_OK;
+    NSString *destination = installer ? [staging stringByAppendingPathComponent:@"raw"] : StagedDataDirectory(staging, enbOnly);
+    SkyrimArchiveSelection selection = installer ? SKYRIM_ARCHIVE_ALL :
+        enbOnly ? SKYRIM_ARCHIVE_ENB_PRESET : SKYRIM_ARCHIVE_GAME_DATA;
+    int status = destination ? SKYRIM_ZIP_OK : SKYRIM_ZIP_WRITE;
     if (installer && ![fm createDirectoryAtPath:destination withIntermediateDirectories:YES attributes:nil error:NULL])
         status = SKYRIM_ZIP_WRITE;
     uint64_t bytes = 0; NSUInteger files = 0;
@@ -2084,7 +2161,7 @@ static void ImportFolder(NSString *folder, NSString *targetProfileID, NSDictiona
             if (installer) status = SKYRIM_ZIP_UNSAFE_PATH;
             continue;
         }
-        if (!installer && !strncasecmp(safe, "fomod/", 6)) continue;
+        if (!skyrim_archive_selected_path(safe, NULL, selection)) continue;
         NSString *source = [folder stringByAppendingPathComponent:rel];
         if (skyrim_make_parents(destination.fileSystemRepresentation, safe) ||
             skyrim_clone_file(source.fileSystemRepresentation,
@@ -2112,6 +2189,7 @@ static void ImportFolder(NSString *folder, NSString *targetProfileID, NSDictiona
     package[@"bytes"] = @(bytes);
     package[@"dataPrefix"] = [NSString stringWithUTF8String:prefix];
     if (generatedFor) package[@"generatedFor"] = generatedFor;
+    if (enbOnly) package[@"enbPresetOnly"] = @YES;
     PublishStaged(staging, package, targetProfileID);
 }
 
@@ -3151,6 +3229,9 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 /* Report lines shown for a package, most serious first (the first line is
  * also shown in the MOD list). Warnings only; nothing is blocked. */
 static NSArray<NSString *> *ReportLines(NSDictionary *package) {
+    if (IsEnbPresetPackage(package)) return @[T(
+        @"ENB presets are available for diagnostics. Rendering is unavailable.",
+        @"ENBプリセットは診断に使えます。ゲーム内描画は未対応です。")];
     NSDictionary *r = package[@"report"], *o = package[@"optimized"];
     if (![r isKindOfClass:NSDictionary.class]) return @[];
     NSMutableArray *bad = [NSMutableArray array], *warn = [NSMutableArray array], *info = [NSMutableArray array];

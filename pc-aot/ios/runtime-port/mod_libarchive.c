@@ -4,7 +4,6 @@
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include "mod_libarchive.h"
-#include "mod_archive.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <errno.h>
@@ -91,7 +90,7 @@ void skyrim_archive_list_free(SkyrimArchiveList *list) {
     memset(list, 0, sizeof *list);
 }
 
-int skyrim_archive_extract(const char *path, const char *prefix, int skip_fomod, const char *dest_root,
+int skyrim_archive_extract(const char *path, const char *prefix, SkyrimArchiveSelection selection, const char *dest_root,
                            size_t *files_out, uint64_t *bytes_out) {
     *files_out = 0; *bytes_out = 0;
     struct archive *a = open_reader(path);
@@ -107,8 +106,8 @@ int skyrim_archive_extract(const char *path, const char *prefix, int skip_fomod,
         int norm = entry_path(e, name, sizeof name);
         if (norm < 0) { status = SKYRIM_ZIP_UNSAFE_PATH; break; }
         if (!norm) continue;
-        const char *rel = skyrim_archive_relative_path(name, prefix);
-        if (!rel || (skip_fomod && !strncasecmp(rel, "fomod/", 6))) continue;
+        const char *rel = skyrim_archive_selected_path(name, prefix, selection);
+        if (!rel) continue;
         if (skyrim_make_parents(dest_root, rel)) { status = SKYRIM_ZIP_WRITE; break; }
         if ((size_t)snprintf(out, sizeof out, "%s/%s", dest_root, rel) >= sizeof out) { status = SKYRIM_ZIP_WRITE; break; }
         int fd = open(out, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);

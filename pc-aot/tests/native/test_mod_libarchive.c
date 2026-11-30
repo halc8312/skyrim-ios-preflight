@@ -13,10 +13,21 @@ int main(int argc, char **argv) {
     char prefix[1024]; int installer = 0;
     int found = skyrim_mod_data_root((const char *const *)list.paths, list.count, prefix, sizeof prefix, &installer);
     printf("root %d [%s] installer %d\n", found, prefix, installer);
+    SkyrimArchiveSelection selection = SKYRIM_ARCHIVE_GAME_DATA;
+    if (!strcmp(argv[1], "enb-extract")) {
+        const int preset = !found && !installer &&
+            skyrim_archive_enb_root((const char *const *)list.paths, list.count, prefix, sizeof prefix);
+        printf("enb-root %d [%s]\n", preset, prefix);
+        if (!preset) {
+            skyrim_archive_list_free(&list);
+            return 0;
+        }
+        selection = SKYRIM_ARCHIVE_ENB_PRESET;
+    }
     skyrim_archive_list_free(&list);
-    if (!strcmp(argv[1], "extract") && argc == 4) {
+    if ((!strcmp(argv[1], "extract") || selection == SKYRIM_ARCHIVE_ENB_PRESET) && argc == 4) {
         size_t files; uint64_t bytes;
-        int r = skyrim_archive_extract(argv[2], prefix, 1, argv[3], &files, &bytes);
+        int r = skyrim_archive_extract(argv[2], prefix, selection, argv[3], &files, &bytes);
         printf("extract %s files %zu bytes %llu\n", skyrim_zip_error_name(r), files, (unsigned long long)bytes);
     }
     return 0;

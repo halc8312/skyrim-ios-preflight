@@ -80,6 +80,56 @@ const char *skyrim_archive_relative_path(const char *path, const char *prefix) {
     return path[length] ? path + length : NULL;
 }
 
+int skyrim_archive_enb_root(const char *const *paths, size_t count, char *prefix, size_t capacity) {
+    if (!prefix || !capacity) return 0;
+    *prefix = 0;
+    const char *candidate = NULL;
+    size_t prefix_bytes = 0;
+    for (size_t i = 0; paths && i < count; ++i) {
+        const char *path = paths[i];
+        if (!path) continue;
+        const char *slash = strrchr(path, '/');
+        const char *name = slash ? slash + 1 : path;
+        if (strcasecmp(name, "enbseries.ini")) continue;
+        char normalized[1024];
+        if (candidate || skyrim_zip_normalize(path, strlen(path), 1, normalized, sizeof normalized) != 1 ||
+            strcmp(path, normalized)) return 0;
+        candidate = path;
+        prefix_bytes = (size_t)(name - path);
+    }
+    if (!candidate || prefix_bytes >= capacity) return 0;
+    memcpy(prefix, candidate, prefix_bytes);
+    prefix[prefix_bytes] = 0;
+    return 1;
+}
+
+/* Preset-only packages live outside the game's Data and never retain binaries.
+ * Effect dependencies and images retain their relative path inside enbseries/. */
+static int enb_preset_asset(const char *relative) {
+    if (!strcasecmp(relative, "enbseries.ini") || !strcasecmp(relative, "enblocal.ini")) return 1;
+    if (strncasecmp(relative, "enbseries/", 10)) return 0;
+    const char *extension = strrchr(relative, '.');
+    const char *leaf = strrchr(relative, '/');
+    if (!extension || extension <= leaf + 1) return 0;
+    static const char *const extensions[] = {
+        ".fx", ".fxh", ".hlsl", ".inc", ".ini", ".png", ".dds", ".bmp", ".tga", ".jpg", ".jpeg"
+    };
+    for (size_t i = 0; i < sizeof extensions / sizeof *extensions; ++i)
+        if (!strcasecmp(extension, extensions[i])) return 1;
+    return 0;
+}
+
+const char *skyrim_archive_selected_path(const char *path, const char *prefix, SkyrimArchiveSelection selection) {
+    const char *relative = skyrim_archive_relative_path(path, prefix);
+    if (!relative) return NULL;
+    switch (selection) {
+    case SKYRIM_ARCHIVE_ALL: return relative;
+    case SKYRIM_ARCHIVE_GAME_DATA: return strncasecmp(relative, "fomod/", 6) ? relative : NULL;
+    case SKYRIM_ARCHIVE_ENB_PRESET: return enb_preset_asset(relative) ? relative : NULL;
+    }
+    return NULL;
+}
+
 static int casecmp_paths(const void *a, const void *b) {
     return strcasecmp(*(char *const *)a, *(char *const *)b);
 }

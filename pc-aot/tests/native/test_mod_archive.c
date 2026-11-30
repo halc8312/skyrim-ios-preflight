@@ -10,7 +10,8 @@
 
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
-    if (!strcmp(argv[1], "list") || !strcmp(argv[1], "extract") || !strcmp(argv[1], "root")) {
+    const int enb_extract = !strcmp(argv[1], "enb-extract");
+    if (enb_extract || !strcmp(argv[1], "list") || !strcmp(argv[1], "extract") || !strcmp(argv[1], "root")) {
         SkyrimZip zip;
         int s = skyrim_zip_open(argv[2], &zip);
         printf("status %s\n", skyrim_zip_error_name(s));
@@ -23,10 +24,20 @@ int main(int argc, char **argv) {
         int found = skyrim_mod_data_root(paths, n, prefix, sizeof prefix, &installer);
         if (!strcmp(argv[1], "root")) printf("root %d [%s] installer %d\n", found, prefix, installer);
         if (!strcmp(argv[1], "list")) for (size_t i = 0; i < n; ++i) printf("file %s\n", paths[i]);
-        if (!strcmp(argv[1], "extract")) {
+        if (enb_extract) {
+            int preset = !found && !installer && skyrim_archive_enb_root(paths, n, prefix, sizeof prefix);
+            printf("enb-root %d [%s]\n", preset, prefix);
+            if (!preset) {
+                free(paths);
+                skyrim_zip_close(&zip);
+                return 0;
+            }
+        }
+        if (enb_extract || !strcmp(argv[1], "extract")) {
+            SkyrimArchiveSelection selection = enb_extract ? SKYRIM_ARCHIVE_ENB_PRESET : SKYRIM_ARCHIVE_GAME_DATA;
             for (size_t i = 0; i < zip.count; ++i) {
                 SkyrimZipEntry *e = &zip.entries[i];
-                const char *rel = skyrim_archive_relative_path(e->path, prefix);
+                const char *rel = skyrim_archive_selected_path(e->path, prefix, selection);
                 if (e->is_dir || !rel) continue;
                 int r = skyrim_zip_extract(&zip, i, argv[3], rel);
                 printf("extract %s %s\n", rel, skyrim_zip_error_name(r));

@@ -686,3 +686,5 @@
 "Height (e.g. 1440)" = "الارتفاع (مثل 1440)";
 "Apply" = "تطبيق";
 "Enter a width from 320 to 8192 and a height from 240 up to the width." = "أدخل عرضًا بين 320 و8192، وارتفاعًا لا يقل عن 240 ولا يتجاوز العرض.";
+"ENB presets are available for diagnostics. Rendering is unavailable." = "يمكن فحص إعدادات ENB المسبقة في التشخيص. عرض تأثيراتها داخل اللعبة غير متاح.";
+"Could not read the ENB preset." = "تعذّرت قراءة إعداد ENB المسبق.";

@@ -686,3 +686,5 @@
 "Height (e.g. 1440)" = "Alto (p. ej., 1440)";
 "Apply" = "Aplicar";
 "Enter a width from 320 to 8192 and a height from 240 up to the width." = "Introduce un ancho de 320 a 8192 y un alto de al menos 240 que no supere el ancho.";
+"ENB presets are available for diagnostics. Rendering is unavailable." = "Los ajustes preestablecidos de ENB se pueden inspeccionar en el diagnóstico. La aplicación de efectos en el juego no está disponible.";
+"Could not read the ENB preset." = "No se pudo leer el ajuste preestablecido de ENB.";

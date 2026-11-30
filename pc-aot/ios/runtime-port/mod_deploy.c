@@ -73,6 +73,8 @@ int skyrim_mod_data_root(const char *const *paths, size_t count, char *prefix, s
         if (installer && !*installer && is_fomod_config(p)) *installer = 1;
         const char *rest = p;
         for (int depth = 0; depth < 5 && rest; ++depth) {
+            /* Preset textures under enbseries/ are outside the game's Data layout. */
+            if (!strncasecmp(rest, "enbseries/", 10)) break;
             DataMarker marker = data_marker(rest);
             if (marker) {
                 c[n++] = (Candidate){p, (size_t)(rest - p), marker};

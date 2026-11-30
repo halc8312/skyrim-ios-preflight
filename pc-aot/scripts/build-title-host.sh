@@ -298,6 +298,18 @@ if (( MOD_SIMULATOR_STATUS != 0 )); then
   echo "Required MOD simulator checks failed; no host package will be published." >&2
   exit "$MOD_SIMULATOR_STATUS"
 fi
+if [[ "$ENB" == 1 ]]; then
+  enb_simulator_run="$RUN/mod-enb-simulator"
+  enb_simulator_status=0
+  check_mod_simulator "$enb_simulator_run" enb-preset || enb_simulator_status=$?
+  if [[ -d "$enb_simulator_run/evidence" ]]; then
+    ditto -c -k --keepParent "$enb_simulator_run/evidence" "$RUN/artifacts/mod-simulator-enb-checks.zip"
+  fi
+  if (( enb_simulator_status != 0 )); then
+    echo 'Required ENB preset import simulator check failed.' >&2
+    exit "$enb_simulator_status"
+  fi
+fi
 if (( METAL_CHECK_STATUS != 0 )); then
   echo 'Required Metal checks failed; no host package or success result will be published.' >&2
   exit "$METAL_CHECK_STATUS"

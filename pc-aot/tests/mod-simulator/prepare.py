@@ -45,6 +45,21 @@ def fixtures(directory):
             archive.writestr(f"Data/meshes/authored/{name}.hkx",
                              struct.pack("<IIII4BIIIII16sII", 0x57E0E057, 0x10C0C010, 0, 8, pointers, 1, 0, 1,
                                          3, 2, 0, 0, 75, b"hk_2010.2.0-r1" + bytes((0, 0xFF)), 0, 0xFFFFFFFF))
+    if os.environ.get("SKYRIM_IOS_ENB") == "1":
+        preset = {
+            "enbseries.ini": b"[EFFECT]\nEnableEffect=true\n",
+            "enbseries/enbeffect.fx": b"float4 PS():COLOR { return 1; }\n"
+                                   b"technique T { pass P { PixelShader=compile ps_3_0 PS(); } }\n",
+            "enbseries/extra.dll": b"artificial bytes excluded from the preset",
+            "d3d9.dll": b"artificial bytes excluded from the preset",
+        }
+        with ZipFile(inputs / "AuthoredEnb.zip", "w", ZIP_DEFLATED) as archive:
+            for name, content in preset.items():
+                archive.writestr("Preset/" + name, content)
+        for name, content in preset.items():
+            file = inputs / "AuthoredEnbFolder" / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(content)
     dlc_conditions = """<config><moduleName>Authored DLC check</moduleName><installSteps>
         <installStep name="Default DLC baseline"><visible operator="And">
             <fileDependency file="Dawnguard.esm" state="Active"/>
@@ -234,6 +249,11 @@ def project(work, sdl_prefix, archive_prefix):
     classic_enabled = os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1"
     if classic_enabled:
         app_sources.extend(("mod_requirements.c", "mod_features.c"))
+    enb_enabled = os.environ.get("SKYRIM_IOS_ENB") == "1"
+    if enb_enabled:
+        if not classic_enabled:
+            raise SystemExit("The ENB preset simulator requires Classic support")
+        app_sources.extend(("enb_ini.c", "enb_fx.c", "enb_preset.c"))
     if classic_enabled or dll_enabled:
         dll_sources.append(DLL_PROBE / "classic_pex.c")
     if classic_enabled and dll_enabled:
@@ -268,6 +288,7 @@ def project(work, sdl_prefix, archive_prefix):
     frameworks = ["Foundation","UIKit","QuartzCore","UniformTypeIdentifiers","WebKit","SwiftUI","Translation"]
     classic_defines = ["SKYRIM_IOS_CLASSIC_SKSE=1"] if classic_enabled else []
     dll_defines = ["SKYRIM_IOS_SKSE_DLL_PROBE=1"] if dll_enabled else []
+    enb_defines = ["SKYRIM_IOS_ENB=1"] if enb_enabled else []
     app_configs = configs(APP, {
         "PRODUCT_NAME":APP, "PRODUCT_BUNDLE_IDENTIFIER":APP_ID, "INFOPLIST_FILE":str(work/"HostInfo.plist"),
         "SWIFT_VERSION":"6.0", "SWIFT_STRICT_CONCURRENCY":"complete",
@@ -275,12 +296,12 @@ def project(work, sdl_prefix, archive_prefix):
                                str(COSAVE), *([str(DLL_PROBE)] if dll_enabled or classic_enabled else [])],
         "SYSTEM_HEADER_SEARCH_PATHS":[str(ROOT/"vendor/bcdec"),str(ROOT/"vendor/stb")],
         "GCC_PREPROCESSOR_DEFINITIONS":["$(inherited)", "SKYRIM_HAVE_LIBARCHIVE=1", "SKYRIM_IOS_TOUCH_MENU_FIXTURE=1",
-                                        *classic_defines, *dll_defines],
+                                        *classic_defines, *dll_defines, *enb_defines],
         "OTHER_LDFLAGS":["$(inherited)",*map(str,static_libs),"-lz","-liconv",
                          *[arg for name in frameworks for arg in ("-framework", name)]]})
     test_configs = configs(TEST, {
         "PRODUCT_NAME":TEST, "PRODUCT_BUNDLE_IDENTIFIER":APP_ID+".uitests", "GENERATE_INFOPLIST_FILE":"YES",
-        "GCC_PREPROCESSOR_DEFINITIONS":["$(inherited)", *classic_defines, *dll_defines],
+        "GCC_PREPROCESSOR_DEFINITIONS":["$(inherited)", *classic_defines, *dll_defines, *enb_defines],
         "TEST_TARGET_NAME":APP, "ENABLE_TESTING_SEARCH_PATHS":"YES", "OTHER_LDFLAGS":["$(inherited)","-framework","XCTest"],
         "LD_RUNPATH_SEARCH_PATHS":["$(inherited)","@executable_path/Frameworks","@loader_path/Frameworks"]})
     def target(name, config, phases, dependencies, product, kind):
@@ -435,6 +456,31 @@ def verify_dll(container, assets, summary):
     verify_dll_package(base, assets)
 
 
+def verify_enb(container, assets, summary):
+    base = verify_original(container, assets, summary)
+    state = json.loads((base / "mods-state.json").read_text())
+    profile, = state["profiles"]
+    assert state["next"] == profile["id"] == "default"
+    assert profile["plugins"] == [{"name": "Dragonborn.esm", "on": False}]
+    assert len(profile["packages"]) == 2 and all(p["on"] for p in profile["packages"])
+    names = set()
+    allowed = {"enbseries.ini", "enbseries/enbeffect.fx"}
+    with ZipFile(assets / "Imports/AuthoredEnb.zip") as fixture:
+        for package in profile["packages"]:
+            root = base / "Mods" / package["id"]
+            metadata = json.loads((root / "package.json").read_text())
+            assert metadata["enbPresetOnly"] is True and metadata["plugins"] == [] and metadata["files"] == len(allowed)
+            names.add(metadata["name"])
+            assert not any((root / "Data").iterdir())
+            assert {p.relative_to(root / "EnbPreset").as_posix() for p in (root / "EnbPreset").rglob("*")
+                    if p.is_file()} == allowed
+            for name in allowed:
+                assert (root / "EnbPreset" / name).read_bytes() == fixture.read("Preset/" + name)
+    assert names == {"AuthoredEnb", "AuthoredEnbFolder"}
+    assert not (base / "Views").exists() and not (base / "launch.json").exists()
+    print("Bare ENB ZIP and folder import, original launch path, and unchanged game, saves and plugins verified.")
+
+
 if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
@@ -442,7 +488,7 @@ if __name__ == "__main__":
     for arg in ("work","sdl","archive"):
         p.add_argument(arg,type=lambda s:Path(s).resolve())
     sub.add_parser("device")
-    for action in ("verify", "verify-dll"):
+    for action in ("verify", "verify-dll", "verify-enb"):
         v=sub.add_parser(action)
         for arg in ("container","assets","summary"):
             v.add_argument(arg,type=Path)
@@ -453,5 +499,7 @@ if __name__ == "__main__":
         print(choose_device())
     elif opts.action=="verify":
         verify(opts.container,opts.assets,opts.summary)
-    else:
+    elif opts.action=="verify-dll":
         verify_dll(opts.container,opts.assets,opts.summary)
+    else:
+        verify_enb(opts.container,opts.assets,opts.summary)
