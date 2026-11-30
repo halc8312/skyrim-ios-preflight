@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Test driver for mesh_pack: mesh_pack_cli <out_dir> <state|-> <nif_targets> <bto_targets> <threads> <stop_after|0> <archive>...
  * Prints one "key=value" result line. Also: mesh_pack_cli estimate <archive>... */
+#include "bsa_classic.h"
 #include "mesh_pack.h"
 
 #include <stdio.h>
@@ -16,6 +17,15 @@ static int progress(void *ctx, size_t done, size_t total, const char *path) {
 int main(int argc, char **argv) {
     if (argc >= 3 && !strcmp(argv[1], "estimate")) {
         printf("estimate=%llu\n", (unsigned long long)skyrim_meshpack_estimate((const char *const *)(argv + 2), (size_t)argc - 2));
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "list")) {   /* mesh_pack_cli list <archive>: one member name per line */
+        SkyrimBsa *bsa = NULL;
+        const int rc = skyrim_bsa_open(argv[2], &bsa);
+        printf("open=%d\n", rc);
+        if (rc) return 1;
+        for (size_t i = 0; i < skyrim_bsa_count(bsa); ++i) printf("%s\n", skyrim_bsa_name(bsa, i));
+        skyrim_bsa_close(bsa);
         return 0;
     }
     if (argc < 8) return 2;
