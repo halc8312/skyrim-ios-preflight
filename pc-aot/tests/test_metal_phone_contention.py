@@ -40,6 +40,9 @@ class SourceIdentityControls(unittest.TestCase):
                     hashes.append(digest)
             self.assertEqual(hashlib.sha256("".join(hashes).encode("ascii")).hexdigest(), frozen)
         self.assertEqual(len(all_hashes), 216)
+        timeout_salt, = re.findall(r"constexpr uint32_t TimeoutSalt = (0x[0-9a-f]+)u;", implementation)
+        timeout_source = base + (f"\n#define CONTENTION_SALT {timeout_salt}u\n" + matches[0]).encode("utf-8")
+        self.assertNotIn(hashlib.sha256(timeout_source).hexdigest(), all_hashes)
 
 
 class Logged(unittest.TestCase):
@@ -126,6 +129,7 @@ class MacMRCControls(Logged):
         self.assertTrue(data["mac_legacy_mrc_verified"])
         self.assertEqual(len(data["trials"]), 2)
         self.assertEqual(len(data["error_controls"]), 1)
+        self.assertEqual(data["legacy_timeout"]["status"], "passed")
         self.assertEqual(len(data["partial_stop"]), 2)
         self.assertEqual([p["count"] for p in data["source_identity_panels"]], [24, 96, 96])
         for trial in data["trials"]:

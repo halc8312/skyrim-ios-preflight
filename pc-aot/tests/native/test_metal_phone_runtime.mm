@@ -127,6 +127,14 @@ static void resultDisplayControls() {
           "zero overlap became a failure, missing planned median, or a zero duration");
     check(![text containsString:@"999"] && ![text containsString:@"75.00"],
           "display used enqueue interval or actual-only sample selection");
+    check(![text containsString:@"タイムアウト後の解放"], "older report shows a timeout control it never ran");
+    NSMutableDictionary* withTimeout = [control mutableCopy];
+    for (NSArray* item in @[@[@"passed", @"確認済み"], @[@"failed", @"確認が必要"]]) {
+        withTimeout[@"timeout_lifetime"] = @{ @"schema": @1, @"status": item[0] };
+        check([SkyrimMetalPhoneContentionResultText(@{ @"schema": @5, @"contention_control": withTimeout })
+            containsString:[@"タイムアウト後の解放：" stringByAppendingString:item[1]]],
+            "timeout result was not displayed independently");
+    }
 
     NSArray* statuses = @[@"not_run", @"incomplete", @"stopped", @"unsupported", @"failed"];
     NSArray* labels = @[@"未実施", @"未完了", @"途中で停止", @"この環境では未対応", @"確認が必要な結果"];

@@ -592,6 +592,16 @@ request. That is not an actual compiler timeout, cancellation or production
 MoltenVK lifetime test. Priority propagation and compiler-service contention
 under game load remain outside this fixture.
 
+The separate iPhone comparison runs a manual-reference-counted Metal 4 check
+after the 32 scheduling trials and two rejection controls. The JSON field
+`contention_control.timeout_lifetime` records a 20 ms caller deadline, release
+of the caller's request reference before the callback publishes, and exactly
+one task retirement on a separate worker. The gate delays result publication
+regardless of compiler speed. The check has a 15 s observation budget and
+leaves timed comparisons and their source identities unchanged. The Mac test
+exercises the same gate with the legacy asynchronous library API. Confirm the
+Metal 4 task join with the iPhone result.
+
 `--probe-library-factory` is a separate opt-in diagnostic, run after the normal
 comparison (including an unsupported result). It records the default device,
 available device names/families, factory selector, and whether the factory can

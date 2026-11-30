@@ -120,6 +120,17 @@ int main(int argc, const char* argv[]) {
                                 errorControl(device.get(), nil, base.get(), false, epoch, errors);
                                 check([errors count] == 1 && [errors[0][@"expected_rejection_verified"] boolValue] &&
                                       [errors[0][@"callback_pool_exited"] boolValue], "retained compiler error control failed");
+                                NSMutableDictionary* timeout = [NSMutableDictionary dictionary];
+                                runTimeoutControl(device.get(), nil, base.get(), false, timeout);
+                                check([timeout[@"status"] isEqual:@"passed"] && [timeout[@"caller_timed_out"] boolValue] &&
+                                      [timeout[@"worker_only_retirement"] boolValue] && ![timeout[@"metal4_task_joined"] boolValue],
+                                      "real legacy late callback did not retire on the worker");
+                                check([timeout[@"callbacks"] intValue] == 1 && [timeout[@"publications"] intValue] == 1 &&
+                                      [timeout[@"retirements"] intValue] == 1 &&
+                                      [timeout[@"caller_deadline_ns"] unsignedLongLongValue] <= [timeout[@"caller_released_request_ns"] unsignedLongLongValue] &&
+                                      [timeout[@"caller_released_request_ns"] unsignedLongLongValue] < [timeout[@"publication_ns"] unsignedLongLongValue] &&
+                                      [timeout[@"publication_ns"] unsignedLongLongValue] <= [timeout[@"retirement_ns"] unsignedLongLongValue],
+                                      "timeout deadline, handoff, callback or retirement evidence mismatch");
                                 // A stop between requests drains the one already
                                 // submitted, then leaves GPU validation explicit.
                                 NSMutableArray* partial = [NSMutableArray array];
@@ -176,7 +187,8 @@ int main(int argc, const char* argv[]) {
                                     @"mac_legacy_mrc_verified": @YES, @"device_name": device.get().name ?: @"",
                                     @"base_source_sha256": BaseSHA, @"input_sha256": sha(input.data(), sizeof(input)),
                                     @"options": optionRecord(), @"options_sha256": optionSHA(),
-                                    @"trials": trials, @"error_controls": errors, @"partial_stop": partial } retain];
+                                    @"trials": trials, @"error_controls": errors, @"legacy_timeout": timeout,
+                                    @"partial_stop": partial } retain];
                             } catch (const std::exception& e) {
                                 workerFailure = [[NSString stringWithUTF8String:e.what()] retain];
                             } catch (...) { workerFailure = [@"unknown native worker exception" retain]; }

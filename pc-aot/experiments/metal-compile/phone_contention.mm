@@ -69,8 +69,8 @@ private:
 
 class Queue {
 public:
-    explicit Queue(qos_class_t qos) {
-        value_ = dispatch_queue_create("authored.metal.contention.submit",
+    explicit Queue(qos_class_t qos, const char* label = "authored.metal.contention.submit") {
+        value_ = dispatch_queue_create(label,
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qos, 0));
         require(value_ != nullptr, "submission queue allocation failed");
     }
@@ -199,12 +199,22 @@ struct Inputs {
     }
     ~Inputs() { ++lifetime->destroyed; }
 };
+struct TimeoutObservation {
+    Clock::time_point safetyDeadline;
+    uint64_t handedOffAt = 0, publishedAt = 0, retiredAt = 0;
+    Clock::time_point workerFinishedAt{};
+    unsigned publications = 0, retirements = 0;
+    bool callbackOnRetirementQueue = false, joined = false;
+    std::string workerFailure;
+};
+static char timeoutRetirementQueueKey;
 struct State {
     std::mutex mutex;
     std::condition_variable changed;
     Held<id<MTLLibrary>> library;
     Held<NSError*> error;
     std::string failure;
+    std::unique_ptr<TimeoutObservation> timeout;
     unsigned callbacks = 0;
     bool launchDone = false, callbackBodyDone = false, launchFailed = false;
     qos_class_t actualSubmissionQoS = QOS_CLASS_UNSPECIFIED;
@@ -264,10 +274,20 @@ public:
                                     try {
                                         Held<id<MTLLibrary>> keptLibrary(library);
                                         Held<NSError*> keptError(error);
-                                        std::lock_guard<std::mutex> lock(data->mutex);
+                                        std::unique_lock<std::mutex> lock(data->mutex);
                                         ++data->callbacks;
                                         if (data->callbacks == 1) {
                                             data->callbackEnter = entered;
+                                            if (auto* gate = data->timeout.get()) {
+                                                gate->callbackOnRetirementQueue =
+                                                    dispatch_get_specific(&timeoutRetirementQueueKey) != nullptr;
+                                                require(data->changed.wait_until(lock, gate->safetyDeadline,
+                                                    [&] { return gate->handedOffAt != 0; }),
+                                                    "callback publication gate did not open");
+                                                require(Clock::now() < gate->safetyDeadline, "callback exceeded safety deadline");
+                                                ++gate->publications;
+                                                gate->publishedAt = ns(epoch);
+                                            }
                                             data->library = std::move(keptLibrary);
                                             data->error = std::move(keptError);
                                         } else data->failure = "duplicate compiler callback";
@@ -374,9 +394,8 @@ public:
     }
 };
 
-// A thrown join is outside the successful Metal task contract. Retain at most
-// the current trial's three owners for process lifetime and refuse every later
-// run. One active suite plus a fixed-size quarantine prevents unbounded growth.
+// If task retirement cannot be confirmed, retain at most the current trial's
+// three owners for process lifetime and refuse every later run.
 struct SessionSafety {
     std::mutex mutex;
     bool active = false, disabled = false;
@@ -388,7 +407,7 @@ class RunLease {
 public:
     explicit RunLease(SessionSafety& state) : state_(state) {
         std::lock_guard<std::mutex> lock(state_.mutex);
-        require(!state_.disabled, "contention session disabled after exceptional task join; restart app");
+        require(!state_.disabled, "contention session disabled after unconfirmed task retirement; restart app");
         require(!state_.active, "another contention run is already active");
         state_.active = true;
     }
@@ -406,6 +425,129 @@ static void retainFailedJoin(SessionSafety& safety, const std::shared_ptr<Reques
     // cannot be a fourth distinct owner after the session is disabled.
     if (safety.pendingCount >= safety.pending.size()) std::terminate();
     safety.pending[safety.pendingCount++] = value;
+}
+
+// This separate control uses the same real asynchronous callback as the normal
+// trials. It delays publication, not compilation, so an OS cache hit can still
+// exercise the timeout. Neither the callback nor the waiting caller owns a join.
+constexpr auto CallerDeadline = std::chrono::milliseconds(20);
+constexpr auto TimeoutSafetyBudget = std::chrono::seconds(15);
+constexpr uint32_t TimeoutSalt = 0x816cca50u;
+
+static void retireTimeoutRequest(const std::shared_ptr<Request>& request) {
+    auto& state = *request->state;
+    auto& gate = *state.timeout;
+    std::string failure;
+    @autoreleasepool {
+        @try {
+            try {
+                require(dispatch_get_specific(&timeoutRetirementQueueKey) != nullptr,
+                        "timeout retirement ran outside its worker queue");
+                {
+                    std::unique_lock<std::mutex> lock(state.mutex);
+                    require(state.changed.wait_until(lock, gate.safetyDeadline, [&] {
+                        return state.launchDone && (state.callbackBodyDone || state.launchFailed);
+                    }), "compiler launch or completion did not reach the retirement worker");
+                    require(Clock::now() < gate.safetyDeadline, "worker did not reach Metal task join within safety budget");
+                }
+                // The callback and launch predicates are now true. Metal's task
+                // join itself has no deadline and must never run on the caller.
+                request->drain();
+                request->verify();
+                Held<id<MTLLibrary>> library;
+                Held<NSError*> diagnostic;
+                {
+                    std::lock_guard<std::mutex> lock(state.mutex);
+                    library = std::move(state.library);
+                    diagnostic = std::move(state.error);
+                }
+                const bool resultVerified = !diagnostic.get() &&
+                    [library.get().functionNames containsObject:@"phone_contention_kernel"];
+                request->releaseAdapterOwners();
+                library.reset();
+                diagnostic.reset();
+                {
+                    std::lock_guard<std::mutex> lock(state.mutex);
+                    ++gate.retirements;
+                    gate.joined = request->joined;
+                    gate.retiredAt = ns(request->origin);
+                    require(resultVerified && gate.publications == 1 && !gate.callbackOnRetirementQueue,
+                            "late callback did not publish exactly one successful result");
+                }
+            } catch (const std::exception& e) { failure = e.what(); }
+            catch (...) { failure = "timeout worker native exception"; }
+        } @catch (NSException* e) { failure = e.name.UTF8String ?: "timeout worker Objective-C exception"; }
+    }
+    if (!request->released) retainFailedJoin(sessionSafety(), request);
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        gate.workerFailure = std::move(failure);
+        gate.workerFinishedAt = Clock::now();
+    }
+    state.changed.notify_all();
+}
+
+[[maybe_unused]] static void runTimeoutControl(id<MTLDevice> device, Compiler compiler, NSString* base,
+                                              bool metal4, NSMutableDictionary* report) {
+    const auto origin = Clock::now();
+    NSString* source = sourceFor(base, TimeoutSalt);
+    report[@"source_sha256"] = stringSHA(source);
+    auto request = std::make_shared<Request>(device, compiler, source, metal4, origin);
+    const std::weak_ptr<Request> pending = request;
+    const auto state = request->state;
+    state->timeout = std::make_unique<TimeoutObservation>();
+    auto& gate = *state->timeout;
+    Queue submit(QOS_CLASS_USER_INITIATED);
+    Queue retire(QOS_CLASS_USER_INITIATED, "authored.metal.contention.timeout.retire");
+    dispatch_queue_set_specific(retire.get(), &timeoutRetirementQueueKey, &timeoutRetirementQueueKey, nullptr);
+
+    const auto callerDeadline = Clock::now() + CallerDeadline;
+    const auto deadlineNs = std::chrono::duration_cast<std::chrono::nanoseconds>(callerDeadline - origin).count();
+    gate.safetyDeadline = callerDeadline + TimeoutSafetyBudget;
+    request->start(submit.get());
+    dispatch_async(retire.get(), ^{ retireTimeoutRequest(request); });
+
+    std::unique_lock<std::mutex> lock(state->mutex);
+    const bool completedBeforeDeadline = state->changed.wait_until(lock, callerDeadline, [&] {
+        return gate.publications != 0 || state->launchFailed;
+    });
+    const bool timedOut = !completedBeforeDeadline && gate.retirements == 0;
+    request.reset();
+    gate.handedOffAt = ns(origin);
+    state->changed.notify_all();
+    const bool finished = state->changed.wait_until(lock, gate.safetyDeadline, [&] {
+        return gate.workerFinishedAt != Clock::time_point{};
+    }) && gate.workerFinishedAt <= gate.safetyDeadline;
+    report[@"caller_timed_out"] = @(timedOut);
+    report[@"caller_deadline_ns"] = @(deadlineNs);
+    report[@"caller_released_request_ns"] = @(gate.handedOffAt);
+    report[@"callback_enter_ns"] = @(state->callbackEnter);
+    report[@"publication_ns"] = @(gate.publishedAt);
+    report[@"retirement_ns"] = @(gate.retiredAt);
+    report[@"publications"] = @(gate.publications);
+    report[@"retirements"] = @(gate.retirements);
+    report[@"callbacks"] = @(state->callbacks);
+    report[@"worker_finished"] = @(finished);
+    report[@"metal4_task_joined"] = @(metal4 && gate.joined);
+    report[@"worker_only_retirement"] = @(gate.retirements == 1 && !gate.callbackOnRetirementQueue);
+    const bool ordered = timedOut && uint64_t(deadlineNs) <= gate.handedOffAt &&
+        gate.handedOffAt < gate.publishedAt && gate.publishedAt <= gate.retiredAt;
+    const bool passed = finished && ordered && state->failure.empty() && gate.workerFailure.empty() &&
+        state->callbacks == 1 && gate.publications == 1 && gate.retirements == 1 &&
+        !gate.callbackOnRetirementQueue && gate.joined == metal4;
+    if (!passed) {
+        const auto& failure = state->failure.empty() ? gate.workerFailure : state->failure;
+        report[@"failure"] = !finished ? @"retirement worker did not return within safety budget" :
+            failure.empty() ? @"timeout lifetime invariants failed" : bounded([NSString stringWithUTF8String:failure.c_str()]);
+    }
+    lock.unlock();
+    // A non-returning framework join cannot be cancelled safely. The caller can
+    // report failure; the worker still owns the task. Keep that one owner and
+    // refuse another run instead of starting unbounded outstanding requests.
+    if (!finished) {
+        if (const auto owner = pending.lock()) retainFailedJoin(sessionSafety(), owner);
+    }
+    report[@"status"] = passed ? @"passed" : @"failed";
 }
 
 // Every request goes into this worker-owned set BEFORE submission. Exceptions or
@@ -708,6 +850,11 @@ static void runSuite(NSMutableDictionary* report, NSString* path, BOOL metal4Fir
                          report[@"error_controls"]);
         }
         checkpoint(continued);
+        auto* timeout = [NSMutableDictionary dictionaryWithDictionary:report[@"timeout_lifetime"]];
+        report[@"timeout_lifetime"] = timeout;
+        timeout[@"status"] = @"running";
+        runTimeoutControl(device.get(), compiler.get(), base.get(), true, timeout);
+        checkpoint(continued);
         report[@"status"] = @"passed";
         report[@"physical_iphone_verified"] = @YES;
         report[@"authored_gpu_outputs_verified"] = @YES;
@@ -738,6 +885,12 @@ NSDictionary* SkyrimMetalRunPhoneContention(NSString* path, BOOL metal4First, BO
             @"condition_ids": @[@"legacy_idle", @"legacy_contended", @"metal4_idle", @"metal4_contended"],
             @"planned_distinct_normal_sources_verified": @NO, @"all_96_normal_source_identities_distinct": @NO,
             @"trials": [NSMutableArray array], @"error_controls": [NSMutableArray array],
+            @"timeout_lifetime": @{
+                @"schema": @1, @"status": @"not_run", @"scope": @"authored_mrc_metal4_async_publication",
+                @"caller_wait_ms": @(CallerDeadline.count()),
+                @"worker_observation_budget_ms": @(std::chrono::duration_cast<std::chrono::milliseconds>(TimeoutSafetyBudget).count()),
+                @"controlled_publication_delay": @YES, @"measures_compiler_timeout": @NO,
+            },
             @"environment_before": environment(), @"physical_iphone_verified": @NO,
             @"authored_gpu_outputs_verified": @NO, @"mrc_async_lifetime_verified": @NO,
             @"metal4_task_lifetime_verified": @NO, @"production_moltenvk_lifetime_verified": @NO,
@@ -753,7 +906,7 @@ NSDictionary* SkyrimMetalRunPhoneContention(NSString* path, BOOL metal4First, BO
             @"comparison_scope": @"eight_blocks_of_four_conditions; eight_observations_each; fixed_kernel_options_input_with_distinct_semantic_salts; no_exact_source_crossover",
             @"order_scope": @"Williams_0_1_3_2_plus_block_mod4; backend_bit_swapped_for_alternate_panel; positions_and_source_lanes_balanced; inter_block_carryover_not_controlled",
             @"ownership_scope": @"manual_reference_counting; copied_inputs; retained_callback_results; adopted_task; worker_drain_before_adapter_release",
-            @"exceptional_join_policy": @"disable_process_session_and_retain_at_most_three_owners; further_runs_refused_until_app_restart",
+            @"exceptional_join_policy": @"disable_process_session_on_unconfirmed_retirement_and_retain_at_most_three_owners; further_runs_refused_until_app_restart",
             @"readback_scope": @"legacy_compute_PSO_and_command_after_all_trial_compilations; not_full_Metal4_rendering",
             @"limits": @"different_semantic_banks_can_have_different_cost; cache_and_time_order_not_eliminated; callbacks_may_finish_before_urgent; started_work_not_cancelled; no_completion_deadline"
         }];
@@ -773,6 +926,8 @@ NSDictionary* SkyrimMetalRunPhoneContention(NSString* path, BOOL metal4First, BO
         }
         for (NSMutableDictionary* control in report[@"error_controls"])
             if ([control[@"status"] isEqual:@"running"]) control[@"status"] = report[@"status"];
+        if ([report[@"timeout_lifetime"][@"status"] isEqual:@"running"])
+            report[@"timeout_lifetime"][@"status"] = report[@"status"];
         {
             auto& safety = sessionSafety();
             std::lock_guard<std::mutex> lock(safety.mutex);
