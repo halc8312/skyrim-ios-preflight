@@ -32,7 +32,8 @@ class ClassicSkyUITrialTests(unittest.TestCase):
         manager = (PORT / "mod_manager.m").read_text(encoding="utf-8")
         states = between(manager, "typedef enum {\n    HeelLaunchUnknown", "static HeelLaunchStatus heelLaunchStatus;")
         gate = function(manager, "static HeelLaunchStatus HighHeelPrerequisite(")
-        program = "#include <assert.h>\n#include <stdbool.h>\n" + states + gate + r'''
+        assets = function(manager, "static HeelLaunchStatus HighHeelAssetStatus(")
+        program = "#include <assert.h>\n#include <stdbool.h>\n" + states + gate + assets + r'''
 int main(void) {
     assert(HighHeelPrerequisite(false, false, false, true, true) == HeelLaunchOff);
     assert(HighHeelPrerequisite(true, true, false, true, true) == HeelLaunchSafeMode);
@@ -40,6 +41,9 @@ int main(void) {
     assert(HighHeelPrerequisite(true, false, false, false, true) == HeelLaunchSkyUI);
     assert(HighHeelPrerequisite(true, false, false, true, false) == HeelLaunchHooks);
     assert(HighHeelPrerequisite(true, false, false, true, true) == HeelLaunchPluginMissing);
+    assert(HighHeelAssetStatus(false, false) == HeelLaunchAssets);
+    assert(HighHeelAssetStatus(true, false) == HeelLaunchSettings);
+    assert(HighHeelAssetStatus(true, true) == HeelLaunchSetupFailed);
     return 0;
 }
 '''
@@ -88,6 +92,7 @@ int main(void) {
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include "mod_plugins.h"
 #include "mod_requirements.h"
 #include "PcGuestSkseTrial.h"
@@ -95,6 +100,7 @@ static BOOL launchWithoutMods, launchPluginListFailed, launchHasPackages, health
 static NSMutableDictionary *state, *launchSetup;
 static NSString *activeProfile, *originalGameDirectory, *packagesPath;
 static NSString *launchNotice, *profilePath, *modGamePath;
+static NSString *testBase;
 static NSArray<NSDictionary *> *launchPlugins, *modPlugins;
 static NSArray<NSString *> *launchPackageIds;
 static NSDictionary *frozenFeaturesProfile;
@@ -109,6 +115,8 @@ static NSString *StatePath(void) { return [profilePath stringByAppendingPathComp
 static NSString *LaunchPath(void) { return [profilePath stringByAppendingPathComponent:@"launch.json"]; }
 static NSString *PackageDir(NSString *pid) { return [packagesPath stringByAppendingPathComponent:pid]; }
 static NSDictionary *LoadPackage(NSString *pid) { (void)pid; return nil; }
+static NSString *Base(void) { return testBase; }
+static void EnsureState(void) { assert(state); }
 /* Other MOD features have their own tests. Observe the startup handoff here. */
 static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     assert([game isEqualToString:modGamePath]);
@@ -116,6 +124,10 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
 }
 #define L T
 ''' + between(manager, "static id MutableJSON(", "static BOOL IsBenchmarkProfile(")
+    + function(manager, "static BOOL ValidId(")
+    + function(manager, "static NSString *ProfileDir(")
+    + function(manager, "static NSMutableDictionary *CreateProfileFrom(")
+    + function(manager, "BOOL skyrim_mods_select_benchmark_for_next_launch(")
     + function(manager, "static BOOL AnyOn(")
     + function(manager, "static NSArray<NSString *> *DataRootsFor(")
     + function(manager, "static SkyrimSkyUIRequirements SkyUIRequirementsFor(")
@@ -171,6 +183,7 @@ static void start(NSString *game, int expected) {
 int main(int argc, char **argv) { @autoreleasepool {
     assert(argc == 2);
     NSString *root = [NSString stringWithUTF8String:argv[1]];
+    testBase = root;
     NSString *game = [root stringByAppendingPathComponent:@"Game"];
     originalGameDirectory = game;
     packagesPath = [root stringByAppendingPathComponent:@"Packages"];
@@ -186,6 +199,17 @@ int main(int argc, char **argv) { @autoreleasepool {
 
     NSMutableDictionary *running = [@{@"id":@"default"} mutableCopy];
     NSMutableDictionary *other = [@{@"id":@"second"} mutableCopy];
+    for (NSNumber *enabled in @[@NO, @YES]) {
+        state = [@{@"profiles":[NSMutableArray arrayWithObject:running], @"next":@"default"} mutableCopy];
+        activeProfile = @"default";
+        running[@"highHeelPlayerTrial"] = enabled;
+        assert(skyrim_mods_select_benchmark_for_next_launch());
+        NSMutableDictionary *benchmark = SelectedProfile();
+        assert([benchmark[@"highHeelPlayerTrial"] isEqual:enabled]);
+        running[@"highHeelPlayerTrial"] = nil;
+        assert(skyrim_mods_select_benchmark_for_next_launch() && SelectedProfile() == benchmark);
+        assert([benchmark[@"highHeelPlayerTrial"] isEqual:enabled]);
+    }
     state = [@{@"profiles":@[running, other], @"next":@"second"} mutableCopy];
     activeProfile = @"default";
     TrialHub *hub = [TrialHub new];

@@ -725,6 +725,11 @@ static HeelLaunchStatus HighHeelPrerequisite(bool requested, bool safeMode, bool
     return HeelLaunchPluginMissing;
 }
 
+static HeelLaunchStatus HighHeelAssetStatus(bool effectReady, bool stockSettings) {
+    if (!effectReady) return HeelLaunchAssets;
+    return stockSettings ? HeelLaunchSetupFailed : HeelLaunchSettings;
+}
+
 static uint32_t HighHeelPlayerTrialGroups(void) {
     return PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE | PC_GUEST_MOD_HOOK_VM_LIFECYCLE |
            PC_GUEST_MOD_HOOK_HIGHHEEL_TRANSFORM_REQUIRED | PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM;
@@ -817,10 +822,7 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
                     if (result == HIGHHEEL_IDENTITY_MATCH) observers |= heelGroups;
                     if (effectReady) observers |= PC_GUEST_MOD_HOOK_HIGHHEEL_EFFECT_OBSERVE;
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
-                    if (heelPlayerTrial) {
-                        heelLaunchStatus = !effectReady ? HeelLaunchAssets :
-                            !stockSettings ? HeelLaunchSettings : HeelLaunchSetupFailed;
-                    }
+                    if (heelPlayerTrial) heelLaunchStatus = HighHeelAssetStatus(effectReady, stockSettings);
                     if (heelPlayerTrial && effectReady && stockSettings && skyrim_highheel_scene_prepare_player_trial()) {
                         trialReady = skyrim_highheel_native_prepare(skyrim_highheel_scene_queue_player_update, NULL);
                         if (trialReady) observers |= heelTrialGroups;
