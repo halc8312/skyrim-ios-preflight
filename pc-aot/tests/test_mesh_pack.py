@@ -225,6 +225,24 @@ class MeshPackTests(unittest.TestCase):
                 self.assertFalse((d / 'out').exists())
                 self.assertFalse((d / 'outside.nif').exists())
 
+    def list_names(self, archive):
+        out = subprocess.run([str(self.cli), 'list', str(archive)], capture_output=True, text=True, timeout=30)
+        return out.returncode, out.stdout.split()
+
+    def test_a_dot_folder_is_the_archive_root_and_dot_dot_stays_rejected(self):
+        # Real archives (SkyUI.bsa) store root-level files in a folder named "."; the reader once rejected it,
+        # which made the launch check give up on every MOD list that contained SkyUI (build 49).
+        d = self.folder()
+        write_bsa(d / 'root.bsa', {'./readme.txt': b'a', 'interface/skyui/x.swf': b'b', 'meshes/a.nif': b'c'})
+        rc, lines = self.list_names(d / 'root.bsa')
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(sorted(lines[1:]), ['interface/skyui/x.swf', 'meshes/a.nif', 'readme.txt'])
+        for bad in ('../x.nif', 'meshes/../x.nif', 'meshes./x.nif', 'a /x.nif'):
+            with self.subTest(folder=bad):
+                write_bsa(d / 'bad.bsa', {bad: b'z'})
+                rc, lines = self.list_names(d / 'bad.bsa')
+                self.assertNotEqual(rc, 0, lines)
+
     def test_a_damaged_archive_is_a_setup_error(self):
         d = self.folder()
         (d / 'bad.bsa').write_bytes(b'BSA\0' + b'\x68\0\0\0' + b'\xff' * 60)

@@ -83,9 +83,13 @@ int skyrim_bsa_open(const char *path, SkyrimBsa **out) {
         const size_t len = t[pos++];
         if (len == 0 || pos + len > table_len) { free(t); skyrim_bsa_close(a); return -4; }
         const uint8_t *folder = t + pos;
-        if (folder[len - 1] || !valid_folder_name(folder, len - 1)) {
+        /* A folder named "." is how real archives (for example SkyUI.bsa) store root-level files. It adds
+         * no path part; ".." and every other name ending in a dot stay rejected. */
+        const int root = len == 2 && folder[0] == '.';
+        if (folder[len - 1] || (!root && !valid_folder_name(folder, len - 1))) {
             free(t); skyrim_bsa_close(a); return -4;
         }
+        const size_t prefix = root ? 1 : len;
         pos += len;
         for (uint32_t i = 0; i < count; ++i) {
             if (k >= nfiles || pos + 16 > table_len) { free(t); skyrim_bsa_close(a); return -4; }
@@ -99,8 +103,8 @@ int skyrim_bsa_open(const char *path, SkyrimBsa **out) {
             char *name = malloc(len + flen + 2);
             if (!name) { free(t); skyrim_bsa_close(a); return -1; }
             size_t w = 0;
-            for (size_t q = 0; q + 1 < len; ++q) name[w++] = folder[q] == '\\' ? '/' : (char)tolower(folder[q]);
-            if (len > 1) name[w++] = '/';
+            for (size_t q = 0; q + 1 < prefix; ++q) name[w++] = folder[q] == '\\' ? '/' : (char)tolower(folder[q]);
+            if (prefix > 1) name[w++] = '/';
             for (size_t q = 0; q < flen; ++q) name[w++] = (char)tolower(names[name_at + q]);
             name[w] = 0;
             name_at += flen + 1;
