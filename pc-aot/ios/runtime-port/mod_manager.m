@@ -37,6 +37,9 @@
 #include "inspect.h"
 #include "mod_requirements.h"
 #include "mod_features.h"
+#ifdef SKYRIM_IOS_ENB
+#include "enb_preset.h"
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 #include "PcGuestModHooksABI.h"
 #include "classic_vm_epoch.h"
@@ -875,12 +878,34 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
 }
 #endif
 
+#ifdef SKYRIM_IOS_ENB
+static void InspectLaunchEnb(NSArray<NSString *> *roots, BOOL firstIsOriginal) {
+    if (!skyrim_mobile_verbose()) return;
+    const bool blocked = launchWithoutMods || launchPluginListFailed;
+    const NSUInteger firstPackage = firstIsOriginal ? 1 : 0;
+    const size_t count = blocked ? 0 : roots.count - firstPackage;
+    const char **paths = count ? calloc(count, sizeof *paths) : NULL;
+    __attribute__((objc_precise_lifetime)) NSArray<NSString *> *packageRoots = roots;
+    for (size_t i = 0; paths && i < count; ++i)
+        paths[i] = packageRoots[firstPackage + i].fileSystemRepresentation;
+
+    char summary[160];
+    EnbLaunchStatus status = enb_preset_inspect_launch(paths, count, blocked, summary, sizeof summary);
+    free(paths);
+    fprintf(stderr, "IOS_ENB_LAUNCH schema=1 status=%u rendering=0\n", (unsigned)status);
+    if (status == ENB_LAUNCH_INSPECTED) fprintf(stderr, "%s\n", summary);
+}
+#endif
+
 /* Reasons: 0 enabled, 1 host implementation unavailable, 2 MOD not in the active packages, 3 safe mode or plugin list
  * failure, 4 the guest lacks the needed hook groups (rebuild it), 5 the MOD version could not be verified. */
 static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     NSMutableDictionary *enabledKeys = [NSMutableDictionary dictionary];
     BOOL firstIsOriginal;
     NSArray<NSString *> *roots = DataRootsFor(launchWithoutMods ? @[] : launchPackageIds, nil, &firstIsOriginal);
+#ifdef SKYRIM_IOS_ENB
+    InspectLaunchEnb(roots, firstIsOriginal);
+#endif
     SkyrimFeatureScan scan = FeatureScanRoots(roots, firstIsOriginal);
     uint32_t mask = 0;
     unsigned reasons[SKYRIM_FEATURE_COUNT];

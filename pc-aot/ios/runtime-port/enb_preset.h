@@ -4,6 +4,7 @@
  * and no game memory. The renderer (Codex) consumes EnbPlan and EnbVars.
  */
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include "enb_fx.h"
 #include "enb_ini.h"
@@ -33,7 +34,8 @@ typedef struct {
 } EnbPreset;
 
 const char *enb_effect_file(EnbEffect);
-/* Index of the last root that holds enbseries.ini (later roots win), or -1. */
+/* Index of the last root that holds enbseries.ini, or -1 if absent or unreadable.
+ * A higher-priority but unreadable candidate prevents selection of a lower one. */
 int enb_preset_find(const char *const *roots, size_t count);
 /* Read enbseries.ini and scan each effect file under root. 0, or an errno. Free with enb_preset_free. */
 int enb_preset_load(const char *root, EnbPreset *out);
@@ -79,6 +81,14 @@ float enb_adapt_step(float previous, float measured, float dt_seconds, float tim
 
 /* Cheap result line for the diagnostic: numbers only. */
 int enb_preset_diagnostic(const EnbPreset *, unsigned quality, char *out, size_t capacity);
+
+typedef enum {
+    ENB_LAUNCH_NO_PRESET, ENB_LAUNCH_INSPECTED, ENB_LAUNCH_UNREADABLE, ENB_LAUNCH_BLOCKED
+} EnbLaunchStatus;
+/* Inspect the winning enabled package for this launch. A blocked launch reads no preset.
+ * Only ENB_LAUNCH_INSPECTED writes an IOS_ENB summary. No render quality is selected. */
+EnbLaunchStatus enb_preset_inspect_launch(const char *const *roots, size_t count, bool blocked,
+                                          char *summary, size_t capacity);
 
 #ifdef __cplusplus
 }

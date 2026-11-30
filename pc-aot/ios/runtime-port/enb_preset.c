@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,14 +33,34 @@ static int regular_child(const char *dir, const char *name, char *out, size_t ca
     return skyrim_plugin_child_path(dir, name, out, capacity) == 1 && !lstat(out, &st) && S_ISREG(st.st_mode);
 }
 
-int enb_preset_find(const char *const *roots, size_t count) {
-    int found = -1;
-    for (size_t i = 0; roots && i < count; ++i)
-    {
+static int preset_index(const char *const *roots, size_t count, int *index) {
+    *index = -1;
+    if ((count && !roots) || count > INT_MAX) return EINVAL;
+    for (size_t i = count; i > 0;) {
+        const char *root = roots[--i];
+        struct stat st;
+        if (!root || !*root) return EINVAL;
+        if (lstat(root, &st)) {
+            if (errno == ENOENT) continue;
+            return errno;
+        }
+        if (!S_ISDIR(st.st_mode)) return ENOTDIR;
+        if (access(root, R_OK | X_OK)) return errno;
         char path[4096];
-        if (regular_child(roots[i], "enbseries.ini", path, sizeof path)) found = (int)i;
+        const int found = skyrim_plugin_child_path(root, "enbseries.ini", path, sizeof path);
+        if (found < 0) return EINVAL; /* Multiple case aliases or a path too long. */
+        if (!found) continue;
+        if (lstat(path, &st)) return errno;
+        if (!S_ISREG(st.st_mode)) return EINVAL;
+        *index = (int)i;
+        break;
     }
-    return found;
+    return 0;
+}
+
+int enb_preset_find(const char *const *roots, size_t count) {
+    int index;
+    return preset_index(roots, count, &index) ? -1 : index;
 }
 
 static int read_text(const char *path, char **text, size_t *length) {
@@ -218,4 +239,25 @@ int enb_preset_diagnostic(const EnbPreset *p, unsigned quality, char *out, size_
     }
     return snprintf(out, capacity, "IOS_ENB schema=1 ini=%u native_dll=%u files=%u usable=%u passes=%u unsupported_names=%u quality=%u",
                     p->has_ini ? 1u : 0u, p->has_native_dll ? 1u : 0u, present, usable, passes, unsupported, quality);
+}
+
+EnbLaunchStatus enb_preset_inspect_launch(const char *const *roots, size_t count, bool blocked,
+                                          char *summary, size_t capacity) {
+    if (summary && capacity) *summary = '\0';
+    if (blocked) return ENB_LAUNCH_BLOCKED;
+    if (!summary || !capacity) return ENB_LAUNCH_UNREADABLE;
+    int index;
+    if (preset_index(roots, count, &index)) return ENB_LAUNCH_UNREADABLE;
+    if (index < 0) return ENB_LAUNCH_NO_PRESET;
+    EnbPreset preset;
+    const int load_error = enb_preset_load(roots[index], &preset);
+    int length = -1;
+    if (!load_error && !preset.ini.issues)
+        length = enb_preset_diagnostic(&preset, 0, summary, capacity);
+    enb_preset_free(&preset);
+    if (length < 0 || (size_t)length >= capacity) {
+        *summary = '\0';
+        return ENB_LAUNCH_UNREADABLE;
+    }
+    return ENB_LAUNCH_INSPECTED;
 }

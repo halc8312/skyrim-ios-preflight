@@ -161,6 +161,28 @@ static void check_preset(const char *root) {
     assert(enb_preset_load("/nonexistent", &p) == ENOENT);
 }
 
+static void check_launch_inspection(const char *first, const char *winner, const char *without_ini,
+                                    const char *unsafe) {
+    char line[160];
+    const char *roots[] = {first, winner, without_ini};
+    assert(enb_preset_find(roots, 3) == 1);
+    assert(enb_preset_inspect_launch(roots, 3, false, line, sizeof line) == ENB_LAUNCH_INSPECTED);
+    assert(!strcmp(line, "IOS_ENB schema=1 ini=1 native_dll=0 files=1 usable=0 passes=0 unsupported_names=0 quality=0"));
+
+    /* Disabling the winning package in the profile lets the earlier preset win. */
+    roots[1] = without_ini;
+    assert(enb_preset_inspect_launch(roots, 2, false, line, sizeof line) == ENB_LAUNCH_INSPECTED);
+    assert(!strcmp(line, "IOS_ENB schema=1 ini=1 native_dll=1 files=5 usable=3 passes=3 unsupported_names=1 quality=0"));
+
+    assert(enb_preset_inspect_launch(roots + 1, 1, false, line, sizeof line) == ENB_LAUNCH_NO_PRESET && !line[0]);
+    roots[1] = unsafe;
+    assert(enb_preset_find(roots, 2) == -1);
+    assert(enb_preset_inspect_launch(roots, 2, false, line, sizeof line) == ENB_LAUNCH_UNREADABLE && !line[0]);
+    assert(enb_preset_inspect_launch(roots, 2, true, line, sizeof line) == ENB_LAUNCH_BLOCKED && !line[0]);
+    assert(enb_preset_inspect_launch(NULL, 1, true, line, sizeof line) == ENB_LAUNCH_BLOCKED && !line[0]);
+    assert(enb_preset_inspect_launch(roots, 1, false, line, 12) == ENB_LAUNCH_UNREADABLE && !line[0]);
+}
+
 static void check_governor(void) {
     EnbGovernor g;
     enb_governor_init(&g, 3, 3);
@@ -211,12 +233,13 @@ static void check_vars(void) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 5);
     check_ini();
     check_values();
     check_fx();
     check_lowering();
     check_preset(argv[1]);
+    check_launch_inspection(argv[1], argv[2], argv[3], argv[4]);
     check_governor();
     check_vars();
     return 0;

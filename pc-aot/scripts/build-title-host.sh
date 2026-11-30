@@ -10,6 +10,7 @@ DLL_PROBE="${SKYRIM_IOS_SKSE_DLL_PROBE-0}"
 SETTINGS_PROBE="${SKYRIM_IOS_CLASSIC_SETTINGS_PROBE-0}"
 MOD_HOOKS="${SKYRIM_IOS_MOD_HOOKS-0}"
 PAPYRUSUTIL="${SKYRIM_IOS_CLASSIC_PAPYRUSUTIL-0}"
+ENB="${SKYRIM_IOS_ENB-0}"
 case "$CLASSIC_SKSE" in
   0|1) ;;
   *) echo 'SKYRIM_IOS_CLASSIC_SKSE must be 0 or 1' >&2; exit 2 ;;
@@ -32,6 +33,11 @@ case "$PAPYRUSUTIL" in
   1) [[ "$CLASSIC_SKSE" == 1 && "$DLL_PROBE" == 1 && "$MOD_HOOKS" == 1 ]] ||
        { echo 'PapyrusUtil during play requires Classic SKSE, the DLL probe and the MOD hook interface' >&2; exit 2; } ;;
   *) echo 'SKYRIM_IOS_CLASSIC_PAPYRUSUTIL must be 0 or 1' >&2; exit 2 ;;
+esac
+case "$ENB" in
+  0) ;;
+  1) [[ "$CLASSIC_SKSE" == 1 ]] || { echo 'ENB preset diagnostics require SKYRIM_IOS_CLASSIC_SKSE=1' >&2; exit 2; } ;;
+  *) echo 'SKYRIM_IOS_ENB must be 0 or 1' >&2; exit 2 ;;
 esac
 # The MOD hook interface and the reviewed seam headers it reuses.
 MOD_HOOK_HEADERS=(ios/private-abi/PcGuestModHooksABI.h experiments/fuz-voice/lift_menu_seam.h
@@ -240,6 +246,7 @@ cmake -S ios/runtime-port -B "$RUN/build" -G 'Unix Makefiles' \
   "-DSKYRIM_IOS_CLASSIC_SETTINGS_PROBE=$SETTINGS_PROBE" \
   "-DSKYRIM_IOS_MOD_HOOKS=$MOD_HOOKS" \
   "-DSKYRIM_IOS_CLASSIC_PAPYRUSUTIL=$PAPYRUSUTIL" \
+  "-DSKYRIM_IOS_ENB=$ENB" \
   "-DSKYDREAM_SOURCE_DIR=$RUN/source" \
   "-DSKYRIM_IOS_RUNTIME_OVERLAY_DIR=$RUN/overlay/runtime" \
   "-DSKYRIM_IOS_BINDING_SOURCES=$ROOT/ios/private-abi/pc_guest_host.c" \
@@ -337,7 +344,7 @@ if [[ "$MOD_HOOKS" == 1 ]]; then
   cp "${MOD_HOOK_HEADERS[@]}" "$RUN/artifacts/"
 fi
 ditto -c -k --keepParent "$APP" "$RUN/artifacts/SkyrimIOS-public-host.zip"
-python3 - "$RUN/artifacts" "$APP/Info.plist" "$CLASSIC_SKSE" "$DLL_PROBE" "$MOD_HOOKS" "$PAPYRUSUTIL" <<'PY'
+python3 - "$RUN/artifacts" "$APP/Info.plist" "$CLASSIC_SKSE" "$DLL_PROBE" "$MOD_HOOKS" "$PAPYRUSUTIL" "$ENB" <<'PY'
 from pathlib import Path
 import hashlib, json, os, plistlib, sys
 out=Path(sys.argv[1]); app=out/'SkyrimIOS-public-host.zip'
@@ -365,6 +372,8 @@ if hooks:
     result['mod_hooks_abi'] = 1
 if sys.argv[6] == '1':
     result['classic_papyrusutil'] = True
+if sys.argv[7] == '1':
+    result['enb_preset_diagnostics'] = True
 (out/'result.json').write_text(json.dumps(result,indent=2)+'\n')
 PY
 echo 'Public host built; local private-framework assembly and signing still required.'

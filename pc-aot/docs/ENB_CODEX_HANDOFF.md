@@ -4,9 +4,19 @@
 
 ## 1. いまの状態
 
-2026-11-24に、上記の試作を第一弾の現行ソースへ取り込みました。既存のMODの対応状況と診断項目を維持し、Classic機能を含むホストでは `enbseries.ini` を検出します。`IOS_ENB` はレポートツールと診断書式の試験で確認しました。アプリ起動時の出力は描画への接続時に追加します。
+### 起動時のプリセット診断（2026-12-01）
 
-取り込み後、Windows上のUbuntu（WSL）で、GCCによるENBの解析とレポート3件、MOD機能検出10件、診断データの検証2件が合格しました。D3D9の画素試験は、上流のLinuxで17件が合格しています。今回の環境にはその試験用バイナリとApple SDKがなく、画素試験の再実行、Foundationの送信試験、iPhoneでの描画確認は保留です。
+`SKYRIM_IOS_CLASSIC_SKSE=1 SKYRIM_IOS_ENB=1 scripts/build-title-host.sh` で、ホストのビルド対象に試作の実行器・ランタイム・D3D9シェーダーコンパイラを加えます。`SKYRIM_IOS_ENB` は既定でオフです。この構成でアプリの詳細診断を有効にすると、起動時に確定したプロファイルの有効なMODから最優先の `Data/enbseries.ini` を探します。元のゲームのDataは候補に含めません。試す入力は通常のMOD取り込みが認識するDataパッケージにまとめます。ENBファイルのみのアーカイブを取り込む専用経路はまだありません。
+
+`IOS_ENB_LAUNCH` の `status` は、0が未検出、1が読み取り、2が候補の読み取り不可、3がMODなしの起動またはプラグイン一覧の確認失敗です。1の場合、既存の `IOS_ENB` にエフェクトファイル数・描画パス数などを記録します。`usable` は構造解析を通った数を示します。`rendering=0` はこの構成での固定値です。描画、プリセット内のDLL読み込み、ゲーム内時刻・天候・深度取得は行いません。
+
+自作データで選択順、リンク拒否、セーフモード、診断書式を検証しました。固定DXVKとvkd3d-shader 2.0を使ったソフトウェアVulkan描画の17件も再実行しました。実プリセット、Apple SDKでのこの構成のビルド、iPhoneは未確認です。
+
+### 既存の描画試作
+
+2026-11-24に、単体で動く描画試作をMOD第一弾のソースへ取り込みました。既存のMODの対応状況と診断項目を維持し、Classic機能を含むホストでは `enbseries.ini` を検出します。`IOS_ENB` はレポートツールと診断書式の試験で確認しました。当時はアプリ起動時の出力は未実装でした。
+
+取り込み後、Windows上のUbuntu（WSL）で、GCCによるENBの解析とレポート3件、MOD機能検出10件、診断データの検証2件が合格しました。D3D9の画素試験は、上流のLinuxで17件が合格しています。2026-11-24の環境で試験用バイナリとApple SDKが必要だった項目は保留しました。画素試験は2026-12-01に再実行しました。
 
 **iPhoneでENBはまだ効きません**（アプリへの接続が未完了）。ただし、`.fx` を実際に実行して画素を検証するところまでは、Linux（ネイティブDXVK＋ソフトウェアVulkan＋vkd3d-shader 2.0）で実装・検証済みです。
 
@@ -16,8 +26,9 @@
 | `.fx` のロワリング（technique・pass・サンプラー・`RenderTarget` 状態・テクスチャ宣言を取り出し、vkd3d-shaderに渡せるHLSLにする） | 実装・試験済み | `enb_fx.c` の `enb_fx_lower` |
 | passの実行（D3D9の公開インターフェース経由）：シェーダー作成、定数表（CTAB）からの定数・サンプラーの結び付け、HLSLの初期値、複数pass、縮小した中間画像、名前付き `RenderTarget<N>`、状態の保存と復元、シーン内での呼び出し拒否 | 実装。**ネイティブDXVK＋lavapipe上で、全画素をCPUの値と比較して合格** | `enb_exec.{h,cpp}`、`experiments/enb-exec` |
 | プリセット全体の実行：ini値のUI変数への反映、`#include` の展開、ENB変数、TextureBloom/Lens/Adaptationの受け渡し、品質ごとの縮小、省いた段の中立画像、効果単位の無効化 | 実装。同上のデバイスで合格（17件） | `enb_runtime.{h,cpp}` |
-| 起動時の選択・固定、`SKYRIM_IOS_ENB`、アプリのPresent経路への接続、ゲームの時刻・天候・室内の取得、HUD直前の位置 | **未実装**（Apple SDK・固定版生成物が必要） | — |
-| シェーダーコンパイル関数（`EnbEffectExec::Compile`） | `ps_3_0` と `vs_3_0` に対応する共通関数を実装。テスト用の実行経路から呼び出し。iOSホストへの接続は未実装 | `enb_shader_compile.{h,cpp}`、`tests/test_enb_exec.py` |
+| 起動時の選択、`SKYRIM_IOS_ENB` | 診断用に実装。Apple SDK未確認 | `mod_manager.m`、`enb_preset.c` |
+| アプリのPresent経路への接続、ゲームの時刻・天候・室内の取得、HUD直前の位置 | **未実装**（Apple SDK・固定版生成物が必要） | — |
+| シェーダーコンパイル関数（`EnbEffectExec::Compile`） | `ps_2_0` など既存のD3D9プロファイルに対応する共通関数を実装。単体試験で使用し、iOSホストはオプションでコンパイル対象に含める | `enb_shader_compile.{h,cpp}`、`tests/test_enb_exec.py` |
 | 深度（TextureDepth）の供給、ブルーム・順応・レンズの**内部の計算**（ENB本体が行う部分） | 未実装。現状は、プリセットの `enbbloom.fx` などが書く内容をそのまま実行するだけ。ENB本体固有の処理は再現していない | — |
 
 検証の範囲：Linuxのソフトウェア描画での画素の計算と状態の扱い。Apple GPUの速度、MoltenVKの出力、実際のプリセットは未確認です。
@@ -45,11 +56,11 @@ python3 scripts/enb_report.py /path/to/preset-a /path/to/preset-b ...
 
 再現手順は `experiments/enb-exec/README.md`。再利用できるもの：`enb_runtime`（プリセット全体）、`enb_exec`（pass実行）、`experiments/d3d9-present-grade`（最終画像への色調処理。`codex/first-wave-apple-check`）。
 
-1. **コンパイル関数**：`enb_compile_sm3` を `EnbEffectExec::Compile` として渡す。共通関数は `vkd3d_shader_compile` にHLSL、プロファイル、エントリポイントを渡し、D3D9のバイトコードを返す。
-2. **ビルドの選択**：`SKYRIM_IOS_ENB`（既定OFF）を `CMakeLists.txt` と `scripts/build-title-host.sh` に追加し、`enb_exec.cpp`、`enb_runtime.cpp`、`enb_shader_compile.cpp` をホストへ加える。オフのときの出力と画素は変えない。
-3. **起動時の固定**：`mod_manager.m` の `FreezeFeatures` と同じ仕組みでプロファイルのENBを選択・固定する（`SKYRIM_FEATURE_ENB` の `implemented` を1に）。`enb_preset_find` で勝者のDataルートを決める。`IOS_ENB` を出力する。
-4. **実行位置**：DXVKのPresent経路（present-gradeと同じ位置）で、フレームを読めるテクスチャへ複製（MSAAは解決）して `EnbRuntime::run` を呼ぶ。HUD直前の位置は固定版生成物から特定する（特定するまではHUD込みの画像に掛ける）。`EnbRuntime::release` はデバイスのリセット前に呼ぶ。
-5. **ゲームの状態**：時刻・天候・室内を固定版生成物から特定して `EnbRuntime::setGameState` に渡す（特定できない間は固定値か端末の時刻で近似し、診断で示す）。
+1. **コンパイル関数**：`enb_compile_d3d9` を `EnbEffectExec::Compile` として渡す。共通関数は `vkd3d_shader_compile` にHLSL、プロファイル、エントリポイントを渡し、D3D9のバイトコードを返す。
+2. **ビルドの選択**：2026-12-01に診断用として実装済み。Apple SDKのビルド確認を行う。
+3. **起動時の固定**：2026-12-01に対象プリセットの選択・診断まで実装済み。描画対応を完了した時点で `SKYRIM_FEATURE_ENB` の `implemented` を1にする。
+4. **実行位置**：固定版の生成物から、HUD直前かつD3D9状態の保存・復元を行える地点を特定する。フレームを読み取り用の別テクスチャに複製（MSAAは解決）して `EnbRuntime::run` を呼ぶ。現行のpresent-gradeはVulkanのブリッター内で動く。D3D9のシーン開始や状態変更を伴うこの実行器には、D3D9を呼べる外側の地点が必要。`EnbRuntime::release` はデバイスのリセット前に呼ぶ。
+5. **ゲームの状態**：時刻・天候・室内を固定版生成物から特定して `EnbRuntime::setGameState` に渡す。取得できない状態を必要とする効果は保留し、診断に記録する。
 6. **品質の自動調整**：`IOS_PERF` のフレーム時間と端末の発熱を `enb_governor_update` に渡し、返された品質を `run` に渡す。目標フレーム時間は約33.3 ms。
 7. **深度**：深度を使う効果のため、`setDepth` に読めるテクスチャを渡す（RESZ／INTZ、確認済みの手順は `d3d9-postprocess` を参照）。
 8. **ENB本体固有の処理**：所有者のプリセットが前提とする、ブルーム・順応・レンズ・被写界深度の本体側の計算が必要かを、`enb_report.py` と実機の見た目で判断する。

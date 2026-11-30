@@ -37,6 +37,15 @@ class EnbTests(unittest.TestCase):
             for name, body in {"enbeffect.fx": MAIN_FX, "ENBBLOOM.FX": BLOOM_FX, "enblens.fx": LENS_FX,
                                "enbdepthoffield.fx": DOF_FX, "enbeffectpostpass.fx": POST_FX}.items():
                 (root / "ENBSeries" / name).write_text(body)
+            winner = Path(tmp) / "higher-priority"
+            (winner / "enbseries").mkdir(parents=True)
+            (winner / "enbseries.ini").write_text("[EFFECT]\nEnableEffect=false\n")
+            (winner / "enbseries" / "enbeffect.fx").write_text(MAIN_FX)
+            without_ini = Path(tmp) / "other-package"
+            without_ini.mkdir()
+            unsafe = Path(tmp) / "linked-preset"
+            unsafe.mkdir()
+            (unsafe / "enbseries.ini").symlink_to(winner / "enbseries.ini")
             cc = os.environ.get("CC", "cc")
             flags = [cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", "-g", "-I", str(PORT)]
             if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
@@ -44,7 +53,7 @@ class EnbTests(unittest.TestCase):
             binary = Path(tmp) / "enb"
             subprocess.run([*flags, ROOT / "tests/native/test_enb.c", *(PORT / n for n in (
                 "enb_ini.c", "enb_fx.c", "enb_preset.c", "mod_plugins.c")), "-lm", "-o", binary], check=True)
-            subprocess.run([binary, root], check=True, timeout=60)
+            subprocess.run([binary, root, winner, without_ini, unsafe], check=True, timeout=60)
 
     def test_links_are_not_followed(self):
         with tempfile.TemporaryDirectory() as tmp:
