@@ -600,7 +600,11 @@ one task retirement on a separate worker. The gate delays result publication
 regardless of compiler speed. The check has a 15 s observation budget and
 leaves timed comparisons and their source identities unchanged. The Mac test
 exercises the same gate with the legacy asynchronous library API. Confirm the
-Metal 4 task join with the iPhone result.
+Metal 4 task join with the iPhone result. The existing timing status and task
+lifetime flags cover the normal trials and compiler rejection controls. Use
+`metal4_timeout_lifetime_verified` and `contention_control.timeout_lifetime`
+for the independent timeout verdict, including when the timing data is valid
+but the timeout check failed.
 
 `--probe-library-factory` is a separate opt-in diagnostic, run after the normal
 comparison (including an unsupported result). It records the default device,

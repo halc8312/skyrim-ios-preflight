@@ -99,7 +99,8 @@ int main(int argc, const char* argv[]) {
                                       "unsupported panel metadata fabricated completed identities");
                                 for (NSDictionary* record in @[stopped, unsupported]) {
                                     check(![record[@"physical_iphone_verified"] boolValue] &&
-                                          ![record[@"mrc_async_lifetime_verified"] boolValue], "boundary fabricated device validation");
+                                          ![record[@"mrc_async_lifetime_verified"] boolValue] &&
+                                          ![record[@"timeout_lifetime_verified"] boolValue], "boundary fabricated device validation");
                                     check([NSJSONSerialization isValidJSONObject:record], "boundary report is invalid JSON");
                                 }
                                 auto device = Held<id<MTLDevice>>::adopt(MTLCreateSystemDefaultDevice());

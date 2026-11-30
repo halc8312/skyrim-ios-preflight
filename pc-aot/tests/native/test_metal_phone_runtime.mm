@@ -15,7 +15,7 @@ static void unverified(NSDictionary* report) {
             @"metal4_async_adapter_verified", @"physical_iphone_verified",
             @"full_metal4_verified", @"game_rendering_verified",
             @"performance_improvement_verified", @"cold_os_cache_verified",
-            @"serial_comparison_verified", @"contention_control_verified",
+            @"serial_comparison_verified", @"contention_control_verified", @"metal4_timeout_lifetime_verified",
             @"parallel_compilation_verified", @"mrc_lifetime_verified"])
         check([report[key] isEqual:@NO], "non-device control promoted verified evidence");
     check([NSJSONSerialization isValidJSONObject:report], "report is not JSON serializable");
@@ -131,10 +131,14 @@ static void resultDisplayControls() {
     NSMutableDictionary* withTimeout = [control mutableCopy];
     for (NSArray* item in @[@[@"passed", @"確認済み"], @[@"failed", @"確認が必要"]]) {
         withTimeout[@"timeout_lifetime"] = @{ @"schema": @1, @"status": item[0] };
+        withTimeout[@"timeout_lifetime_verified"] = @([item[0] isEqual:@"passed"]);
         check([SkyrimMetalPhoneContentionResultText(@{ @"schema": @5, @"contention_control": withTimeout })
             containsString:[@"タイムアウト後の解放：" stringByAppendingString:item[1]]],
             "timeout result was not displayed independently");
     }
+    withTimeout[@"timeout_lifetime"] = @{ @"schema": @1, @"status": @"passed" };
+    check([SkyrimMetalPhoneContentionResultText(@{ @"schema": @5, @"contention_control": withTimeout })
+        containsString:@"タイムアウト後の解放：確認が必要"], "inconsistent timeout evidence was shown as verified");
 
     NSArray* statuses = @[@"not_run", @"incomplete", @"stopped", @"unsupported", @"failed"];
     NSArray* labels = @[@"未実施", @"未完了", @"途中で停止", @"この環境では未対応", @"確認が必要な結果"];
