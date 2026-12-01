@@ -376,6 +376,7 @@ int SDL_main(int argc, char **argv) {
                 profile.fileSystemRepresentation);
         char *runtime_argv[] = {"SkyrimIOS", (char *)runtimeGame.fileSystemRepresentation,
                                 (char *)profile.fileSystemRepresentation, NULL};
+        skyrim_mods_report_mesh_launch();
         int result = skyrim_ios_runtime_main(3, runtime_argv);
 #ifdef SKYRIM_IOS_MOD_HOOKS
         skyrim_ece_tri_retire();

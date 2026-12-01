@@ -1480,6 +1480,17 @@ int skyrim_mods_acquire_papyrus_inputs(SkyrimPapyrusInputs *inputs) {
 #endif
 
 NSString *skyrim_mods_launch_notice(void) { return launchNotice; }
+void skyrim_mods_report_mesh_launch(void) {
+    BOOL applied = NO;
+    for (NSString *pid in launchPackageIds) {
+        if (IsMeshPackage(LoadPackage(pid))) {
+            applied = YES;
+            break;
+        }
+    }
+    fprintf(stderr, "IOS_MESHOPT final applied=%d\n", applied);
+}
+
 BOOL skyrim_mods_manages_plugins(void) { return !launchWithoutMods && AnyOn(launchPlugins); }
 NSArray<NSDictionary *> *skyrim_mods_launch_plugin_choices(void) { return launchWithoutMods ? @[] : launchPlugins; }
 void skyrim_mods_plugin_list_failed(void) { launchPluginListFailed = YES; }
@@ -3565,33 +3576,65 @@ static atomic_int meshCancel;
 static atomic_ulong meshDone, meshTotal;
 static NSString *meshFailure, *meshTargetProfileID; /* main thread */
 
-static NSString *MeshDataFolder(void) {
-    char resolved[PATH_MAX];
-    if (!originalGameDirectory || skyrim_plugin_child_path(originalGameDirectory.fileSystemRepresentation, "Data", resolved, sizeof resolved) != 1) return nil;
-    return [NSString stringWithUTF8String:resolved];
-}
-/* Generate only from base assets. Installed DLC archives are excluded at
- * launch regardless of the later plugin resolver's enablement decision. */
-static NSArray<NSString *> *MeshArchives(void) {
-    NSString *data = MeshDataFolder();
+enum MeshArchiveStatus {
+    MeshArchiveUnchecked,
+    MeshArchiveMissing,
+    MeshArchiveFound,
+    MeshArchiveError,
+};
+
+static enum MeshArchiveStatus MeshResolvePath(NSString *parent, const char *name, BOOL directory, NSString **resolved) {
+    if (!parent) return MeshArchiveError;
     char path[PATH_MAX];
+    int found = skyrim_plugin_lookup_child_path(parent.fileSystemRepresentation, name, path, sizeof path);
+    if (found == 0) return MeshArchiveMissing;
+    if (found < 0) return MeshArchiveError;
     struct stat st;
-    if (!data || skyrim_plugin_child_path(data.fileSystemRepresentation, "Skyrim - Meshes.bsa", path, sizeof path) != 1 ||
-        lstat(path, &st) || !S_ISREG(st.st_mode)) return @[];
-    NSString *base = [NSString stringWithUTF8String:path];
-    int found = skyrim_plugin_child_path(data.fileSystemRepresentation, "Update.bsa", path, sizeof path);
-    if (!found) return @[base];
-    if (found != 1 || lstat(path, &st) || !S_ISREG(st.st_mode)) return @[];
-    return @[base, [NSString stringWithUTF8String:path]];
+    if (lstat(path, &st) || !(directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode))) return MeshArchiveError;
+    *resolved = [NSString stringWithUTF8String:path];
+    return *resolved ? MeshArchiveFound : MeshArchiveError;
 }
-static NSString *MeshInputsKey(NSArray<NSString *> *archives) {
+
+static enum MeshArchiveStatus MeshFindArchive(NSString *data, const char *name,
+                                              NSString **path, NSDictionary **attributes) {
+    enum MeshArchiveStatus result = MeshResolvePath(data, name, NO, path);
+    if (result != MeshArchiveFound) return result;
+    NSDictionary *metadata = [NSFileManager.defaultManager attributesOfItemAtPath:*path error:NULL];
+    if (![metadata[NSFileType] isEqual:NSFileTypeRegular] ||
+        ![metadata[NSFileSize] isKindOfClass:NSNumber.class] ||
+        ![metadata[NSFileModificationDate] isKindOfClass:NSDate.class] ||
+        ![metadata[NSFileSystemFileNumber] isKindOfClass:NSNumber.class]) return MeshArchiveError;
+    *attributes = metadata;
+    return MeshArchiveFound;
+}
+
+/* Preserve the v2 identity exactly so unchanged packages and interrupted jobs
+ * can be reused. An incomplete scan must never produce an identity. */
+static NSString *MeshInputs(NSArray<NSString *> **archives, enum MeshArchiveStatus *dataStatus,
+                            enum MeshArchiveStatus *baseStatus, enum MeshArchiveStatus *updateStatus) {
+    NSString *data = nil, *base = nil, *update = nil;
+    NSDictionary *baseAttributes = nil, *updateAttributes = nil;
+    enum MeshArchiveStatus dataResult = MeshResolvePath(originalGameDirectory, "Data", YES, &data);
+    enum MeshArchiveStatus baseResult = MeshArchiveUnchecked, updateResult = MeshArchiveUnchecked;
+    if (dataResult == MeshArchiveFound) {
+        baseResult = MeshFindArchive(data, "Skyrim - Meshes.bsa", &base, &baseAttributes);
+        updateResult = MeshFindArchive(data, "Update.bsa", &update, &updateAttributes);
+    }
+    if (dataStatus) *dataStatus = dataResult;
+    if (baseStatus) *baseStatus = baseResult;
+    if (updateStatus) *updateStatus = updateResult;
+    if (archives) *archives = nil;
+    if (baseResult != MeshArchiveFound ||
+        (updateResult != MeshArchiveFound && updateResult != MeshArchiveMissing)) return nil;
+    NSArray<NSString *> *paths = update ? @[base, update] : @[base];
+    NSArray<NSDictionary *> *metadata = update ? @[baseAttributes, updateAttributes] : @[baseAttributes];
     NSMutableString *s = [NSMutableString stringWithFormat:@"meshopt|v%u", kMeshOptVersion];
-    for (NSString *a in archives) {
-        NSDictionary *at = [NSFileManager.defaultManager attributesOfItemAtPath:a error:NULL];
-        if (![at[NSFileType] isEqual:NSFileTypeRegular]) return nil;
-        [s appendFormat:@"|%@|%llu|%.6f|%@", a.lastPathComponent.lowercaseString,
+    for (NSUInteger i = 0; i < paths.count; ++i) {
+        NSDictionary *at = metadata[i];
+        [s appendFormat:@"|%@|%llu|%.6f|%@", paths[i].lastPathComponent.lowercaseString,
             (unsigned long long)at.fileSize, at.fileModificationDate.timeIntervalSince1970, at[NSFileSystemFileNumber]];
     }
+    if (archives) *archives = paths;
     return HexDigest([s dataUsingEncoding:NSUTF8StringEncoding]);
 }
 
@@ -3607,6 +3650,19 @@ static enum MeshInputStatus MeshCheckInputs(NSDictionary *package, NSString *inp
     if (![package[@"meshoptVersion"] isEqual:@(kMeshOptVersion)]) return MeshFormatChanged;
     if (![inputs isEqual:package[@"meshoptInputs"]]) return MeshSourceChanged;
     return MeshInputsMatch;
+}
+
+static enum MeshArchiveStatus MeshRecordedUpdate(NSDictionary *package) {
+    if ([package[@"meshoptUpdate"] isEqual:@(MeshArchiveFound)]) return MeshArchiveFound;
+    if ([package[@"meshoptUpdate"] isEqual:@(MeshArchiveMissing)]) return MeshArchiveMissing;
+    return MeshArchiveUnchecked;
+}
+
+static void MeshReportSources(const char *stage, enum MeshArchiveStatus data,
+                              enum MeshArchiveStatus base, enum MeshArchiveStatus update,
+                              enum MeshArchiveStatus priorUpdate) {
+    fprintf(stderr, "IOS_MESHOPT sources stage=%s data=%u base=%u update=%u saved_update=%u\n",
+            stage, (unsigned)data, (unsigned)base, (unsigned)update, (unsigned)priorUpdate);
 }
 
 static unsigned MeshTargets(int level, BOOL merge) {
@@ -3694,15 +3750,29 @@ static NSString *MeshStatusText(void) {
     }
     NSDictionary *pkg = MeshPackageForProfile(profile, YES);
     if (!pkg) return T(@"Off", @"オフ");
-    NSArray *archives = MeshArchives();
-    enum MeshInputStatus status = MeshCheckInputs(pkg, archives.count ? MeshInputsKey(archives) : nil);
+    enum MeshArchiveStatus dataStatus, baseStatus, updateStatus;
+    NSString *inputs = MeshInputs(NULL, &dataStatus, &baseStatus, &updateStatus);
+    enum MeshInputStatus status = MeshCheckInputs(pkg, inputs);
+    BOOL sameProfile = [profileID isEqual:activeProfile];
+    BOOL applied = sameProfile && [launchPackageIds containsObject:pkg[@"id"]];
+    if (originalGameDirectory) {
+        static NSString *lastSelection;
+        NSString *selection = [NSString stringWithFormat:
+            @"IOS_MESHOPT selection data=%u base=%u update=%u saved_update=%u check=%u same_profile=%d applied=%d",
+            (unsigned)dataStatus, (unsigned)baseStatus, (unsigned)updateStatus, (unsigned)MeshRecordedUpdate(pkg),
+            (unsigned)status, sameProfile, applied];
+        if (![lastSelection isEqual:selection]) {
+            lastSelection = selection;
+            fprintf(stderr, "%s\n", selection.UTF8String);
+        }
+    }
     NSString *kind = [pkg[@"meshoptLevel"] intValue] >= 2 ? T(@"All", @"すべて") : T(@"Standard", @"標準");
     if (status == MeshInputsUnavailable)
         return T(@"Could not verify the original mesh archives.", @"元のメッシュ用アーカイブを確認できませんでした。");
     if (status != MeshInputsMatch)
         return [NSString stringWithFormat:T(@"%@ — rebuild needed", @"%@ — 作り直しが必要"), kind];
     NSString *built = [NSString stringWithFormat:T(@"%@ — built (%@ files)", @"%@ — 作成済み（%@ファイル）"), kind, pkg[@"files"] ?: @0];
-    if ([profileID isEqual:activeProfile] && ![launchPackageIds containsObject:pkg[@"id"]])
+    if (sameProfile && !applied)
         return [NSString stringWithFormat:T(@"%@ — not applied at launch", @"%@ — 今回の起動では未適用"), built];
     return built;
 }
@@ -3820,12 +3890,12 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
             @"別のプロファイルにメッシュの作成作業があります。そのプロファイルで操作してください。"));
         return;
     }
-    NSArray<NSString *> *archives = MeshArchives();
-    NSString *inputs = MeshInputsKey(archives);
-    if (!archives.count || !inputs) {
-        NSString *data = MeshDataFolder();
-        char path[PATH_MAX];
-        BOOL missingBase = !data || skyrim_plugin_child_path(data.fileSystemRepresentation, "Skyrim - Meshes.bsa", path, sizeof path) == 0;
+    NSArray<NSString *> *archives;
+    enum MeshArchiveStatus dataStatus, baseStatus, updateStatus;
+    NSString *inputs = MeshInputs(&archives, &dataStatus, &baseStatus, &updateStatus);
+    if (!inputs) {
+        MeshReportSources("build", dataStatus, baseStatus, updateStatus, MeshArchiveUnchecked);
+        BOOL missingBase = dataStatus == MeshArchiveMissing || baseStatus == MeshArchiveMissing;
         skyrim_mobile_show_notice(missingBase
             ? T(@"The game's mesh archive (Skyrim - Meshes.bsa) was not found.", @"ゲームのメッシュ用アーカイブ（Skyrim - Meshes.bsa）が見つかりません。")
             : T(@"The game's mesh archives could not be read.", @"ゲームのメッシュ用アーカイブを読めませんでした。"));
@@ -3851,9 +3921,11 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
             return;
         }
         MeshRetirePackages(retired);
+        MeshReportSources("reuse", dataStatus, baseStatus, updateStatus, MeshRecordedUpdate(LoadPackage(reuse)));
         MeshBuildCompleted(targetProfileID, [LoadPackage(reuse)[@"files"] unsignedLongLongValue]);
         return;
     }
+    MeshReportSources("build", dataStatus, baseStatus, updateStatus, MeshArchiveUnchecked);
 
     meshFailure = nil;
     meshTargetProfileID = targetProfileID;
@@ -3960,12 +4032,21 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
         NSDictionary *package = @{@"id":pid, @"name":T(@"Vanilla mesh optimization (generated)", @"バニラのメッシュの最適化（自動生成）"),
             @"archive":@"generated", @"sha256":@"", @"imported":@(NSDate.date.timeIntervalSince1970), @"generated":@"meshopt",
             @"meshoptInputs":inputs, @"meshoptLevel":@(level), @"meshoptMerge":@(merge), @"meshoptVersion":@(kMeshOptVersion),
+            @"meshoptUpdate":@(updateStatus),
             @"files":@(files), @"bytes":@(bytes), @"dataPrefix":@"", @"plugins":@[],
             @"meshopt":@{@"rejected":@(result.rejected), @"unreadable":@(result.unreadable), @"unchanged":@(result.unchanged), @"seconds":@(seconds)}};
         dispatch_async(dispatch_get_main_queue(), ^{
             EnsureState();
             NSDictionary *profile = ProfileById(targetProfileID);
-            if (!profile || ![MeshInputsKey(MeshArchives()) isEqual:inputs]) {
+            enum MeshArchiveStatus nowData, nowBase, nowUpdate;
+            NSString *currentInputs = MeshInputs(NULL, &nowData, &nowBase, &nowUpdate);
+            if (!currentInputs) {
+                MeshReportSources("publish", nowData, nowBase, nowUpdate, updateStatus);
+                MeshFail(T(@"Could not verify the original mesh archives.", @"元のメッシュ用アーカイブを確認できませんでした。"));
+                return;
+            }
+            if (!profile || ![currentInputs isEqual:inputs]) {
+                MeshReportSources("publish", nowData, nowBase, nowUpdate, updateStatus);
                 MeshFail(T(@"The mesh build is out of date. Rebuild it for this profile.",
                            @"メッシュの作成元が変わりました。このプロファイル用に作り直してください。"));
                 return;
@@ -3984,6 +4065,7 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
             }
             unlink([destination stringByAppendingPathComponent:@"progress.tsv"].fileSystemRepresentation);
             MeshRetirePackages(retired);
+            MeshReportSources("publish", nowData, nowBase, nowUpdate, updateStatus);
             MeshBuildCompleted(targetProfileID, files);
         });
     });
@@ -4017,11 +4099,11 @@ static BOOL MeshCollectArchivePaths(NSString *path, NSMutableSet<NSString *> *ta
 
 static NSData *MeshExclusionLedger(NSArray<NSString *> *ids, NSUInteger *filtered) {
     NSMutableSet<NSString *> *taken = [NSMutableSet set];
-    NSString *originalData = MeshDataFolder();
-    if (!originalData) return nil;
+    NSString *originalData = nil;
+    if (MeshResolvePath(originalGameDirectory, "Data", YES, &originalData) != MeshArchiveFound) return nil;
     for (NSString *name in @[@"Dawnguard.bsa", @"HearthFires.bsa", @"Dragonborn.bsa"]) {
         char path[PATH_MAX];
-        int found = skyrim_plugin_child_path(originalData.fileSystemRepresentation, name.UTF8String, path, sizeof path);
+        int found = skyrim_plugin_lookup_child_path(originalData.fileSystemRepresentation, name.UTF8String, path, sizeof path);
         if (found < 0 || (found == 1 && !MeshCollectArchivePaths([NSString stringWithUTF8String:path], taken))) return nil;
     }
     for (NSString *pid in ids) {
@@ -4047,12 +4129,14 @@ static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) {
     }
     if (!generated.count) return nil;
     NSString *notice = nil;
-    NSArray<NSString *> *archives = MeshArchives();
-    NSString *inputs = archives.count ? MeshInputsKey(archives) : nil;
+    enum MeshArchiveStatus dataStatus, baseStatus, updateStatus;
+    NSString *inputs = MeshInputs(NULL, &dataStatus, &baseStatus, &updateStatus);
     NSMutableArray<NSString *> *usable = [NSMutableArray array];
     unsigned rejected = 0;
     for (NSString *pid in generated) {
-        enum MeshInputStatus status = MeshCheckInputs(LoadPackage(pid), inputs);
+        NSDictionary *package = LoadPackage(pid);
+        enum MeshInputStatus status = MeshCheckInputs(package, inputs);
+        MeshReportSources("launch", dataStatus, baseStatus, updateStatus, MeshRecordedUpdate(package));
         if (status == MeshInputsMatch) [usable addObject:pid];
         else rejected |= status;
     }
@@ -4403,8 +4487,8 @@ enum {
 - (void)confirmMeshBuild:(int)level resume:(BOOL)resume profileID:(NSString *)targetProfileID {
     NSDictionary *saved = resume ? MeshState() : nil;
     BOOL merge = level >= 2 && (resume ? [saved[@"merge"] boolValue] : MeshMergeForProfile(ProfileById(targetProfileID)));
-    NSArray *archives = MeshArchives();
-    NSString *inputs = MeshInputsKey(archives);
+    NSArray<NSString *> *archives;
+    NSString *inputs = MeshInputs(&archives, NULL, NULL, NULL);
     NSString *reused = resume || !inputs ? nil : ReusableMeshPackage(inputs, level, merge);
     NSString *message;
     if (reused) {

@@ -139,6 +139,8 @@ int main(void) { @autoreleasepool {
         with tempfile.TemporaryDirectory(prefix="mod-plugins-") as tmp:
             binary = Path(tmp) / "mod_plugins"
             flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror"]
+            if sys.platform == "linux":
+                flags += ["-DTEST_READDIR_FAILURE=1", "-Wl,--wrap=readdir"]
             if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
                 flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
             subprocess.run([cc, *flags, "-I", str(PORT), str(PORT / "mod_plugins.c"),

@@ -103,11 +103,14 @@ int skyrim_plugin_list_is_managed(const char *bytes, size_t length);
  * profile's previous exact bytes (or absence) if this app managed it. */
 int skyrim_plugin_apply_list(const char *profile, const char *list, size_t length);
 
-/* Resolve one existing child of directory case-insensitively, as the guest's
- * path resolver does. 1: unique match copied to out; 0: absent (name copied);
- * -1: ambiguous aliases, unreadable directory or capacity too small. */
+/* Resolve a child case-insensitively. If no match can be read, construct the
+ * requested path for callers that may need to create it. */
 int skyrim_plugin_child_path(const char *directory, const char *name,
                              char *out, size_t capacity);
+/* 1: unique match copied to out; 0: absent after a complete successful scan;
+ * -1: unreadable parent, interrupted scan, ambiguous aliases or small buffer. */
+int skyrim_plugin_lookup_child_path(const char *directory, const char *name,
+                                    char *out, size_t capacity);
 /* An unambiguous, regular .esp or .esm file in the running game's Data folder. */
 int skyrim_plugin_file_present(const char *data, const char *name);
 #ifdef __cplusplus

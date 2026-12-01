@@ -128,6 +128,9 @@ jobs:
           # The full build below checks MOD hooks with the prepared Skydream headers.
           xcrun --sdk iphoneos clang -isysroot "$sdk" -target arm64-apple-ios18.0 -fobjc-arc -fmodules \
             "${defs[@]}" -fsyntax-only mod_manager.m mod_fomod.m
+      - name: Verify optimized mesh reuse across launches
+        working-directory: pc-aot
+        run: python3 -m unittest discover -s tests -p 'test_mesh_pack.py' -v
       - name: Prepare the public build tools
         run: |
           set -euo pipefail

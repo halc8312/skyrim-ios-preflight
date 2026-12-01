@@ -255,27 +255,42 @@ int skyrim_plugin_list_is_managed(const char *bytes, size_t length) {
     return bytes && length >= sizeof k_managed - 1 && !memcmp(bytes, k_managed, sizeof k_managed - 1);
 }
 
-int skyrim_plugin_child_path(const char *directory, const char *name, char *out, size_t capacity) {
+static int child_path(const char *directory, const char *name, char *out, size_t capacity, int strict) {
     if (!directory || !name || !out || !capacity) return -1;
     DIR *dir = opendir(directory);
+    if (!dir && strict) return -1;
     const char *chosen = name;
     char found[SKYRIM_PLUGIN_NAME_MAX];
     int matches = 0;
     if (dir) {
-        struct dirent *entry;
-        while ((entry = readdir(dir))) {
+        int read_error = 0;
+        for (;;) {
+            errno = 0;
+            struct dirent *entry = readdir(dir);
+            if (!entry) {
+                read_error = errno;
+                break;
+            }
             if (strcasecmp(entry->d_name, name)) continue;
             if (++matches > 1) break;
             if (strlen(entry->d_name) >= sizeof found) { matches = 2; break; }
             strcpy(found, entry->d_name);
         }
-        closedir(dir);
-        if (matches > 1) return -1;
+        int close_error = closedir(dir);
+        if (matches > 1 || (strict && (read_error || close_error))) return -1;
         if (matches) chosen = found;
     }
     int n = snprintf(out, capacity, "%s/%s", directory, chosen);
     if (n < 0 || (size_t)n >= capacity) return -1;
     return matches ? 1 : 0;
+}
+
+int skyrim_plugin_lookup_child_path(const char *directory, const char *name, char *out, size_t capacity) {
+    return child_path(directory, name, out, capacity, 1);
+}
+
+int skyrim_plugin_child_path(const char *directory, const char *name, char *out, size_t capacity) {
+    return child_path(directory, name, out, capacity, 0);
 }
 
 int skyrim_plugin_file_present(const char *data, const char *name) {

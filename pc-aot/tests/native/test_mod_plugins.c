@@ -1,12 +1,27 @@
 /* Authored TES4 headers only; no game files. */
 #include "mod_plugins.h"
 #include <assert.h>
+#include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifdef TEST_READDIR_FAILURE
+static int entries_before_error = -1;
+struct dirent *__real_readdir(DIR *dir);
+struct dirent *__wrap_readdir(DIR *dir) {
+    if (entries_before_error == 0) {
+        errno = EIO;
+        return NULL;
+    }
+    if (entries_before_error > 0) --entries_before_error;
+    return __real_readdir(dir);
+}
+#endif
 
 typedef struct { unsigned char b[300000]; size_t n; } Buf;
 static void put(Buf *b, const void *p, size_t n) { assert(b->n + n <= sizeof b->b); memcpy(b->b + b->n, p, n); b->n += n; }
@@ -276,14 +291,26 @@ static void paths(const char *root) {
     snprintf(dir, sizeof dir, "%s/paths", root); mkdir(dir, 0700);
     assert(skyrim_plugin_child_path(dir, "plugins.txt", out, sizeof out) == 0);
     assert(!strcmp(strrchr(out, '/') + 1, "plugins.txt"));
+    assert(skyrim_plugin_lookup_child_path(dir, "Update.bsa", out, sizeof out) == 0);
     touch(dir, "Plugins.TXT");
+#ifdef TEST_READDIR_FAILURE
+    entries_before_error = 1;
+    assert(skyrim_plugin_lookup_child_path(dir, "Update.bsa", out, sizeof out) == -1);
+    entries_before_error = -1;
+#endif
     assert(skyrim_plugin_child_path(dir, "plugins.txt", out, sizeof out) == 1);
+    assert(!strcmp(strrchr(out, '/') + 1, "Plugins.TXT"));
+    assert(skyrim_plugin_lookup_child_path(dir, "plugins.txt", out, sizeof out) == 1);
     assert(!strcmp(strrchr(out, '/') + 1, "Plugins.TXT"));
     touch(dir, "plugins.txt");
     struct stat a, b; char p1[2048], p2[2048];
     snprintf(p1, sizeof p1, "%s/Plugins.TXT", dir); snprintf(p2, sizeof p2, "%s/plugins.txt", dir);
-    if (!stat(p1, &a) && !stat(p2, &b) && a.st_ino != b.st_ino)   /* case-sensitive volume */
+    if (!stat(p1, &a) && !stat(p2, &b) && a.st_ino != b.st_ino) {   /* case-sensitive volume */
         assert(skyrim_plugin_child_path(dir, "plugins.txt", out, sizeof out) == -1);
+        assert(skyrim_plugin_lookup_child_path(dir, "plugins.txt", out, sizeof out) == -1);
+    }
+    assert(skyrim_plugin_lookup_child_path(p1, "Update.bsa", out, sizeof out) == -1);
+    assert(skyrim_plugin_lookup_child_path("/nonexistent-dir-for-test", "Data", out, sizeof out) == -1);
     assert(skyrim_plugin_child_path("/nonexistent-dir-for-test", "Data", out, sizeof out) == 0);
     assert(skyrim_plugin_child_path(dir, "plugins.txt", out, 4) == -1);
     touch(dir, "DAWNGUARD.ESM");

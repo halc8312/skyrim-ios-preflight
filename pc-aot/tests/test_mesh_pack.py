@@ -215,12 +215,18 @@ class MeshPackTests(unittest.TestCase):
                      'IOS_MESHOPT deploy package=1 active=1 stale=0 filtered=12',
                      'IOS_MESHOPT input_check unavailable=1 format_changed=0 source_changed=0',
                      'IOS_MESHOPT input_check unavailable=0 format_changed=1 source_changed=1',
+                     'IOS_MESHOPT sources stage=launch data=2 base=2 update=3 saved_update=0',
+                     'IOS_MESHOPT sources stage=reuse data=2 base=2 update=1 saved_update=1',
+                     'IOS_MESHOPT selection data=2 base=2 update=2 saved_update=0 check=0 same_profile=0 applied=0',
+                     'IOS_MESHOPT final applied=1',
                      'IOS_MESHOPT reject hash=0123456789abcdef reason=verify',
                      'IOS_DIAG_SETTING key=20 value=1', 'IOS_DIAG_SETTING key=22 value=0'):
             with self.subTest(line=line):
                 schema.line(line)
         for line in ('IOS_MESHOPT reject path=meshes/x.nif reason=verify', 'IOS_MESHOPT reject hash=0123456789abcdef reason=other',
                      'IOS_MESHOPT input_check unavailable=1 format_changed=0 source_changed=0 file=Skyrim.bsa',
+                     'IOS_MESHOPT sources stage=launch data=2 base=2 update=3 saved_update=1024',
+                     'IOS_MESHOPT final applied=1 path=/private/documents',
                      'IOS_MESHOPT summary level=3 merge=0 files=1 changed=1 kept=0 rejected=0 unreadable=0 skipped_bsa=0 seconds=1 free_mb=1',
                      'IOS_DIAG_SETTING key=23 value=1'):
             with self.subTest(line=line):
@@ -238,63 +244,199 @@ class MeshPackTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "Foundation launch fixture requires macOS")
     def test_launch_distinguishes_unavailable_archives_from_stale_meshes(self):
-        manager = (PORT / "mod_manager.m").read_text()
-        input_check = manager[manager.index("enum MeshInputStatus {"):manager.index("static unsigned MeshTargets(")]
-        launch = manager[manager.index("static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) {"):
+        manager = (PORT / "mod_manager.m").read_text(encoding="utf-8")
+        digest_start = manager.index("static NSString *HexDigest(NSData *data) {")
+        digest = manager[digest_start:manager.index("\n}", digest_start) + 2]
+        input_check = manager[manager.index("enum MeshArchiveStatus {"):manager.index("static unsigned MeshTargets(")]
+        launch = manager[manager.index("static BOOL MeshCollectArchivePaths("):
                          manager.index("enum { HubProfile,")]
+        deploy = manager[manager.index("static NSString *PreparePackageView("):
+                         manager.index("static void RecordOmittedLaunchPackages(")]
+        finish_start = manager.index('    NSString *view = PreparePackageView(game, profile[@"id"], ids);')
+        finish = manager[finish_start:manager.index("\n}", finish_start) + 2]
+        receipt_start = manager.index("void skyrim_mods_report_mesh_launch(void) {")
+        receipt = manager[receipt_start:manager.index("\n}", receipt_start) + 2]
         fixture = r'''
 #import <Foundation/Foundation.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <assert.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include "bsa_classic.h"
+#include "mod_deploy.h"
+#include "mod_plugins.h"
 
 static const unsigned kMeshOptVersion = 2;
-static NSDictionary<NSString *, NSDictionary *> *packages;
-static NSString *inputKey;
+static NSString *originalGameDirectory;
+static NSString *packageRoot;
+static BOOL launchWithoutMods, launchHasPackages;
+static NSArray *launchPlugins, *launchPackageIds;
+static NSMutableDictionary *launchSetup;
+static NSString *launchNotice;
+static NSString *Base(void) { return packageRoot; }
+static NSString *LaunchPath(void) { return [Base() stringByAppendingPathComponent:@"launch.json"]; }
+static NSString *PackageDir(NSString *pid) { return [packageRoot stringByAppendingPathComponent:pid]; }
 static BOOL IsMeshPackage(NSDictionary *package) { return [package[@"generated"] isEqual:@"meshopt"]; }
-static NSDictionary *LoadPackage(NSString *pid) { return packages[pid]; }
-static NSArray<NSString *> *MeshArchives(void) { return inputKey ? @[@"base"] : @[]; }
-static NSString *MeshInputsKey(NSArray<NSString *> *archives) { (void)archives; return inputKey; }
-static NSString *T(NSString *en, NSString *ja) { (void)ja; return en; }
-static NSData *MeshExclusionLedger(NSArray<NSString *> *ids, NSUInteger *filtered) {
-    (void)ids;
-    *filtered = 0;
-    return [@"ledger" dataUsingEncoding:NSUTF8StringEncoding];
+static NSDictionary *LoadPackage(NSString *pid) {
+    NSData *bytes = [NSData dataWithContentsOfFile:[PackageDir(pid) stringByAppendingPathComponent:@"package.json"]];
+    return bytes ? [NSJSONSerialization JSONObjectWithData:bytes options:0 error:NULL] : nil;
 }
-static NSString *PackageDir(NSString *pid) { (void)pid; return NSProcessInfo.processInfo.environment[@"MESH_FIXTURE_DIR"]; }
-''' + input_check + launch + r'''
-int main(void) {
-    @autoreleasepool {
-        packages = @{
-            @"match": @{@"generated": @"meshopt", @"meshoptVersion": @2, @"meshoptInputs": @"base"},
-            @"old": @{@"generated": @"meshopt", @"meshoptVersion": @1, @"meshoptInputs": @"base"},
-            @"changed": @{@"generated": @"meshopt", @"meshoptVersion": @2, @"meshoptInputs": @"previous"},
-        };
-        NSMutableArray *ids = [@[@"match", @"skyui"] mutableCopy];
-        assert([MeshPrepareLaunch(ids) hasPrefix:@"Could not verify"]);
-        assert([ids isEqual:@[@"skyui"]]);
-        inputKey = @"base";
-        ids = [@[@"old", @"changed", @"skyui"] mutableCopy];
-        assert([MeshPrepareLaunch(ids) containsString:@"out of date"]);
-        assert([ids isEqual:@[@"skyui"]]);
-        ids = [@[@"old", @"skyui", @"match"] mutableCopy];
-        assert(MeshPrepareLaunch(ids) == nil);
-        assert(([ids isEqual:@[@"match", @"skyui"]]));
+static NSString *T(NSString *en, NSString *ja) { (void)ja; return en; }
+''' + digest + "\n" + input_check + launch + deploy + receipt + r'''
+
+// The production launch path after archive and profile validation.
+static NSString *FinishLaunch(NSString *game, NSDictionary *profile, NSArray<NSString *> *ids) {
+''' + finish + r'''
+
+// Serialize the old v2 format in a separate process using the actual archive
+// files and the original Foundation attributes and formatting.
+static NSString *LegacyVersionTwoKey(NSArray<NSString *> *archives) {
+    NSMutableString *signature = [@"meshopt|v2" mutableCopy];
+    for (NSString *archive in archives) {
+        NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:archive error:NULL];
+        assert([attributes[NSFileType] isEqual:NSFileTypeRegular]);
+        [signature appendFormat:@"|%@|%llu|%.6f|%@", archive.lastPathComponent.lowercaseString,
+            (unsigned long long)attributes.fileSize, attributes.fileModificationDate.timeIntervalSince1970,
+            attributes[NSFileSystemFileNumber]];
     }
+    NSData *bytes = [signature dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, digest);
+    NSMutableString *key = [NSMutableString string];
+    for (size_t i = 0; i < sizeof digest; ++i) [key appendFormat:@"%02x", digest[i]];
+    return key;
+}
+
+static void WritePackage(NSString *pid, NSNumber *version, NSString *key) {
+    NSDictionary *pkg = @{@"id":pid, @"generated":@"meshopt", @"meshoptVersion":version, @"meshoptInputs":key};
+    NSString *directory = PackageDir(pid);
+    assert([NSFileManager.defaultManager createDirectoryAtPath:directory
+        withIntermediateDirectories:YES attributes:nil error:NULL]);
+    NSData *bytes = [NSJSONSerialization dataWithJSONObject:pkg options:0 error:NULL];
+    assert([bytes writeToFile:[directory stringByAppendingPathComponent:@"package.json"] atomically:YES]);
+}
+
+static void WriteMesh(NSString *pid, NSString *name, NSString *contents) {
+    NSString *directory = [PackageDir(pid) stringByAppendingPathComponent:@"Data/meshes"];
+    assert([NSFileManager.defaultManager createDirectoryAtPath:directory
+        withIntermediateDirectories:YES attributes:nil error:NULL]);
+    NSString *path = [directory stringByAppendingPathComponent:name];
+    assert([contents writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        assert(argc >= 4);
+        NSString *mode = [NSString stringWithUTF8String:argv[1]];
+        originalGameDirectory = [NSString stringWithUTF8String:argv[2]];
+        packageRoot = [NSString stringWithUTF8String:argv[3]];
+        if ([mode isEqual:@"write"]) {
+            assert(argc == 5 || argc == 6);
+            NSMutableArray<NSString *> *paths = [NSMutableArray array];
+            for (int i = 4; i < argc; ++i) [paths addObject:[NSString stringWithUTF8String:argv[i]]];
+            NSString *key = LegacyVersionTwoKey(paths);
+            WritePackage(@"match", @2, key);
+            WritePackage(@"old", @1, key);
+            WritePackage(@"changed", @2, @"previous");
+            WriteMesh(@"match", @"optimized.nif", @"optimized");
+            WriteMesh(@"match", @"shared.nif", @"generated-shared");
+            WriteMesh(@"skyui", @"shared.nif", @"skyui-shared");
+            return 0;
+        }
+        assert(argc == 4);
+        NSMutableArray<NSString *> *ids = [@[@"skyui", @"match"] mutableCopy];
+        if ([mode isEqual:@"metadata-rejected"])
+            ids = [@[@"old", @"changed", @"skyui"] mutableCopy];
+        if ([mode isEqual:@"partially-current"]) [ids insertObject:@"old" atIndex:0];
+        NSString *notice = MeshPrepareLaunch(ids);
+        BOOL failDeploy = [mode isEqual:@"deploy-failed"];
+        BOOL accepted = [mode isEqual:@"ready"] || [mode isEqual:@"partially-current"] || failDeploy;
+        if (accepted) {
+            assert(notice == nil);
+            assert(([ids isEqual:@[@"match", @"skyui"]]));
+        } else {
+            assert([ids isEqual:@[@"skyui"]]);
+            if ([mode isEqual:@"unavailable"]) assert([notice hasPrefix:@"Could not verify"]);
+            else assert([notice containsString:@"out of date"]);
+        }
+        NSString *view = FinishLaunch(originalGameDirectory, @{@"id":mode}, ids);
+        if (failDeploy) {
+            assert([view isEqual:originalGameDirectory] && launchPackageIds == nil && launchWithoutMods);
+        } else {
+            assert(![view isEqual:originalGameDirectory] && [launchPackageIds isEqual:ids]);
+        }
+        skyrim_mods_report_mesh_launch();
+    }
+    return 0;
 }
 '''
         with tempfile.TemporaryDirectory(prefix="mesh-launch-") as temp:
-            source, binary = Path(temp) / "launch.m", Path(temp) / "launch"
-            source.write_text(fixture)
-            subprocess.run(["xcrun", "clang", "-fobjc-arc", "-framework", "Foundation",
-                            "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary)],
-                           check=True, timeout=60)
-            result = subprocess.run([str(binary)], env={**os.environ, "MESH_FIXTURE_DIR": temp},
-                                    check=True, capture_output=True, text=True, timeout=15)
-            for flags in ("unavailable=1 format_changed=0 source_changed=0",
-                          "unavailable=0 format_changed=1 source_changed=1"):
-                self.assertIn(f"IOS_MESHOPT input_check {flags}", result.stderr)
-            self.assertIn("active=0 stale=0 filtered=0", result.stderr)
-            self.assertIn("active=1 stale=1 filtered=0", result.stderr)
+            root = Path(temp)
+            source, binary = root / "launch.m", root / "launch"
+            source.write_text(fixture, encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "IPHONEOS_DEPLOYMENT_TARGET")}
+            clang = ["xcrun", "--sdk", "macosx", "clang", "-Wall", "-Wextra", "-Werror", "-I", str(PORT)]
+            objects = []
+            for name in ("mod_plugins", "mod_deploy", "mod_archive", "bsa_classic"):
+                obj = root / (name + ".o")
+                subprocess.run([*clang, "-std=gnu11", "-c", str(PORT / (name + ".c")), "-o", str(obj)],
+                               check=True, timeout=60, env=env)
+                objects.append(str(obj))
+            subprocess.run([*clang, "-fobjc-arc", str(source), *objects, "-lz", "-framework", "Foundation", "-o", str(binary)],
+                           check=True, timeout=60, env=env)
+            game, packages = root / "game", root / "packages"
+            data = game / "dAtA"
+            data.mkdir(parents=True)
+            base, update = data / "SKYRIM - Meshes.BSA", data / "UPDATE.bsa"
+            write_bsa(base, {"meshes/base.nif": b"base"})
+            original_time = 1_700_000_000_123_456_000
+            os.utime(base, ns=(original_time, original_time))
+
+            def run(mode, *paths):
+                result = subprocess.run([str(binary), mode, str(game), str(packages), *map(str, paths)],
+                                        capture_output=True, text=True, timeout=15, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                return result.stderr
+
+            run("write", base)
+            write_bsa(packages / "skyui/Data/SkyUI.bsa", {"./root.txt": b"root", "meshes/shared.nif": b"archive"})
+            ready_without_update = run("ready")
+            self.assertIn("active=1 stale=0 filtered=1", ready_without_update)
+            self.assertIn("stage=launch data=2 base=2 update=1 saved_update=0", ready_without_update)
+            self.assertIn("IOS_MESHOPT final applied=1", ready_without_update)
+            self.assertEqual((packages / "match/exclude.txt").read_text(), "meshes/shared.nif\n")
+            view_meshes = packages / "Views/ready/dAtA/meshes"
+            self.assertEqual((view_meshes / "optimized.nif").read_bytes(), b"optimized")
+            self.assertEqual((view_meshes / "shared.nif").read_bytes(), b"skyui-shared")
+            self.assertFalse((data / "meshes").exists())
+            update.mkdir()
+            unavailable = run("unavailable")
+            self.assertIn("unavailable=1 format_changed=0 source_changed=0", unavailable)
+            self.assertIn("active=0 stale=0 filtered=0", unavailable)
+            self.assertIn("stage=launch data=2 base=2 update=3 saved_update=0", unavailable)
+            update.rmdir()
+            write_bsa(update, {"meshes/update.nif": b"update"})
+            run("write", base, update)
+            ready_with_update = run("ready")
+            self.assertIn("active=1 stale=0 filtered=1", ready_with_update)
+            self.assertIn("stage=launch data=2 base=2 update=2 saved_update=0", ready_with_update)
+            self.assertIn("active=1 stale=1 filtered=1", run("partially-current"))
+            self.assertIn("unavailable=0 format_changed=1 source_changed=1", run("metadata-rejected"))
+            os.utime(base, ns=(original_time, original_time + 2_000_000_000))
+            changed = run("source-changed")
+            self.assertIn("unavailable=0 format_changed=0 source_changed=1", changed)
+            self.assertIn("active=0 stale=1 filtered=0", changed)
+            self.assertIn("IOS_MESHOPT final applied=0", changed)
+            run("write", base, update)
+            (packages / "Views").rename(packages / "OldViews")
+            (packages / "Views").touch()
+            failed = run("deploy-failed")
+            self.assertIn("active=1 stale=0 filtered=1", failed)
+            self.assertIn("IOS_MESHOPT final applied=0", failed)
 
     def test_unreadable_and_foreign_files_are_counted_and_never_written(self):
         d = self.folder()
