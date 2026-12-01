@@ -114,6 +114,7 @@ typedef enum SkyrimDiagnosticSettingKey {
     X("IOS_MESHOPT", "^IOS_MESHOPT sources stage=(?:launch|build|reuse|publish) data=[0-3] base=[0-3] update=[0-3] saved_update=[0-2]$") \
     X("IOS_MESHOPT", "^IOS_MESHOPT selection data=[0-3] base=[0-3] update=[0-3] saved_update=[0-2] check=[0124] same_profile=[01] applied=[01]$") \
     X("IOS_MESHOPT", "^IOS_MESHOPT final applied=[01]$") \
+    X("IOS_MESHOPT", "^IOS_MESHOPT verify result=[0-3]$") \
     X("IOS_MESHOPT", "^IOS_MESHOPT reject hash=[0-9a-f]{16} reason=(?:verify|read|write)$") \
     X("IOS_SHADER_OPTION", "^IOS_SHADER_OPTION option=[0-7] enabled=[01]$") \
     X("IOS_SHADER_POLICY", "^IOS_SHADER_POLICY schema=1 module_cold=[01] cold_scope=[01]$") \

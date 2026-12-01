@@ -691,3 +691,11 @@
 "Could not verify the original mesh archives." = "No se pudieron verificar los archivos de mallas originales.";
 "Could not verify the original mesh archives at launch. The optimized meshes were skipped." = "No se pudieron verificar los archivos de mallas originales al iniciar y se omitieron las mallas optimizadas.";
 "%@ — not applied at launch" = "%@ — sin aplicar en este inicio";
+"Checking existing meshes…" = "Comprobando las mallas guardadas…";
+"Verify existing meshes" = "Comprobar las mallas guardadas";
+"The archive details changed. Choose Verify existing meshes in Settings > MOD to check this copy." = "Han cambiado los datos del archivo. En Ajustes > MOD, elige «Comprobar las mallas guardadas» para revisar esta copia.";
+"This mesh package is incomplete. Rebuild it in Settings > MOD." = "Este paquete de mallas está incompleto. Vuelve a crearlo en Ajustes > MOD.";
+"Could not finish checking the meshes. You can try again." = "No se pudo completar la comprobación de las mallas. Puedes volver a intentarlo.";
+"The inputs changed during verification. Check the meshes again." = "Los archivos o ajustes cambiaron durante la comprobación. Vuelve a comprobar las mallas.";
+"The saved meshes do not match the game files. Rebuild them in Settings > MOD." = "Las mallas guardadas no coinciden con los archivos del juego. Vuelve a crearlas en Ajustes > MOD.";
+"Meshes verified. Fully close and reopen the app to use them." = "Mallas comprobadas. Cierra la aplicación por completo y vuelve a abrirla para usarlas.";

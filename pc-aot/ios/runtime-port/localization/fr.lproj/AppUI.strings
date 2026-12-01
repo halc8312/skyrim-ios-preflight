@@ -691,3 +691,11 @@
 "Could not verify the original mesh archives." = "Impossible de vérifier les archives des maillages d’origine.";
 "Could not verify the original mesh archives at launch. The optimized meshes were skipped." = "Impossible de vérifier les archives des maillages d’origine au lancement. Les maillages optimisés n’ont pas été utilisés.";
 "%@ — not applied at launch" = "%@ — non appliqués au lancement";
+"Checking existing meshes…" = "Vérification des maillages existants…";
+"Verify existing meshes" = "Vérifier les maillages existants";
+"The archive details changed. Choose Verify existing meshes in Settings > MOD to check this copy." = "Les informations des archives ont changé. Dans Réglages > MOD, choisissez « Vérifier les maillages existants » pour contrôler cette copie.";
+"This mesh package is incomplete. Rebuild it in Settings > MOD." = "Ce paquet de maillages est incomplet. Recréez-le dans Réglages > MOD.";
+"Could not finish checking the meshes. You can try again." = "La vérification des maillages a été interrompue. Vous pouvez réessayer.";
+"The inputs changed during verification. Check the meshes again." = "Les fichiers ou les réglages ont changé pendant la vérification. Vérifiez de nouveau les maillages.";
+"The saved meshes do not match the game files. Rebuild them in Settings > MOD." = "Les maillages enregistrés ne correspondent pas aux fichiers du jeu. Recréez-les dans Réglages > MOD.";
+"Meshes verified. Fully close and reopen the app to use them." = "Maillages vérifiés. Fermez complètement l’app puis rouvrez-la pour les utiliser.";

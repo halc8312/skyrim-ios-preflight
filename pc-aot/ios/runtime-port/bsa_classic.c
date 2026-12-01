@@ -152,17 +152,17 @@ uint64_t skyrim_bsa_unpacked_size(const SkyrimBsa *a, size_t i) {
     return le32(h);
 }
 
-int skyrim_bsa_read(const SkyrimBsa *a, size_t i, uint8_t **out, size_t *size) {
+int skyrim_bsa_read_limited(const SkyrimBsa *a, size_t i, size_t limit, uint8_t **out, size_t *size) {
     *out = NULL; *size = 0;
     if (!a || i >= a->n) return -1;
     off_t at; size_t len; int comp;
-    if (locate(a, &a->e[i], &at, &len, &comp) || len > 0x7FFFFFFFu) return -2;
+    if (locate(a, &a->e[i], &at, &len, &comp) || len > limit || len > 0x7FFFFFFFu) return -2;
     uint8_t *raw = malloc(len ? len : 1);
     if (!raw || pread_all(a->fd, raw, len, at)) { free(raw); return -3; }
     if (!comp) { *out = raw; *size = len; return 0; }
     if (len < 4) { free(raw); return -4; }
     const uint32_t original = le32(raw);
-    if (original > 0x7FFFFFFFu) { free(raw); return -4; }
+    if (original > limit || original > 0x7FFFFFFFu) { free(raw); return -4; }
     uint8_t *data = malloc(original ? original : 1);
     if (!data) { free(raw); return -1; }
     uLongf got = original;
@@ -171,4 +171,8 @@ int skyrim_bsa_read(const SkyrimBsa *a, size_t i, uint8_t **out, size_t *size) {
     if (zr != Z_OK || got != original) { free(data); return -5; }
     *out = data; *size = original;
     return 0;
+}
+
+int skyrim_bsa_read(const SkyrimBsa *a, size_t i, uint8_t **out, size_t *size) {
+    return skyrim_bsa_read_limited(a, i, 0x7FFFFFFFu, out, size);
 }

@@ -223,8 +223,11 @@ class MeshPackTests(unittest.TestCase):
                      'IOS_DIAG_SETTING key=20 value=1', 'IOS_DIAG_SETTING key=22 value=0'):
             with self.subTest(line=line):
                 schema.line(line)
+        for verdict in range(4):
+            schema.line(f'IOS_MESHOPT verify result={verdict}')
         for line in ('IOS_MESHOPT reject path=meshes/x.nif reason=verify', 'IOS_MESHOPT reject hash=0123456789abcdef reason=other',
                      'IOS_MESHOPT input_check unavailable=1 format_changed=0 source_changed=0 file=Skyrim.bsa',
+                     'IOS_MESHOPT verify result=4', 'IOS_MESHOPT verify result=1 path=/private/file',
                      'IOS_MESHOPT sources stage=launch data=2 base=2 update=3 saved_update=1024',
                      'IOS_MESHOPT final applied=1 path=/private/documents',
                      'IOS_MESHOPT summary level=3 merge=0 files=1 changed=1 kept=0 rejected=0 unreadable=0 skipped_bsa=0 seconds=1 free_mb=1',
@@ -311,13 +314,17 @@ static NSString *LegacyVersionTwoKey(NSArray<NSString *> *archives) {
     return key;
 }
 
-static void WritePackage(NSString *pid, NSNumber *version, NSString *key) {
-    NSDictionary *pkg = @{@"id":pid, @"generated":@"meshopt", @"meshoptVersion":version, @"meshoptInputs":key};
-    NSString *directory = PackageDir(pid);
+static void SavePackage(NSDictionary *pkg) {
+    NSString *directory = PackageDir(pkg[@"id"]);
     assert([NSFileManager.defaultManager createDirectoryAtPath:directory
         withIntermediateDirectories:YES attributes:nil error:NULL]);
     NSData *bytes = [NSJSONSerialization dataWithJSONObject:pkg options:0 error:NULL];
     assert([bytes writeToFile:[directory stringByAppendingPathComponent:@"package.json"] atomically:YES]);
+}
+
+static void WritePackage(NSString *pid, NSNumber *version, NSString *key) {
+    SavePackage(@{@"id":pid, @"generated":@"meshopt", @"meshoptVersion":version, @"meshoptInputs":key,
+                  @"meshoptLevel":@2, @"meshoptMerge":@NO, @"files":@2, @"bytes":@25});
 }
 
 static void WriteMesh(NSString *pid, NSString *name, NSString *contents) {
@@ -347,6 +354,29 @@ int main(int argc, char **argv) {
             WriteMesh(@"skyui", @"shared.nif", @"skyui-shared");
             return 0;
         }
+        if ([mode hasPrefix:@"verify-"]) {
+            assert(argc == 5 || argc == 6);
+            NSMutableArray<NSString *> *paths = [NSMutableArray array];
+            for (int i = 4; i < argc; ++i) [paths addObject:[NSString stringWithUTF8String:argv[i]]];
+            NSString *key = LegacyVersionTwoKey(paths);
+            NSDictionary *snapshot = LoadPackage(@"match");
+            BOOL success = [mode isEqual:@"verify-success"];
+            NSString *end = [mode isEqual:@"verify-raced"] ? @"changed during verification" : key;
+            int proof = 1;
+            if ([mode isEqual:@"verify-failed"]) proof = 0;
+            if ([mode isEqual:@"verify-unavailable"]) proof = -1;
+            NSMutableDictionary *current = [LoadPackage(@"match") mutableCopy];
+            if ([mode isEqual:@"verify-package-raced"]) current[@"id"] = @"replacement";
+            NSDictionary *record = MeshRecordVerifiedInputs(snapshot, current, key, end, proof);
+            if (success) {
+                assert([record[@"meshoptVerifiedInputs"] isEqual:key]);
+                assert([record[@"meshoptInputs"] isEqual:snapshot[@"meshoptInputs"]]);
+                SavePackage(record);
+            } else {
+                assert(record == nil);
+            }
+            return 0;
+        }
         assert(argc == 4);
         NSMutableArray<NSString *> *ids = [@[@"skyui", @"match"] mutableCopy];
         if ([mode isEqual:@"metadata-rejected"])
@@ -361,6 +391,7 @@ int main(int argc, char **argv) {
         } else {
             assert([ids isEqual:@[@"skyui"]]);
             if ([mode isEqual:@"unavailable"]) assert([notice hasPrefix:@"Could not verify"]);
+            else if ([mode isEqual:@"source-changed"]) assert([notice containsString:@"Verify existing meshes"]);
             else assert([notice containsString:@"out of date"]);
         }
         NSString *view = FinishLaunch(originalGameDirectory, @{@"id":mode}, ids);
@@ -413,6 +444,10 @@ int main(int argc, char **argv) {
             self.assertEqual((view_meshes / "optimized.nif").read_bytes(), b"optimized")
             self.assertEqual((view_meshes / "shared.nif").read_bytes(), b"skyui-shared")
             self.assertFalse((data / "meshes").exists())
+            # An optional archive appearing later changes the actual source set.
+            write_bsa(update, {"meshes/update.nif": b"update"})
+            self.assertIn("source_changed=1", run("source-changed"))
+            update.unlink()
             update.mkdir()
             unavailable = run("unavailable")
             self.assertIn("unavailable=1 format_changed=0 source_changed=0", unavailable)
@@ -424,13 +459,52 @@ int main(int argc, char **argv) {
             ready_with_update = run("ready")
             self.assertIn("active=1 stale=0 filtered=1", ready_with_update)
             self.assertIn("stage=launch data=2 base=2 update=2 saved_update=0", ready_with_update)
+            hidden_update = root / "saved-update.bsa"
+            update.rename(hidden_update)
+            self.assertIn("source_changed=1", run("source-changed"))
+            hidden_update.rename(update)
             self.assertIn("active=1 stale=1 filtered=1", run("partially-current"))
             self.assertIn("unavailable=0 format_changed=1 source_changed=1", run("metadata-rejected"))
-            os.utime(base, ns=(original_time, original_time + 2_000_000_000))
+            # Preserve the original archive, then model restoring identical bytes
+            # from a backup onto a different inode with a different timestamp.
+            saved_base = root / "saved-base.bsa"
+            base.rename(saved_base)
+            shutil.copyfile(saved_base, base)
+            self.assertNotEqual(saved_base.stat().st_ino, base.stat().st_ino)
+            copy_time = original_time + 2_000_000_000
+            os.utime(base, ns=(copy_time, copy_time))
             changed = run("source-changed")
             self.assertIn("unavailable=0 format_changed=0 source_changed=1", changed)
             self.assertIn("active=0 stale=1 filtered=0", changed)
             self.assertIn("IOS_MESHOPT final applied=0", changed)
+            package_file = packages / "match/package.json"
+            legacy_package = package_file.read_bytes()
+            run("verify-failed", base, update)
+            run("verify-unavailable", base, update)
+            run("verify-raced", base, update)
+            run("verify-package-raced", base, update)
+            self.assertEqual(package_file.read_bytes(), legacy_package)
+            self.assertIn("IOS_MESHOPT final applied=0", run("source-changed"))
+            run("verify-success", base, update)
+            self.assertIn("IOS_MESHOPT final applied=1", run("ready"))
+            verified_package = package_file.read_bytes()
+            update.rename(hidden_update)
+            update.mkdir()
+            self.assertIn("IOS_MESHOPT final applied=0", run("unavailable"))
+            update.rmdir()
+            hidden_update.rename(update)
+            self.assertIn("IOS_MESHOPT final applied=1", run("ready"))
+            # Another input change is not covered by the first proof, even when
+            # both archive sizes match. Failure must preserve the accepted alias.
+            write_bsa(base, {"meshes/base.nif": b"edit"})
+            self.assertEqual(base.stat().st_size, saved_base.stat().st_size)
+            os.utime(base, ns=(copy_time + 2_000_000_000,) * 2)
+            self.assertIn("IOS_MESHOPT final applied=0", run("source-changed"))
+            run("verify-failed", base, update)
+            self.assertEqual(package_file.read_bytes(), verified_package)
+            base.unlink()
+            saved_base.rename(base)
+            self.assertIn("IOS_MESHOPT final applied=1", run("ready"))
             run("write", base, update)
             (packages / "Views").rename(packages / "OldViews")
             (packages / "Views").touch()

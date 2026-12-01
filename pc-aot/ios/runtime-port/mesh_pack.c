@@ -9,6 +9,7 @@
 #include "mesh_opt_core.h"
 #include "mesh_opt_verify.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -83,9 +84,155 @@ uint64_t skyrim_meshpack_estimate(const char *const *archives, size_t narchives)
     return total;
 }
 
-/* ---- progress file ------------------------------------------------------------------------------ */
+/* An archive member is always lower-case. collect() keeps the winning archive for each path. */
+static int compare_path(const void *key, const void *entry) {
+    return strcmp((const char *)key, ((const Item *)entry)->name);
+}
 
-static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static unsigned targets_for_path(const SkyrimMeshPack *job, const Item *items, size_t count, const char *path) {
+    unsigned targets = ends_with(path, ".bto") ? job->bto_targets : job->nif_targets;
+    char morph[4096];
+    size_t length = strlen(path);
+    if (!strncmp(path, "meshes/actors/character/", 24) || length >= sizeof morph)
+        return targets | SKYRIM_MESHOPT_NO_VERTEX_CHANGES;
+    memcpy(morph, path, length - 4);
+    memcpy(morph + length - 4, ".tri", 5);
+    if (bsearch(morph, items, count, sizeof *items, compare_path)) targets |= SKYRIM_MESHOPT_NO_VERTEX_CHANGES;
+    return targets;
+}
+
+typedef struct {
+    const SkyrimMeshPack *job;
+    SkyrimBsa **archives;
+    Item *items;
+    size_t count;
+    uint64_t files_left, bytes_left;
+    size_t total;
+} MeshRecovery;
+
+/* The geometry verifier alone permits equivalent triangle drawings. A recovered mesh may come
+ * from a different archive, so require deterministic output bytes as well, including opaque
+ * fields such as node metadata. Reproduce only this file, in memory. */
+static int verify_recovered_mesh(const uint8_t *original, size_t original_size, const uint8_t *output,
+                                 size_t size, unsigned targets) {
+    if (size != original_size || memcmp(original, output, size)) {
+        uint8_t *expected = NULL;
+        size_t expected_size = 0;
+        errno = 0;
+        int rc = skyrim_meshopt_nif_ex(original, original_size, targets, &expected, &expected_size, NULL);
+        int allocation_failed = errno == ENOMEM;
+        int identical = !rc && expected_size == size && !memcmp(expected, output, size);
+        skyrim_meshopt_free(expected);
+        if (!identical) return allocation_failed ? -1 : 0;
+    }
+    const char *why;
+    errno = 0;
+    int rc = skyrim_meshopt_verify(original, original_size, output, size, targets, &why);
+    if (!rc) return 1;
+    return errno == ENOMEM || !strcmp(why, "out of memory") ? -1 : 0;
+}
+
+static int compare_existing_file(MeshRecovery *r, int fd, const char *path, const struct stat *st) {
+    if (!S_ISREG(st->st_mode) || st->st_size <= 0 || !r->files_left ||
+        (uint64_t)st->st_size > r->bytes_left || !(ends_with(path, ".nif") || ends_with(path, ".bto"))) return 0;
+    const Item *source = bsearch(path, r->items, r->count, sizeof *r->items, compare_path);
+    if (!source) return 0;
+    /* Recovery can be deferred on memory pressure. Never allocate for the entire package. */
+    const size_t limit = 128u << 20;
+    if ((uint64_t)st->st_size > limit) return -1;
+    const size_t size = (size_t)st->st_size;
+    uint8_t *original = NULL;
+    size_t original_size = 0;
+    if (skyrim_bsa_read_limited(r->archives[source->archive], source->index, limit, &original, &original_size)) return -1;
+    uint8_t *output = malloc(size);
+    int result = -1;
+    if (output) {
+        size_t at = 0;
+        while (at < size) {
+            ssize_t n = read(fd, output + at, size - at);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            at += (size_t)n;
+        }
+        uint8_t trailing;
+        ssize_t after;
+        do { after = read(fd, &trailing, 1); } while (after < 0 && errno == EINTR);
+        if (at == size && after == 0) {
+            unsigned targets = targets_for_path(r->job, r->items, r->count, path);
+            result = verify_recovered_mesh(original, original_size, output, size, targets);
+        }
+        free(output);
+    }
+    free(original);
+    if (result == 1) {
+        --r->files_left;
+        r->bytes_left -= size;
+        if (r->job->progress && r->job->progress(r->job->ctx, r->total - (size_t)r->files_left, r->total, path))
+            return -1;
+    }
+    return result;
+}
+
+/* Consume dirfd. Descend by descriptor, so a link substituted in the tree cannot escape the package. */
+static int compare_existing_dir(MeshRecovery *r, int fd, char *path, size_t prefix, size_t capacity, unsigned depth) {
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return -1; }
+    int result = 1;
+    while (result == 1) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno) result = -1;
+            break;
+        }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        size_t n = strlen(name);
+        if (depth >= 64 || n + 2 > capacity - prefix) { result = -1; break; }
+        memcpy(path + prefix, name, n + 1);
+        struct stat st;
+        if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW)) { result = -1; break; }
+        if (!(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) { result = 0; break; }
+        int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+        int child = openat(fd, name, S_ISDIR(st.st_mode) ? flags | O_DIRECTORY : flags);
+        if (child < 0) { result = -1; break; }
+        if (S_ISDIR(st.st_mode)) {
+            path[prefix + n] = '/';
+            result = compare_existing_dir(r, child, path, prefix + n + 1, capacity, depth + 1);
+        } else {
+            if (fstat(child, &st)) result = -1;
+            else result = compare_existing_file(r, child, path, &st);
+            if (close(child)) result = -1;
+        }
+    }
+    if (closedir(dir)) return -1;
+    return result;
+}
+
+int skyrim_meshpack_verify_existing(const SkyrimMeshPack *job, uint64_t expected_files, uint64_t expected_bytes) {
+    if (!job || !job->archives || !job->narchives || !job->out_dir) return -1;
+    if (!expected_files || !expected_bytes) return 0;
+    MeshRecovery r = {.job = job, .files_left = expected_files, .bytes_left = expected_bytes, .total = (size_t)expected_files};
+    if (open_all(job->archives, job->narchives, &r.archives)) return -1;
+    int result = -1;
+    if (!collect((const SkyrimBsa *const *)r.archives, job->narchives, &r.items, &r.count)) {
+        struct stat st;
+        if (lstat(job->out_dir, &st) == 0) {
+            if (!S_ISDIR(st.st_mode) || expected_files > r.count) result = 0;
+            else {
+                int fd = open(job->out_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                char path[4096];
+                if (fd >= 0) result = compare_existing_dir(&r, fd, path, 0, sizeof path, 0);
+                if (result == 1 && (r.files_left || r.bytes_left)) result = 0;
+            }
+        } else if (errno == ENOENT) result = 0;
+    }
+    free(r.items);
+    close_all(r.archives, job->narchives);
+    return result;
+}
+
+/* ---- progress file ------------------------------------------------------------------------------ */
 
 typedef struct {
     char *path;
@@ -133,8 +280,8 @@ typedef struct {
     SkyrimBsa **bsa;
     Item *items;
     size_t count, next, done;
-    char **tri_stems;               /* sorted ".tri" names without the extension */
-    size_t ntri;
+    const Item *all_items;          /* includes .tri entries for the vertex-number check */
+    size_t all_count;
     Finished *resumed;              /* sorted paths finished by an earlier run */
     size_t nresumed;
     pthread_mutex_t lock;
@@ -175,17 +322,6 @@ static int write_file(const char *root, const char *rel, const uint8_t *data, si
     return 0;
 }
 
-static int in_sorted(char *const *list, size_t n, const char *key) {
-    size_t lo = 0, hi = n;
-    while (lo < hi) {
-        const size_t mid = (lo + hi) / 2;
-        const int c = strcmp(list[mid], key);
-        if (!c) return 1;
-        if (c < 0) lo = mid + 1; else hi = mid;
-    }
-    return 0;
-}
-
 static int already_finished(const Ctx *c, const char *path) {
     Finished key = {(char *)path, 0};
     if (!c->nresumed) return 0;
@@ -223,12 +359,7 @@ static void *worker(void *arg) {
             size_t on = 0, nn = 0;
             if (skyrim_bsa_read(c->bsa[it->archive], it->index, &orig, &on) != 0) status = "unreadable";
             else {
-                const int bto = ends_with(it->name, ".bto");
-                unsigned targets = bto ? c->job->bto_targets : c->job->nif_targets;
-                char stem[2048];
-                snprintf(stem, sizeof stem, "%s", it->name);
-                stem[strlen(stem) - 4] = 0;
-                if (in_sorted(c->tri_stems, c->ntri, stem) || !strncmp(it->name, "meshes/actors/character/", 24)) targets |= SKYRIM_MESHOPT_NO_VERTEX_CHANGES;
+                unsigned targets = targets_for_path(c->job, c->all_items, c->all_count, it->name);
                 if (skyrim_meshopt_nif_ex(orig, on, targets, &opt, &nn, &st) != 0) status = "unreadable";
                 else if (nn == on && !memcmp(orig, opt, on)) status = "unchanged";
                 else {
@@ -282,17 +413,11 @@ int skyrim_meshpack_run(const SkyrimMeshPack *job, SkyrimMeshPackResult *result)
     if (mkdirs(job->out_dir)) { free(items); close_all(c.bsa, job->narchives); return -4; }
     /* the work list: .nif and .bto (the .tri names only mark heads whose vertex numbers must stay) */
     Item *work = malloc((count ? count : 1) * sizeof *work);
-    char **tri = malloc((count ? count : 1) * sizeof *tri);
-    size_t nwork = 0, ntri = 0;
-    if (!work || !tri) { free(items); free(work); free(tri); close_all(c.bsa, job->narchives); return -3; }
-    for (size_t i = 0; i < count; ++i) {
-        if (ends_with(items[i].name, ".tri")) {
-            char *s = strdup(items[i].name);
-            if (s) { s[strlen(s) - 4] = 0; tri[ntri++] = s; }
-        } else work[nwork++] = items[i];
-    }
-    qsort(tri, ntri, sizeof *tri, cmp_str);
-    c.items = work; c.count = nwork; c.tri_stems = tri; c.ntri = ntri;
+    size_t nwork = 0;
+    if (!work) { free(items); close_all(c.bsa, job->narchives); return -3; }
+    for (size_t i = 0; i < count; ++i)
+        if (!ends_with(items[i].name, ".tri")) work[nwork++] = items[i];
+    c.items = work; c.count = nwork; c.all_items = items; c.all_count = count;
     result->files = nwork;
     c.resumed = load_state(job->state_path, &c.nresumed);
     if (job->state_path) {
@@ -314,8 +439,7 @@ int skyrim_meshpack_run(const SkyrimMeshPack *job, SkyrimMeshPackResult *result)
     }
     for (size_t i = 0; i < c.nresumed; ++i) free(c.resumed[i].path);
     free(c.resumed);
-    for (size_t i = 0; i < ntri; ++i) free(tri[i]);
-    free(tri); free(work); free(items);
+    free(work); free(items);
     close_all(c.bsa, job->narchives);
     return c.setup_error ? SKYRIM_MESHPACK_WRITE_FAILED : 0;
 }

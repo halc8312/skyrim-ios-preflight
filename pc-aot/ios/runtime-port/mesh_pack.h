@@ -51,6 +51,12 @@ uint64_t skyrim_meshpack_estimate(const char *const *archives, size_t narchives)
 enum { SKYRIM_MESHPACK_WRITE_FAILED = -5 };
 int skyrim_meshpack_run(const SkyrimMeshPack *job, SkyrimMeshPackResult *result);
 
+/* Read-only recovery for a completed package: compare every loose NIF/BTO with its winning
+ * source, using the build targets and the current .tri protection. Verifies the package
+ * manifest counts and reproduces optimizer bytes in memory without writing to the package. 1 compatible, 0 incompatible,
+ * -1 when checking was not possible (I/O, memory, cancellation or resource limit). */
+int skyrim_meshpack_verify_existing(const SkyrimMeshPack *job, uint64_t expected_files, uint64_t expected_bytes);
+
 #ifdef __cplusplus
 }
 #endif

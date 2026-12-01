@@ -358,7 +358,8 @@ int skyrim_meshopt_verify(const uint8_t *orig, size_t osz, const uint8_t *opt, s
         seg_of[s.data] = s;
         if (s.shader >= 0 && (size_t)s.shader < fo.nb && shader_users) { if (shader_users[s.shader] < 255) ++shader_users[s.shader]; }
     }
-    const int merged = (targets & SKYRIM_MESHOPT_MERGE) != 0;
+    const int preserve_vertices = (targets & SKYRIM_MESHOPT_NO_VERTEX_CHANGES) != 0;
+    const int merged = !preserve_vertices && (targets & SKYRIM_MESHOPT_MERGE);
     /* the shapes under a parent whose child list changed may have been merged */
     uint8_t *maybe_target = calloc(fo.nb, 1);
     if (!maybe_target) FAIL("out of memory");
@@ -387,7 +388,7 @@ int skyrim_meshopt_verify(const uint8_t *orig, size_t osz, const uint8_t *opt, s
                 if (memcmp(orig + fo.b[i].off, opt + fn.b[i].off, 4) || a.flags != b.flags) { *why = "merged shape data header changed"; rc = 1; break; }
                 if (a.has_colors && !b.has_colors) {
                     if (!white(&a)) { *why = "dropped colours were not all white"; rc = 1; break; }
-                    if (shader_of[i] < 0 || !shader_users || shader_users[shader_of[i]] != 1) { *why = "colours dropped from a shape with a shared or unknown shader"; rc = 1; break; }
+                    if (shader_of[i] < 0 || (size_t)shader_of[i] >= fo.nb || !shader_users || shader_users[shader_of[i]] != 1) { *why = "colours dropped from a shape with a shared or unknown shader"; rc = 1; break; }
                     cleared_shader[shader_of[i]] |= 2;
                 } else if (!a.has_colors && b.has_colors) { *why = "colours appeared"; rc = 1; break; }
                 merge_target[i] = 1;
@@ -404,12 +405,12 @@ int skyrim_meshopt_verify(const uint8_t *orig, size_t osz, const uint8_t *opt, s
             int with_color = 1;
             if (a.has_colors && !b.has_colors) {
                 if (!white(&a)) { *why = "dropped colours were not all white"; rc = 1; break; }
-                if (skin_of[i] == -2 || shader_of[i] < 0 || !shader_users || shader_users[shader_of[i]] != 1) { *why = "colours dropped from a shape with a shared or unknown shader"; rc = 1; break; }
+                if (skin_of[i] == -2 || shader_of[i] < 0 || (size_t)shader_of[i] >= fo.nb || !shader_users || shader_users[shader_of[i]] != 1) { *why = "colours dropped from a shape with a shared or unknown shader"; rc = 1; break; }
                 dropped_data[i] = 1; with_color = 0;
                 cleared_shader[shader_of[i]] |= 2;      /* expected: the shader must show the cleared flag */
             } else if (!a.has_colors && b.has_colors) { *why = "colours appeared"; rc = 1; break; }
             if (seg_of[i].segmented) {
-                if (!same_arrays(&a, &b) || a.nt != b.nt || (a.has_colors && memcmp(orig + fo.b[i].off + a.col, opt + fn.b[i].off + b.col, (size_t)a.nv * 16))) { *why = "a segmented shape's vertices changed"; rc = 1; break; }
+                if (!same_arrays(&a, &b) || a.nt != b.nt || (a.has_colors && b.has_colors && memcmp(orig + fo.b[i].off + a.col, opt + fn.b[i].off + b.col, (size_t)a.nv * 16))) { *why = "a segmented shape's vertices changed"; rc = 1; break; }
                 uint8_t *inside = calloc(a.nt ? a.nt : 1, 1);
                 if (!inside) { *why = "out of memory"; rc = 1; break; }
                 for (uint32_t s = 0; s < seg_of[i].nseg && !rc; ++s) {
@@ -426,8 +427,8 @@ int skyrim_meshopt_verify(const uint8_t *orig, size_t osz, const uint8_t *opt, s
                 free(inside);
                 continue;
             }
-            if (skin_of[i] >= 0) {
-                if (!same_arrays(&a, &b)) { *why = "a skinned shape's vertices changed"; rc = 1; break; }
+            if (skin_of[i] >= 0 || preserve_vertices) {
+                if (!same_arrays(&a, &b)) { *why = "protected vertex numbers changed"; rc = 1; break; }
                 if (a.has_colors && b.has_colors && memcmp(orig + fo.b[i].off + a.col, opt + fn.b[i].off + b.col, (size_t)a.nv * 16)) { *why = "a skinned shape's colours changed"; rc = 1; break; }
             }
             uint64_t sa, da, sb, db;
@@ -460,7 +461,9 @@ int skyrim_meshopt_verify(const uint8_t *orig, size_t osz, const uint8_t *opt, s
             adv(&c, (size_t)rd32(&c) * 4 + 4);
             const uint32_t flags1 = rd32(&c);
             const size_t at = c.o - fo.b[i].off;
-            const uint32_t f2o = rd32(&c), f2n = (uint32_t)(opt[fn.b[i].off + at] | opt[fn.b[i].off + at + 1] << 8 | opt[fn.b[i].off + at + 2] << 16 | (uint32_t)opt[fn.b[i].off + at + 3] << 24);
+            const uint32_t f2o = rd32(&c);
+            if (c.bad) { *why = "a shader header is truncated"; rc = 1; break; }
+            const uint32_t f2n = (uint32_t)(opt[fn.b[i].off + at] | opt[fn.b[i].off + at + 1] << 8 | opt[fn.b[i].off + at + 2] << 16 | (uint32_t)opt[fn.b[i].off + at + 3] << 24);
             for (size_t q = 0; q < fo.b[i].size; ++q)
                 if ((q < at || q >= at + 4) && orig[fo.b[i].off + q] != opt[fn.b[i].off + q]) { *why = "a shader changed beyond its vertex-colour flag"; rc = 1; break; }
             if (rc) break;

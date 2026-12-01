@@ -691,3 +691,11 @@
 "Could not verify the original mesh archives." = "تعذّر التحقق من أرشيفات النماذج الأصلية.";
 "Could not verify the original mesh archives at launch. The optimized meshes were skipped." = "تعذّر التحقق من أرشيفات النماذج الأصلية عند بدء التشغيل، لذا لم تُستخدم النماذج المحسّنة.";
 "%@ — not applied at launch" = "%@ — لم يُطبّق عند بدء التشغيل";
+"Checking existing meshes…" = "جارٍ التحقق من المجسّمات المحفوظة…";
+"Verify existing meshes" = "التحقق من المجسّمات المحفوظة";
+"The archive details changed. Choose Verify existing meshes in Settings > MOD to check this copy." = "تغيّرت بيانات الأرشيف. اختر «التحقق من المجسّمات المحفوظة» من إعدادات التعديلات لفحص هذه النسخة.";
+"This mesh package is incomplete. Rebuild it in Settings > MOD." = "حزمة المجسّمات غير مكتملة. أعد إنشاءها من إعدادات التعديلات.";
+"Could not finish checking the meshes. You can try again." = "تعذّر إكمال التحقق من المجسّمات. يمكنك المحاولة مجددًا.";
+"The inputs changed during verification. Check the meshes again." = "تغيّرت الملفات أو الإعدادات أثناء التحقق. افحص المجسّمات مجددًا.";
+"The saved meshes do not match the game files. Rebuild them in Settings > MOD." = "المجسّمات المحفوظة لا تتطابق مع ملفات اللعبة. أعد إنشاءها من إعدادات التعديلات.";
+"Meshes verified. Fully close and reopen the app to use them." = "تم التحقق من المجسّمات. أغلق التطبيق تمامًا ثم افتحه لاستخدامها.";

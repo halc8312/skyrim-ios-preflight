@@ -3575,6 +3575,7 @@ static atomic_int meshPhase;                      /* 0 idle, 1 running, 2 paused
 static atomic_int meshCancel;
 static atomic_ulong meshDone, meshTotal;
 static NSString *meshFailure, *meshTargetProfileID; /* main thread */
+static NSString *meshVerificationProfile;          /* main thread, while checking an installed package */
 
 enum MeshArchiveStatus {
     MeshArchiveUnchecked,
@@ -3648,8 +3649,20 @@ enum MeshInputStatus {
 static enum MeshInputStatus MeshCheckInputs(NSDictionary *package, NSString *inputs) {
     if (!inputs) return MeshInputsUnavailable;
     if (![package[@"meshoptVersion"] isEqual:@(kMeshOptVersion)]) return MeshFormatChanged;
-    if (![inputs isEqual:package[@"meshoptInputs"]]) return MeshSourceChanged;
-    return MeshInputsMatch;
+    if ([inputs isEqual:package[@"meshoptInputs"]] || [inputs isEqual:package[@"meshoptVerifiedInputs"]])
+        return MeshInputsMatch;
+    return MeshSourceChanged;
+}
+
+/* Preserve the original v2 key. Only a completed comparison of the saved
+ * outputs to the winning source meshes can authorize a second source key. */
+static NSDictionary *MeshRecordVerifiedInputs(NSDictionary *snapshot, NSDictionary *current,
+                                             NSString *startInputs, NSString *endInputs, int verified) {
+    if (verified != 1 || ![snapshot isEqual:current] || ![startInputs isEqual:endInputs] ||
+        MeshCheckInputs(current, endInputs) != MeshSourceChanged) return nil;
+    NSMutableDictionary *updated = [current mutableCopy];
+    updated[@"meshoptVerifiedInputs"] = endInputs;
+    return updated;
 }
 
 static enum MeshArchiveStatus MeshRecordedUpdate(NSDictionary *package) {
@@ -3735,6 +3748,9 @@ void skyrim_mods_mesh_startup_settings(int *level, int *merge) {
 static NSString *MeshStatusText(void) {
     NSDictionary *profile = SelectedProfile();
     NSString *profileID = profile[@"id"];
+    if ([meshVerificationProfile isEqual:profileID])
+        return [NSString stringWithFormat:@"%@ %lu / %lu", T(@"Checking existing meshes…", @"作成済みメッシュを確認中…"),
+                atomic_load(&meshDone), atomic_load(&meshTotal)];
     int phase = atomic_load(&meshPhase);
     unsigned long done = atomic_load(&meshDone), total = atomic_load(&meshTotal);
     if ([meshTargetProfileID isEqual:profileID]) {
@@ -3769,6 +3785,8 @@ static NSString *MeshStatusText(void) {
     NSString *kind = [pkg[@"meshoptLevel"] intValue] >= 2 ? T(@"All", @"すべて") : T(@"Standard", @"標準");
     if (status == MeshInputsUnavailable)
         return T(@"Could not verify the original mesh archives.", @"元のメッシュ用アーカイブを確認できませんでした。");
+    if (status == MeshSourceChanged)
+        return T(@"Verify existing meshes", @"作成済みメッシュを確認");
     if (status != MeshInputsMatch)
         return [NSString stringWithFormat:T(@"%@ — rebuild needed", @"%@ — 作り直しが必要"), kind];
     NSString *built = [NSString stringWithFormat:T(@"%@ — built (%@ files)", @"%@ — 作成済み（%@ファイル）"), kind, pkg[@"files"] ?: @0];
@@ -3878,7 +3896,7 @@ static BOOL MeshHasWorkForAnotherProfile(NSDictionary *saved, NSString *profileI
 
 /* Called by the main-thread confirmation, with an immutable target profile. */
 static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfileID) {
-    if (atomic_load(&meshPhase) == 1) return;
+    if (meshVerificationProfile || atomic_load(&meshPhase) == 1) return;
     NSDictionary *profile = ProfileById(targetProfileID);
     if (!profile) {
         skyrim_mobile_show_notice(T(@"The selected profile is unavailable.", @"選んだプロファイルを開けませんでした。"));
@@ -4075,7 +4093,7 @@ static void MeshObserveLifecycle(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
-            usingBlock:^(NSNotification *n) { (void)n; if (atomic_load(&meshPhase) == 1) atomic_store(&meshCancel, 1); }];
+            usingBlock:^(NSNotification *n) { (void)n; if (meshVerificationProfile || atomic_load(&meshPhase) == 1) atomic_store(&meshCancel, 1); }];
     });
 }
 
@@ -4145,9 +4163,12 @@ static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) {
         if (rejected & MeshInputsUnavailable)
             notice = T(@"Could not verify the original mesh archives at launch. The optimized meshes were skipped.",
                        @"起動時に元のメッシュ用アーカイブを確認できなかったため、最適化したメッシュは今回使いませんでした。");
-        else if (stale)
+        else if (rejected & MeshFormatChanged)
             notice = T(@"The optimized meshes are out of date. Rebuild them in Settings > MOD.",
                        @"最適化したメッシュが古いため、今回は使いませんでした。設定のMODから作り直してください。");
+        else if (rejected & MeshSourceChanged)
+            notice = T(@"The archive details changed. Choose Verify existing meshes in Settings > MOD to check this copy.",
+                       @"元アーカイブの情報が変わりました。設定 → MOD → メッシュの最適化で「作成済みメッシュを確認」を選んでください。");
     }
     NSUInteger filtered = 0;
     if (usable.count) {
@@ -4484,6 +4505,82 @@ enum {
         break;
     }
 }
+- (void)verifyMeshPackage:(NSString *)pid profileID:(NSString *)profileID {
+    if (meshVerificationProfile || atomic_load(&meshPhase) == 1) return;
+    NSDictionary *package = [MeshPackageForProfile(ProfileById(profileID), YES) copy];
+    if (![package[@"id"] isEqual:pid]) return;
+    NSArray<NSString *> *archives = nil;
+    NSString *inputs = MeshInputs(&archives, NULL, NULL, NULL);
+    if (MeshCheckInputs(package, inputs) != MeshSourceChanged) { [self meshChanged]; return; }
+    int level = [package[@"meshoptLevel"] intValue];
+    if ((level != 1 && level != 2) || ![package[@"files"] isKindOfClass:NSNumber.class] ||
+        ![package[@"bytes"] isKindOfClass:NSNumber.class] || [package[@"files"] longLongValue] <= 0 ||
+        [package[@"bytes"] longLongValue] <= 0) {
+        skyrim_mobile_show_notice(T(@"This mesh package is incomplete. Rebuild it in Settings > MOD.",
+                                    @"メッシュの作成データが不完全です。設定のMODから作り直してください。"));
+        return;
+    }
+    meshVerificationProfile = profileID;
+    MeshObserveLifecycle();
+    atomic_store(&meshCancel, 0);
+    atomic_store(&meshDone, 0);
+    atomic_store(&meshTotal, [package[@"files"] unsignedLongValue]);
+    BOOL previousIdleTimer = UIApplication.sharedApplication.idleTimerDisabled;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    meshFailure = nil;
+    if (atomic_load(&meshPhase) == 3) atomic_store(&meshPhase, 0);
+    NSString *dir = PackageDir(pid);
+    NSString *data = [dir stringByAppendingPathComponent:@"Data"];
+    NSString *manifest = [dir stringByAppendingPathComponent:@"package.json"];
+    [self meshChanged];
+    dispatch_async(MeshQueue(), ^{
+        const char *paths[2] = {archives.firstObject.fileSystemRepresentation,
+                                archives.count == 2 ? archives.lastObject.fileSystemRepresentation : NULL};
+        SkyrimMeshPack job = {0};
+        job.archives = paths;
+        job.narchives = archives.count;
+        job.out_dir = data.fileSystemRepresentation;
+        job.nif_targets = MeshTargets(level, [package[@"meshoptMerge"] boolValue]);
+        job.bto_targets = SKYRIM_MESHOPT_SHAPES;
+        job.progress = MeshProgress;
+        int verified = skyrim_meshpack_verify_existing(&job, [package[@"files"] unsignedLongLongValue],
+                                                       [package[@"bytes"] unsignedLongLongValue]);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *endInputs = MeshInputs(NULL, NULL, NULL, NULL);
+            NSDictionary *current = MutableJSON([NSData dataWithContentsOfFile:manifest]);
+            NSDictionary *updated = MeshRecordVerifiedInputs(package, current, inputs, endInputs, verified);
+            NSDictionary *selected = MeshPackageForProfile(ProfileById(profileID), YES);
+            int result;
+            NSString *message;
+            if (!endInputs || !current || verified < 0) {
+                result = 2;
+                message = T(@"Could not finish checking the meshes. You can try again.",
+                            @"メッシュを最後まで確認できませんでした。もう一度確認できます。");
+            } else if (![endInputs isEqual:inputs] || ![current isEqual:package] || ![selected[@"id"] isEqual:pid]) {
+                result = 3;
+                message = T(@"The inputs changed during verification. Check the meshes again.",
+                            @"確認中に元データまたは設定が変わりました。メッシュをもう一度確認してください。");
+            } else if (!verified) {
+                result = 0;
+                message = T(@"The saved meshes do not match the game files. Rebuild them in Settings > MOD.",
+                            @"作成済みメッシュと現在のゲームファイルが一致しません。設定のMODから作り直してください。");
+            } else if (!updated || !WriteJSON(updated, manifest)) {
+                result = 2;
+                message = T(@"Could not save mesh settings.", @"メッシュの設定を保存できませんでした。");
+            } else {
+                InvalidatePackages();
+                result = 1;
+                message = T(@"Meshes verified. Fully close and reopen the app to use them.",
+                            @"作成済みメッシュを確認できました。アプリを完全終了して開き直すと使えます。");
+            }
+            meshVerificationProfile = nil;
+            UIApplication.sharedApplication.idleTimerDisabled = previousIdleTimer;
+            fprintf(stderr, "IOS_MESHOPT verify result=%d\n", result);
+            [NSNotificationCenter.defaultCenter postNotificationName:@"SKMeshOptChanged" object:nil];
+            skyrim_mobile_show_notice(message);
+        });
+    });
+}
 - (void)confirmMeshBuild:(int)level resume:(BOOL)resume profileID:(NSString *)targetProfileID {
     NSDictionary *saved = resume ? MeshState() : nil;
     BOOL merge = level >= 2 && (resume ? [saved[@"merge"] boolValue] : MeshMergeForProfile(ProfileById(targetProfileID)));
@@ -4517,6 +4614,10 @@ enum {
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)chooseMesh:(NSIndexPath *)p {
+    if (meshVerificationProfile) {
+        skyrim_mobile_show_notice(T(@"Checking existing meshes…", @"作成済みメッシュを確認中…"));
+        return;
+    }
     NSDictionary *profile = SelectedProfile();
     NSString *profileID = [profile[@"id"] copy];
     int phase = atomic_load(&meshPhase);
@@ -4551,6 +4652,12 @@ enum {
             }]];
         }
         if (!otherWork) {
+            NSDictionary *enabled = MeshPackageForProfile(profile, YES);
+            if (enabled && MeshCheckInputs(enabled, MeshInputs(NULL, NULL, NULL, NULL)) == MeshSourceChanged)
+                [sheet addAction:[UIAlertAction actionWithTitle:T(@"Verify existing meshes", @"作成済みメッシュを確認")
+                    style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                        (void)a; [self verifyMeshPackage:enabled[@"id"] profileID:profileID];
+                    }]];
             [sheet addAction:[UIAlertAction actionWithTitle:T(@"Standard — moving bodies and distant objects (about 1.3 GB)", @"標準 — 動く体と遠景の物（約1.3GB）") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
                 (void)a; [self confirmMeshBuild:1 resume:NO profileID:profileID];
             }]];

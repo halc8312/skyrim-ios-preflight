@@ -21,6 +21,9 @@ uint64_t skyrim_bsa_unpacked_size(const SkyrimBsa *a, size_t i);
 /* Reads and, if needed, inflates file i into a malloc'ed buffer (free it). Returns 0 or a negative error. */
 int skyrim_bsa_read(const SkyrimBsa *a, size_t i, uint8_t **out, size_t *size);
 
+/* Same contract, with a byte limit on both the stored and inflated buffers. */
+int skyrim_bsa_read_limited(const SkyrimBsa *a, size_t i, size_t limit, uint8_t **out, size_t *size);
+
 #ifdef __cplusplus
 }
 #endif
