@@ -79,6 +79,29 @@ static void frame_threshold_and_end_crossing(void) {
     assert(result.width == 1564 && result.height == 720 && result.selected_height == 720);
 }
 
+static void missing_initial_frames(void) {
+    const uint64_t now = 150 * SECOND, start = now + COUNTDOWN, end = start + DURATION;
+    const struct {
+        uint64_t first, last;
+        unsigned status;
+    } cases[] = {
+        {start + 100 * MS, end, SKYRIM_BENCH_COMPLETE},
+        {start + 100 * MS + 1, end + SECOND, SKYRIM_BENCH_INCOMPLETE},
+        {end - 16 * MS, end, SKYRIM_BENCH_INCOMPLETE},
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        assert(skyrim_benchmark_start(SKYRIM_BENCH_STILL, now, 720, 60, 0, 0));
+        skyrim_benchmark_frame(start - MS);
+        expect_triggers(start, 0, 0);
+        skyrim_benchmark_frame(cases[i].first);
+        skyrim_benchmark_frame(cases[i].last);
+        const SkyrimBenchmarkResult result = take_result();
+        assert(result.status == cases[i].status && result.seen == 1);
+        assert(result.intervals == 1 && result.total_ns == cases[i].last - cases[i].first);
+        assert(result.over100 == (result.total_ns > 100 * MS));
+    }
+}
+
 static void cancel_timeout_and_restart(void) {
     const uint64_t now = 200 * SECOND, start = now + COUNTDOWN;
     SkyrimMobilePad pad = {0};
@@ -132,6 +155,7 @@ static void resize_and_unobserved_phase(void) {
 int main(void) {
     magic_press_and_release();
     frame_threshold_and_end_crossing();
+    missing_initial_frames();
     cancel_timeout_and_restart();
     resize_and_unobserved_phase();
     return 0;

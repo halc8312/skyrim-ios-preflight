@@ -124,6 +124,59 @@ static void table_full_and_long_report_reconcile(void) {
     (void)added;
 }
 
+static void image_refresh_preserves_sample_ids(void) {
+    CpuSampleImage a = *cpu_sample_image(0), b = *cpu_sample_image(1);
+    unsigned index;
+    uint64_t offset;
+    char old_record[160], record[160], line[8192];
+    assert(cpu_sample_format_image(old_record, sizeof old_record, 0));
+    uint64_t pc = a.base + 0x10;
+    cpu_sample_note_tick();
+    cpu_sample_add(1, 1, &pc, 1);
+
+    CpuSampleImage reversed[] = {b, a};
+    assert(cpu_sample_set_images(reversed, 2) == 2);
+    assert(cpu_sample_resolve(pc, &index, &offset) && index == 0 && offset == 0x10);
+    assert(cpu_sample_resolve(b.base, &index, &offset) && index == 1);
+
+    CpuSampleImage replacement = a;
+    ++replacement.uuid[0];
+    assert(cpu_sample_set_images(&replacement, 1) == 1);
+    assert(cpu_sample_resolve(pc, &index, &offset) && index == 2 && offset == 0x10);
+    assert(!cpu_sample_resolve(b.base, &index, &offset));
+    cpu_sample_add(1, 1, &pc, 1);
+    assert(drain(line, sizeof line));
+    assert(strstr(line, "stacks_total=2 ") && strstr(line, "1:1:1:0@10") && strstr(line, "1:1:1:2@10"));
+    assert(cpu_sample_format_image(record, sizeof record, 0) && !strcmp(record, old_record));
+
+    CpuSampleImage variants[] = {a, a, a};
+    variants[0].base += 0x800000000ull;
+    variants[1].base += 0x900000000ull;
+    variants[2].base += 0xa00000000ull;
+    ++variants[2].text_size;
+    assert(cpu_sample_set_images(variants, 3) == 3);
+    assert(!cpu_sample_resolve(pc, &index, &offset));
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(cpu_sample_resolve(variants[i].base + 0x40, &index, &offset));
+        assert(index == (i == 2 ? 3u : 0u) && offset == 0x40);
+    }
+    assert(cpu_sample_image_count() == 4);
+    assert(cpu_sample_set_images(NULL, 0) == 0 && cpu_sample_image_count() == 4);
+    assert(!cpu_sample_resolve(variants[0].base, &index, &offset));
+
+    for (unsigned i = 4; i < CPU_SAMPLE_MAX_IMAGES; ++i) {
+        replacement.uuid[0] = (uint8_t)i;
+        assert(cpu_sample_set_images(&replacement, 1) == 1);
+        assert(cpu_sample_resolve(pc, &index, &offset) && index == i);
+    }
+    CpuSampleImage at_capacity[] = {replacement, b};
+    at_capacity[0].uuid[0] = 0xff;
+    assert(cpu_sample_set_images(at_capacity, 2) == 1);
+    assert(cpu_sample_image_count() == CPU_SAMPLE_MAX_IMAGES);
+    assert(!cpu_sample_resolve(pc, &index, &offset));
+    assert(cpu_sample_resolve(b.base, &index, &offset) && index == 1);
+}
+
 int main(void) {
     set_images();
     resolve_boundaries();
@@ -137,6 +190,7 @@ int main(void) {
     fputs(image, stdout);
     assert(cpu_sample_format_image(image, sizeof image, 1));
     fputs(image, stdout);
+    image_refresh_preserves_sample_ids();
     fputs("cpu_sample_core=PASS\n", stdout);
     return 0;
 }

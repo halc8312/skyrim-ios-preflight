@@ -7,6 +7,7 @@
 
 #define NS_PER_MS UINT64_C(1000000)
 #define NS_PER_SECOND UINT64_C(1000000000)
+#define STALL_THRESHOLD_NS (100 * NS_PER_MS)
 #define HISTOGRAM_LIMIT_MS 2000u
 
 typedef struct {
@@ -152,12 +153,15 @@ void skyrim_benchmark_frame(uint64_t now) {
             ++result.intervals;
             result.total_ns += gap;
             if (gap > result.max_ns) result.max_ns = gap;
-            result.over100 += gap > 100 * NS_PER_MS;
+            result.over100 += gap > STALL_THRESHOLD_NS;
         }
         last_frame_ns = now;
         if (now >= end_ns) {
             unsigned expected = (1u << scenes[result.scene].count) - 1;
-            unsigned status = result.intervals && result.seen == expected
+            /* Measured intervals span the first present through this one.
+             * The unobserved start must not be long enough to hide a stall. */
+            uint64_t unobserved_ns = now - start_ns - result.total_ns;
+            unsigned status = result.intervals && result.seen == expected && unobserved_ns <= STALL_THRESHOLD_NS
                 ? SKYRIM_BENCH_COMPLETE : SKYRIM_BENCH_INCOMPLETE;
             finish(resized ? SKYRIM_BENCH_RESIZED : status, now);
         }

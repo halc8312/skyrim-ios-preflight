@@ -6,6 +6,12 @@
 /* Everything below runs on the sampler thread only. */
 static CpuSampleImage images[CPU_SAMPLE_MAX_IMAGES];
 static unsigned image_count;
+static struct {
+    uint64_t base;
+    uint32_t text_size;
+    unsigned index;
+} loaded_images[CPU_SAMPLE_MAX_IMAGES];
+static unsigned loaded_count;
 
 typedef struct Stack {
     uint64_t hash;
@@ -20,23 +26,33 @@ static unsigned stacks_used;
 static struct { unsigned ticks, samples, unresolved_leaf, suspend_errors, overruns, dropped; } window;
 
 unsigned cpu_sample_set_images(const CpuSampleImage *list, unsigned count) {
-    image_count = 0;
-    for (unsigned i = 0; list && i < count && i < CPU_SAMPLE_MAX_IMAGES; ++i) {
+    loaded_count = 0;
+    for (unsigned i = 0; list && i < count && loaded_count < CPU_SAMPLE_MAX_IMAGES; ++i) {
         /* A text size above 32 bits cannot be stored in an offset; drop it
          * rather than report wrapped offsets. */
         if (!list[i].base || !list[i].text_size || list[i].text_size > UINT32_MAX) continue;
-        images[image_count++] = list[i];
+        unsigned index = 0;
+        while (index < image_count && (images[index].text_size != list[i].text_size ||
+               memcmp(images[index].uuid, list[i].uuid, sizeof list[i].uuid))) ++index;
+        if (index == image_count) {
+            if (image_count == CPU_SAMPLE_MAX_IMAGES) continue;
+            images[image_count++] = list[i];
+        }
+        loaded_images[loaded_count].base = list[i].base;
+        loaded_images[loaded_count].text_size = (uint32_t)list[i].text_size;
+        loaded_images[loaded_count].index = index;
+        ++loaded_count;
     }
-    return image_count;
+    return loaded_count;
 }
 unsigned cpu_sample_image_count(void) { return image_count; }
 const CpuSampleImage *cpu_sample_image(unsigned index) { return index < image_count ? &images[index] : NULL; }
 
 int cpu_sample_resolve(uint64_t pc, unsigned *index, uint64_t *offset) {
-    for (unsigned i = 0; i < image_count; ++i) {
-        if (pc >= images[i].base && pc - images[i].base < images[i].text_size) {
-            *index = i;
-            *offset = pc - images[i].base;
+    for (unsigned i = 0; i < loaded_count; ++i) {
+        if (pc >= loaded_images[i].base && pc - loaded_images[i].base < loaded_images[i].text_size) {
+            *index = loaded_images[i].index;
+            *offset = pc - loaded_images[i].base;
             return 1;
         }
     }

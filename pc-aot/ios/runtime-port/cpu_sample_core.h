@@ -30,9 +30,12 @@ typedef struct CpuSampleImage {
     uint8_t uuid[16];       /* LC_UUID, to check the symbol table matches */
 } CpuSampleImage;
 
-/* Replace the image table. Not thread safe against a concurrent resolve: only
- * the sampler thread calls both. Returns the number of images kept. */
+/* Replace the current load addresses and return the number kept. Only the
+ * sampler thread calls this and resolve. A UUID and text size keep one index
+ * for the life of the process, including across unloads and relocations. */
 unsigned cpu_sample_set_images(const CpuSampleImage *images, unsigned count);
+/* Append-only metadata for log headers; base is the first observed address.
+ * Use cpu_sample_resolve to match an address in the current snapshot. */
 unsigned cpu_sample_image_count(void);
 const CpuSampleImage *cpu_sample_image(unsigned index);
 /* Returns 1, and sets the index and offset outputs, when pc lies inside a known image text segment. */

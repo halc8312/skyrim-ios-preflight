@@ -26,7 +26,8 @@ MAX_BYTES = 256 * 1024 * 1024
 MAX_LINE = 1024 * 1024
 MAX_WINDOWS = 20000
 MAX_SYMBOL_DISTANCE = 4 * 1024 * 1024   # a symbol further away than this is not a match
-LOW_RATE_FPS = 10.0
+LOW_RATE_FPS = 10
+KNOWN_THREADS = 128  # ordinal registry capacity in cpu_sampler.m
 WINDOW_FIELDS = ('schema', 'end_ns', 'window_ns', 'target_hz', 'ticks', 'samples', 'unresolved_leaf',
                  'suspend_errors', 'overruns', 'dropped', 'stacks_total', 'omitted_stacks',
                  'omitted_samples', 'stacks')
@@ -71,7 +72,8 @@ def parse_window(text):
             frames.append((int(image), int(offset, 16)))
         stacks.append(dict(count=int(match[1]), thread=int(match[2]), main=int(match[3]), frames=frames))
     listed = sum(s['count'] for s in stacks)
-    if not window['ticks'] or window['samples'] > window['ticks'] * 64 or \
+    if not 0 < window['window_ns'] <= window['end_ns'] or \
+            not window['ticks'] or window['samples'] > window['ticks'] * KNOWN_THREADS or \
             len(stacks) + window['omitted_stacks'] > window['stacks_total'] or \
             listed + window['omitted_samples'] + window['dropped'] != window['samples']:
         raise ValueError('inconsistent window')
@@ -91,7 +93,34 @@ def parse_timing_window(text):
     f = dict(token.partition('=')[::2] for token in text.split())
     if f.get('kind') != 'frame_gap':
         return None
-    return unsigned(f['end_ns']), unsigned(f['window_ns']), unsigned(f['samples'])
+    end, span, frames = (unsigned(f.get(key, '')) for key in ('end_ns', 'window_ns', 'samples'))
+    if not 0 < span <= end:
+        raise ValueError('invalid timing interval')
+    return end, span, frames
+
+
+class TimingCoverage:
+    """Union of observed intervals for one rate class, with cumulative durations."""
+
+    def __init__(self, intervals):
+        self.starts, self.ends, self.before = [], [], []
+        for start, end in sorted(intervals):
+            if self.ends and start <= self.ends[-1]:
+                self.ends[-1] = max(end, self.ends[-1])
+            else:
+                total = self.before[-1] + self.ends[-1] - self.starts[-1] if self.ends else 0
+                self.starts.append(start)
+                self.ends.append(end)
+                self.before.append(total)
+
+    def through(self, time):
+        index = bisect.bisect_right(self.starts, time) - 1
+        if index < 0:
+            return 0
+        return self.before[index] + min(time, self.ends[index]) - self.starts[index]
+
+    def overlap(self, start, end):
+        return self.through(end) - self.through(start)
 
 
 class Symbols:
@@ -166,15 +195,20 @@ def summarize(lines, symbols=None, expected_uuids=None, top=50):
     classes = {name: dict(self={}, inclusive={}, samples=0, windows=0) for name in ('running', 'low_rate', 'unknown')}
     per_thread, totals = {}, dict(samples=0, listed=0, omitted=0, dropped=0, unresolved_leaf=0,
                                   suspend_errors=0, overruns=0, ticks=0)
+    intervals = {'running': [], 'low_rate': []}
+    for end, span, frames in timing:
+        rate = 'low_rate' if frames * 1_000_000_000 < LOW_RATE_FPS * span else 'running'
+        intervals[rate].append((end - span, end))
+    coverage = {rate: TimingCoverage(periods) for rate, periods in intervals.items()}
     for window in windows:
+        span, end = window['window_ns'], window['end_ns']
+        running = coverage['running'].overlap(end - span, end)
+        low = coverage['low_rate'].overlap(end - span, end)
         label = 'unknown'
-        best = None
-        for end, span, frames in timing:
-            distance = abs(end - window['end_ns'])
-            if distance <= max(window['window_ns'], span) and (best is None or distance < best[0]):
-                best = (distance, span, frames)
-        if best and best[1]:
-            label = 'low_rate' if best[2] * 1e9 / best[1] < LOW_RATE_FPS else 'running'
+        if not low and 2 * running > span:
+            label = 'running'
+        elif not running and 2 * low > span:
+            label = 'low_rate'
         bucket = classes[label]
         bucket['windows'] += 1
         totals['samples'] += window['samples']
@@ -210,7 +244,7 @@ def summarize(lines, symbols=None, expected_uuids=None, top=50):
                  'A report window lists its most frequent stacks; omitted_samples and dropped samples are excluded from the ranking and counted in totals.',
                  'Frames outside the app images (system libraries) are not named; their time shows under the app function that called them when that caller is on the sampled stack.',
                  'A frameless leaf function hides its immediate caller from inclusive time. Self time is not affected.',
-                 'low_rate windows have fewer than 10 presented frames per second in the matching timing window; this is a rate heuristic, not proof of loading or a menu.',
+                 'low_rate means fewer than 10 presented frames per second. A single rate class must cover more than half of the CPU window, with no overlapping time in the other class; mixed or insufficient coverage is unknown.',
                  'Sampling perturbs timing slightly. Compare against a launch without sampling before drawing speed conclusions.',
                  'Offsets belong to one build. A symbol table from a different build gives wrong names; the image UUID check exists to stop that.'])
 

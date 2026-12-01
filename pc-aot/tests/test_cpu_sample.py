@@ -155,6 +155,46 @@ class CpuSampleTests(unittest.TestCase):
         self.assertEqual(analyzer.guest_address('_f_401000'), 0x401000)
         self.assertIsNone(analyzer.guest_address('_TL32'))
 
+    def test_timing_coverage_requires_one_rate_over_a_majority_of_the_cpu_window(self):
+        cpu = self.windows[0].replace('end_ns=5000000000', 'end_ns=15000000000')
+
+        def timing(end, span, frames):
+            return f'IOS_TIMING kind=frame_gap end_ns={end} window_ns={span} samples={frames}'
+
+        first = timing(12_000_000_000, 2_000_000_000, 120)
+        second = timing(13_000_000_000, 1_000_000_000, 60)
+        slow = timing(15_000_000_000, 2_000_000_000, 1)
+        cases = [
+            ([timing(20_000_000_000, 5_000_000_000, 300)], 'unknown'),
+            ([timing(12_500_000_000, 2_500_000_000, 150)], 'unknown'),
+            ([first, first], 'unknown'),
+            ([first, second], 'running'),
+            ([second, first, second], 'running'),
+            ([first, second, slow], 'unknown'),
+            ([timing(15_000_000_000, 5_000_000_000, 0)], 'low_rate'),
+        ]
+        for timing_lines, expected in cases:
+            with self.subTest(timing=timing_lines):
+                result = analyzer.summarize([cpu, *timing_lines])
+                self.assertEqual(list(result['classes']), [expected])
+                self.assertEqual(result['totals']['samples'], 41)
+        bad = analyzer.summarize([cpu, 'IOS_TIMING kind=frame_gap samples=1',
+                                  timing(10, 11, 0), timing(10, 0, 10)])
+        self.assertEqual(bad['invalid_records'], 3)
+        self.assertEqual(list(bad['classes']), ['unknown'])
+
+    def test_tick_can_sample_more_than_64_registered_threads(self):
+        source = (PORT / 'cpu_sampler.m').read_text()
+        capacity = int(re.search(r'KNOWN_THREADS\s*=\s*(\d+)', source)[1])
+        self.assertEqual(analyzer.KNOWN_THREADS, capacity)
+        def window(count):
+            stacks = ';'.join(f'1:{thread}:0:0@4000' for thread in range(1, count + 1))
+            return (f'IOS_CPU_SAMPLE schema=1 end_ns=2 window_ns=1 target_hz=500 ticks=1 samples={count} '
+                    f'unresolved_leaf=0 suspend_errors=0 overruns=0 dropped=0 stacks_total={count} '
+                    f'omitted_stacks=0 omitted_samples=0 stacks={stacks}')
+        self.assertEqual(analyzer.summarize([window(65)])['totals']['samples'], 65)
+        self.assertEqual(analyzer.summarize([window(capacity + 1)])['invalid_records'], 1)
+
     def test_command_line_output_has_no_raw_log_text(self):
         with tempfile.TemporaryDirectory(prefix='cpu-sample-cli-') as tmp:
             log, table = Path(tmp) / 'launch.log', Path(tmp) / 'guest.nm'
