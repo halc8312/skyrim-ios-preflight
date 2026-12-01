@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #pragma once
 #include "generation.h"
+#include <stdbool.h>
 
 typedef struct { uint8_t *data; size_t size; } SksePairImage;
 /* Return one after copying exactly n bytes at offset. The caller bounds
@@ -15,6 +16,11 @@ SksePairResult skse_records_inspect(size_t size, SkseRecordsReadAt read_at, void
  * until drop. The editor publishes its complete image only on success. */
 typedef SksePairResult (*SkseStageEditor)(SksePairImage *image, void *context);
 SksePairResult skse_pair_edit_image(SksePairStage *stage, SkseStageEditor editor, void *context);
+/* Only a confirmed absent store permits the very first database creation. */
+bool skse_pair_store_absent(int directory);
+/* The deferred writer only reads these image bytes. Copy while the owner
+ * guarantees that the stage is alive and no record edits are possible. */
+SksePairResult skse_pair_copy_frozen_image(const SksePairStage *stage, SksePairImage *out);
 /* Borrowed only while the validated, immutable image backing it is alive. */
 typedef struct { const uint8_t *data; uint32_t count; } SkseOwnerView;
 SksePairResult skse_records_owner(const SksePairImage *image, uint32_t uid, SkseOwnerView *out);

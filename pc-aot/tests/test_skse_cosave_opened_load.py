@@ -13,6 +13,7 @@ import time
 import test_skse_cosave_bridge as br
 import test_skse_cosave_generation as gen
 import test_skse_cosave_snapshot as sn
+import test_skse_cosave_history as hist
 
 
 class OpenedLoadHarness(sn.DeferredHarness):
@@ -38,8 +39,10 @@ class OpenedLoadHarness(sn.DeferredHarness):
             with self.ess.open("rb") as source:
                 yield source
 
-    def guest_load(self, source, *, n=10, flags=0, outcome=br.LOADED, before_vm=None):
+    def guest_load(self, source, *, n=10, flags=0, outcome=br.LOADED, before_vm=None, saved=None):
         action = self.action(n, br.LOAD, flags, outcome, source)
+        if saved is not None:
+            action.saved = saved
         token, view, reason, obs = br.PTR(), C.c_int(-1), C.c_int(-1), br.Observation()
         opened, errors = [], []
 
@@ -211,6 +214,132 @@ class NamedOpenedLoadTests(OpenedLoadHarness):
         self.assertEqual(observed.requested.ticket, named.ticket)
         self.assertEqual(self.complete(token, observed), (br.OK, gen.OK, expected))
         self.assertEqual(donor_file.read_bytes(), self.original)
+
+    def test_quicksave_handoff_before_and_after_first_publication(self):
+        # Use the same SQLite-free capture, handoff and load-only bridge as the
+        # runtime, withholding publication until after an actual guest load.
+        class Published(C.Structure):
+            _fields_ = [("mods", br.P(hist.Loaded)), ("mod_count", C.c_size_t),
+                        ("uid", C.c_uint32), ("records", br.P(gen.Record)), ("count", C.c_size_t)]
+
+        lib = self.api.lib
+        def bind(name, args, result):
+            fn = getattr(lib, name)
+            fn.argtypes, fn.restype = args, result
+            return fn
+
+        create = bind("skse_save_handoff_create", [br.P(br.Scope), C.c_int], br.PTR)
+        destroy = bind("skse_save_handoff_destroy", [br.PTR], None)
+        expect = bind("skse_save_handoff_expect", [br.PTR, C.c_int, C.c_char_p, C.c_int], None)
+        track = bind("skse_save_handoff_track", [br.PTR, br.PTR], C.c_int)
+        finish = bind("skse_save_handoff_finish", [br.PTR, br.PTR, C.c_bool], None)
+        open_load = bind("skse_bridge_open_load",
+                         [C.c_char_p, br.P(br.Scope), br.PTR, br.P(br.PTR), br.P(C.c_int)], C.c_int)
+        defer = bind("skse_bridge_defer_published_save",
+                     [br.P(br.Scope), C.c_int, br.P(br.Trace), C.c_uint32, C.c_int, C.c_char_p,
+                      C.c_int, C.c_int, br.P(Published), br.P(br.PTR), br.P(C.c_int)], C.c_int)
+
+        root = self.root / "new-store"
+        store_path = root / "text-en-voice-en"
+        store_path.mkdir(parents=True)
+        store = os.open(store_path, os.O_RDONLY | os.O_DIRECTORY)
+        saves = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, store)
+        self.addCleanup(os.close, saves)
+        journal = create(C.byref(self.running), store)
+        self.assertTrue(journal)
+        self.addCleanup(destroy, journal)
+        reader, detail = br.PTR(), C.c_int(-1)
+        for run, path in [(br.scope(profile=2), root), (self.running, self.private)]:
+            self.assertEqual(open_load(os.fsencode(path), C.byref(run), journal,
+                                       C.byref(reader), C.byref(detail)), br.SCOPE)
+            self.assertFalse(reader)
+        self.assertEqual(open_load(os.fsencode(root), C.byref(self.running), journal,
+                                   C.byref(reader), C.byref(detail)), br.OK)
+        self.addCleanup(self.api.close, reader)
+        self.bridge = reader
+
+        def capture(leaf, source, value):
+            expect(journal, saves, leaf, source)
+            observation = self.observe(self.action(fd=source))
+            event = br.Event()
+            self.assertEqual(self.api.bind_named_ess(reader, 1, saves, leaf, source, C.byref(event),
+                                                     C.byref(detail)), br.OK)
+            owner = hist.Loaded(b"Skyrim.esm", 10, 0, 0)
+            blob = C.create_string_buffer(value)
+            row = gen.Record(11, 2, len(value), C.cast(blob, br.PTR))
+            content = Published(C.pointer(owner), 1, gen.UID, C.pointer(row), 1)
+            job = br.PTR()
+            self.assertEqual(defer(C.byref(self.running), store, C.byref(observation.trace()),
+                                   observation.requested.ticket, saves, leaf, source, self.scratch_fd,
+                                   C.byref(content), C.byref(job), C.byref(detail)), br.OK)
+            self.addCleanup(self.deferred.drop, job)
+            self.assertEqual(track(journal, job), gen.OK)
+            return job, event.saved
+
+        job, key = capture(os.fsencode(self.ess.name), self.fd, b"quicksave-lantern-111")
+        second_file = self.root / "Slot2.ess"
+        second_file.write_bytes(b"a different base")
+        with second_file.open("rb") as second:
+            second_job, second_key = capture(b"Slot2.ess", second.fileno(), b"slot-two-222")
+            def load(fd, identity, **opts):
+                start, token, obs = self.guest_load(fd, saved=identity, **opts)
+                self.assertEqual(start, (br.OK, gen.OK))
+                return self.complete(token, obs)
+
+            rc, reason, first_image = load(self.fd, key)
+            self.assertEqual((rc, reason), (br.OK, gen.OK))
+            self.assertIn(b"quicksave-lantern-111", first_image)
+            self.assertIn(b"slot-two-222", load(second.fileno(), second_key)[2])
+            self.assertEqual(load(self.fd, second_key), (br.PAIR, gen.WRONG, None))
+            self.assertEqual(load(self.fd, gen.key(7)), (br.PAIR, gen.MISSING, None))
+            self.assertEqual(load(self.fd, key, flags=br.NO_REVERT), (br.TRACE, gen.OK, None))
+            self.assertEqual(list(store_path.iterdir()), [])
+
+            # The writer has created the first empty SQLite file, but has
+            # not yet initialized its header or schema.
+            database = store_path / "classic-generations.sqlite3"
+            database.touch()
+            self.assertEqual(load(self.fd, key), (br.OK, gen.OK, first_image))
+            database.unlink()
+
+            # Failed admission (including queue-full) keeps the exact key
+            # unresolved. Ten independent failures must not affect a vanilla
+            # slot. A real retry will clear the matched failure.
+            for n in range(10):
+                refused = self.root / f"Refused{n}.ess"
+                refused.write_bytes(b"no durable records")
+                with refused.open("rb") as source:
+                    leaf = os.fsencode(refused.name)
+                    expect(journal, saves, leaf, source.fileno())
+                    bound = br.Event()
+                    self.assertEqual(self.api.bind_named_ess(reader, 1, saves, leaf, source.fileno(),
+                                                             C.byref(bound), C.byref(detail)), br.OK)
+                    self.assertEqual(load(source.fileno(), bound.saved), (br.PAIR, gen.STORAGE, None))
+            self.assertEqual(load(self.fd, gen.key(97)), (br.PAIR, gen.MISSING, None))
+
+            # The same reader predates the very first database file. The
+            # worker commits between input-open and completion.
+            start, token, obs = self.guest_load(self.fd, saved=key)
+            self.assertEqual(start, (br.OK, gen.OK))
+            rc, reason, worker = self.api.open_at(root, self.running)
+            self.assertEqual((rc, reason), (br.OK, gen.OK))
+            self.addCleanup(self.api.close, worker)
+            self.assertEqual(self.deferred.publish(worker, job), (br.OK, gen.OK))
+            finish(journal, job, True)
+            self.assertEqual(self.complete(token, obs), (br.OK, gen.OK, first_image))
+            finish(journal, second_job, False)
+            self.assertEqual(load(second.fileno(), second_key), (br.PAIR, gen.STORAGE, None))
+            self.assertEqual(load(self.fd, key), (br.OK, gen.OK, first_image))
+            conflict, same_key = capture(os.fsencode(self.ess.name), self.fd, b"conflicting payload")
+            self.assertEqual(load(self.fd, same_key), (br.OK, gen.OK, first_image))
+            self.assertEqual(self.deferred.publish(worker, conflict), (br.PAIR, gen.CONFLICT))
+            finish(journal, conflict, False)
+            self.assertEqual(load(self.fd, same_key), (br.OK, gen.OK, first_image))
+            retry, _ = capture(b"Slot2.ess", second.fileno(), b"second retry succeeded")
+            self.assertEqual(self.deferred.publish(worker, retry), (br.OK, gen.OK))
+            finish(journal, retry, True)
+            self.assertIn(b"second retry succeeded", load(second.fileno(), second_key)[2])
 
     def test_empty_readonly_store_only_reports_missing_after_authenticated_read(self):
         private = self.root / "readonly-empty"

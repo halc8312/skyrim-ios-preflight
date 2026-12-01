@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #pragma once
+#include <stdbool.h>
 #include "generation.h"
 #include "plugin_records.h"
 #include "core_snapshot.h"
@@ -12,6 +13,7 @@ typedef struct SkseEventBridge SkseEventBridge;
 typedef struct SksePendingSave SksePendingSave;
 typedef struct SkseDeferredSave SkseDeferredSave;
 typedef struct SkseLoadInput SkseLoadInput;
+typedef struct SkseSaveHandoff SkseSaveHandoff;
 
 /* An independent process nonce and the running profile. Text and voices
  * are the effective game settings (0 English, 1 Japanese). */
@@ -140,6 +142,20 @@ SkseBridgeResult skse_bridge_defer_published_save(const SkseGameScope *, int sto
 SkseBridgeResult skse_bridge_publish_deferred(SkseEventBridge *worker, SkseDeferredSave *job,
                                              SksePairResult *detail);
 void skse_bridge_drop_deferred(SkseDeferredSave *job);
+/* One launch-scoped owner, at most two accepted background publications.
+ * Remove each tracked job before destroying it; readers own their own copies.
+ * A failed publication is remembered for this launch. */
+SkseSaveHandoff *skse_save_handoff_create(const SkseGameScope *scope, int store);
+void skse_save_handoff_destroy(SkseSaveHandoff *handoff);
+/* Load-only bridge; resolve durable records after the base proof, even if no
+ * database existed at input open. */
+SkseBridgeResult skse_bridge_open_load(const char *root, const SkseGameScope *, SkseSaveHandoff *,
+                                      SkseEventBridge **out, SksePairResult *detail);
+/* Mark the actual published base as expecting records before admission and
+ * capture, so a refused or failed save is never a confirmed empty base. */
+void skse_save_handoff_expect(SkseSaveHandoff *, int saves, const char *leaf, int source);
+SksePairResult skse_save_handoff_track(SkseSaveHandoff *handoff, SkseDeferredSave *job);
+void skse_save_handoff_finish(SkseSaveHandoff *handoff, SkseDeferredSave *job, bool published);
 
 /* Start at an identified load's genuine input-open boundary, before any base
  * bytes are consumed. A successful capture returns an owned CLOEXEC read-only

@@ -146,6 +146,11 @@ static SksePairResult inspect_existing(int directory, struct stat *named) {
     return S_ISREG(named->st_mode) && named->st_nlink == 1 ? SKSE_PAIR_OK : SKSE_PAIR_STORAGE;
 }
 
+bool skse_pair_store_absent(int directory) {
+    struct stat named;
+    return inspect_existing(directory, &named) == SKSE_PAIR_MISSING;
+}
+
 static SksePairResult check_readonly_header(sqlite3 *db) {
     /* A read-only WAL connection can still try to create shared memory.
      * Read through SQLite's own file before the first SQL access. Opening
@@ -483,6 +488,14 @@ SksePairResult skse_pair_rebind_copy(SksePairStore *source, const SksePairGenera
     }
     free(stage.image.data);
     return result;
+}
+
+SksePairResult skse_pair_copy_frozen_image(const SksePairStage *stage, SksePairImage *out) {
+    out->data = malloc(stage->image.size);
+    if (!out->data) return SKSE_PAIR_STORAGE;
+    memcpy(out->data, stage->image.data, stage->image.size);
+    out->size = stage->image.size;
+    return SKSE_PAIR_OK;
 }
 
 SksePairResult skse_pair_export(SksePairStore *store, const SksePairGeneration *generation, void **data, size_t *size) {

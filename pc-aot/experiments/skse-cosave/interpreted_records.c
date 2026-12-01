@@ -64,6 +64,17 @@ SksePairResult skse_interpreted_decode(const void *bytes, size_t size, uint32_t 
     return wire;
 }
 
+SkseStorageLoadAction skse_interpreted_select_storage(bool missing, const void *bytes, size_t size, uint32_t uid,
+    SksePluginRecordSet **out, SkseInterpretedModMap *catalog) {
+    if (!out || *out || !catalog || !uid) return SKSE_STORAGE_SKIP;
+    if (missing) return !bytes && !size ? SKSE_STORAGE_RESET : SKSE_STORAGE_SKIP;
+    SksePairResult wire = skse_interpreted_decode(bytes, size, uid, out, catalog);
+    if (wire == SKSE_PAIR_OK && catalog->status == SKSE_MAP_OK) return SKSE_STORAGE_RESTORE;
+    skse_plugin_record_set_close(*out);
+    *out = NULL;
+    return SKSE_STORAGE_SKIP;
+}
+
 SkseBridgeResult skse_bridge_finish_interpreted_load(SkseLoadInput **pending,
     const SkseEventTrace *trace, const SkseBaseEvidence *completed, uint32_t uid,
     SksePluginRecordSet **out, SkseInterpretedModMap *catalog, SksePairResult *detail) {

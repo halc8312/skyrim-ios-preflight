@@ -33,6 +33,18 @@ static SkyrimPapyrusUtilBackend backend;
 static atomic_ullong published, calls, refused_stale, commits, discards, errors;
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
 static uint64_t provider_epoch;
+static atomic_uint_fast64_t awaiting_storage_world;
+
+/* Only a selected save load has companion state to resolve. A different VM
+ * generation (such as a fresh game) retains its normal startup behavior. */
+void skyrim_papyrusutil_expect_storage(const SkyrimVmScope *scope) {
+    uint_fast64_t seen = atomic_load(&awaiting_storage_world);
+    while (seen < scope->epoch && !atomic_compare_exchange_weak(&awaiting_storage_world, &seen, scope->epoch)) {}
+}
+
+static bool storage_ready(const SkyrimPapyrusUtilSettings *settings, uint64_t epoch) {
+    return atomic_load(&awaiting_storage_world) != epoch || settings->storage_world == epoch;
+}
 static atomic_uint lantern_reports;
 
 void skyrim_papyrusutil_report_lantern(enum SkyrimLanternDiagnostic phase, bool accepted) {
@@ -267,6 +279,7 @@ static bool settings_invoke(void *context, unsigned method, const ClassicValue *
                             ClassicValue *result, char *text, size_t capacity, uint64_t *ticket) {
     SkyrimPapyrusUtilSettings *scope = context;
     if (method == STORAGE_GET || method == STORAGE_SET) {
+        if (!storage_ready(scope, call.scope.epoch)) return false;
         if (count != 3 || args[0].type != CLASSIC_VALUES_FORM || scope->keyword_world != call.scope.epoch ||
             args[0].bits != scope->keyword_id || args[1].type != CLASSIC_VALUES_STRING || !args[1].string ||
             args[2].type != CLASSIC_VALUES_INT) return false;
@@ -390,6 +403,9 @@ static bool capture_storage(void *context) {
     StorageCapture *capture = context;
     if (!current_capture(capture)) return false;
     SkyrimPapyrusUtilSettings *scope = backend.context;
+    /* Capturing before the new VM has completed an authenticated restore
+     * would copy the previous world's values into a new generation. */
+    if (!storage_ready(scope, capture->expected.epoch)) return false;
     const bool had_keyword = scope->keyword_id != 0;
     const bool bound = bind_wearable_keyword(scope, capture->expected.epoch, capture->mods, capture->count);
     if (!bound && had_keyword) return false;
@@ -433,6 +449,7 @@ static bool apply_storage(void *context) {
         skse_classic_storage_restore(scope->settings, scope->epoch, load->mods, load->count,
                                      uptime, load->records, load->resolvers) :
         skse_classic_storage_reset(scope->settings, scope->epoch, load->mods, load->count, uptime);
+    if (status == SKSE_SETTINGS_OK) scope->storage_world = load->vm.epoch;
     skyrim_vm_commit_end();
     return status == SKSE_SETTINGS_OK;
 }

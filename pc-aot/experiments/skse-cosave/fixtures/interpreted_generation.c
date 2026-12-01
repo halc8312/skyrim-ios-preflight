@@ -6,6 +6,7 @@
 #endif
 #include "interpreted_records.h"
 #include "copy_pair.h"
+#include "records.h"
 #include "fixtures/owned_storage.h"
 #include "x86_skse_records.h"
 #include <assert.h>
@@ -277,7 +278,35 @@ done:
     return 0;
 }
 
+static void storage_load_decisions(void) {
+    const SkseLoadedMod mod = {(const uint8_t *)"Skyrim.esm", 10, 0, SKSE_LOADED_CLASSIC};
+    SkseInterpretedModMap catalog = {.current = &mod, .current_count = 1};
+    SksePluginRecordSet *records = NULL;
+    assert(skse_interpreted_select_storage(true, NULL, 0, Owner, &records, &catalog) == SKSE_STORAGE_RESET);
+    assert(skse_interpreted_select_storage(false, NULL, 0, Owner, &records, &catalog) == SKSE_STORAGE_SKIP);
+    assert(skse_interpreted_select_storage(false, opaque, sizeof opaque, Owner, &records, &catalog) ==
+           SKSE_STORAGE_SKIP && !records);
+    SksePairImage image = {0};
+    assert(skse_records_empty(&image) == SKSE_PAIR_OK);
+    /* Valid wire format, but no MODS record: no reset or restore. */
+    assert(skse_interpreted_select_storage(false, image.data, image.size, Owner, &records, &catalog) ==
+           SKSE_STORAGE_SKIP && !records);
+    assert(skse_interpreted_select_storage(true, image.data, image.size, Owner, &records, &catalog) ==
+           SKSE_STORAGE_SKIP && !records);
+    void *history = NULL;
+    size_t size = 0;
+    assert(skse_mod_history_encode(&mod, 1, &history, &size) == SKSE_PAIR_OK);
+    SksePairRecord row = {SKSE_CLASSIC_MODS_RECORD, 0, (uint32_t)size, history};
+    assert(skse_records_replace_core(&image, &row, 1) == SKSE_PAIR_OK);
+    assert(skse_interpreted_select_storage(false, image.data, image.size, Owner, &records, &catalog) ==
+           SKSE_STORAGE_RESTORE && records);
+    skse_plugin_record_set_close(records);
+    free(history);
+    free(image.data);
+}
+
 int main(int argc, char **argv) {
+    storage_load_decisions();
     if (argc == 5 || (argc == 6 && !strcmp(argv[5], "copy")))
         return restore_owned_storage(argv[1], argv[2], argv[3], argv[4], argc == 6);
     assert(argc == 4);

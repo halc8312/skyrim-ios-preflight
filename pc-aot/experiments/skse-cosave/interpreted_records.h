@@ -32,6 +32,12 @@ SkseBridgeResult skse_bridge_finish_interpreted_load(SkseLoadInput **pending,
 SksePairResult skse_interpreted_decode(const void *bytes, size_t size, uint32_t uid,
     SksePluginRecordSet **out, SkseInterpretedModMap *catalog);
 
+typedef enum { SKSE_STORAGE_SKIP, SKSE_STORAGE_RESTORE, SKSE_STORAGE_RESET } SkseStorageLoadAction;
+/* RESET requires a proved missing generation. Existing images must decode
+ * with their own MODS history before any storage callback may run. */
+SkseStorageLoadAction skse_interpreted_select_storage(bool missing, const void *bytes, size_t size, uint32_t uid,
+    SksePluginRecordSet **out, SkseInterpretedModMap *catalog);
+
 /* The returned callbacks borrow the map only during the interpreted load. */
 SkseSerialResolvers skse_interpreted_resolvers(const SkseModMap *map);
 

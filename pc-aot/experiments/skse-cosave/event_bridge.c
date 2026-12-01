@@ -6,6 +6,8 @@
 #endif
 #include "event_bridge.h"
 #include "immutable_ess.h"
+#include "records.h"
+#include <pthread.h>
 #include "save_paths.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -19,7 +21,24 @@
 #endif
 #include <unistd.h>
 
-struct SkseEventBridge { SkseGameScope running; SksePairStore *store; int directory; bool readonly; };
+struct SkseEventBridge {
+    SkseGameScope running;
+    SksePairStore *store;
+    int directory;
+    bool readonly;
+    char path[PATH_MAX];
+    SkseSaveHandoff *handoff;
+};
+struct SkseSaveHandoff {
+    pthread_mutex_t lock;
+    SkseGameScope scope;
+    dev_t device;
+    ino_t inode;
+    SkseDeferredSave *active[2];
+    SksePairKey *failed;
+    size_t failures, capacity;
+    bool uncertain_missing, first_database;
+};
 struct SksePendingSave {
     SkseEventBridge *bridge;
     SksePairStage *stage;
@@ -52,6 +71,98 @@ static int same_scope(const SkseGameScope *a, const SkseGameScope *b) {
         && a->text == b->text && a->voices == b->voices;
 }
 
+SkseSaveHandoff *skse_save_handoff_create(const SkseGameScope *scope, int store) {
+    struct stat st;
+    if (!scope || fstat(store, &st) || !S_ISDIR(st.st_mode)) return NULL;
+    SkseSaveHandoff *h = calloc(1, sizeof *h);
+    if (!h) return NULL;
+    if (pthread_mutex_init(&h->lock, NULL)) { free(h); return NULL; }
+    h->first_database = skse_pair_store_absent(store);
+    h->scope = *scope;
+    h->device = st.st_dev;
+    h->inode = st.st_ino;
+    return h;
+}
+
+void skse_save_handoff_destroy(SkseSaveHandoff *h) {
+    if (h) { free(h->failed); pthread_mutex_destroy(&h->lock); free(h); }
+}
+
+static bool same_store(SkseSaveHandoff *h, const SkseGameScope *scope, int directory) {
+    struct stat st;
+    return h && same_scope(&h->scope, scope) && !fstat(directory, &st) &&
+           st.st_dev == h->device && st.st_ino == h->inode;
+}
+
+SksePairResult skse_save_handoff_track(SkseSaveHandoff *h, SkseDeferredSave *job) {
+    if (!job || !same_store(h, &job->event.scope, job->directory)) return SKSE_PAIR_ARGUMENT;
+    pthread_mutex_lock(&h->lock);
+    SksePairResult result = SKSE_PAIR_BUSY;
+    for (size_t i = 0; i < 2; ++i) {
+        if (!h->active[i]) { h->active[i] = job; result = SKSE_PAIR_OK; break; }
+    }
+    pthread_mutex_unlock(&h->lock);
+    return result;
+}
+
+/* Called under the mutex. Overflow can suppress an uncertain reset for
+ * the rest of this launch, but can never make an unconfirmed save empty. */
+static void note_generation(SkseSaveHandoff *h, const SksePairKey *key, bool published) {
+    size_t i = 0;
+    while (i < h->failures && memcmp(&h->failed[i], key, sizeof *key)) ++i;
+    if (published) {
+        if (i < h->failures) h->failed[i] = h->failed[--h->failures];
+    } else if (i == h->failures) {
+        if (i == h->capacity && h->capacity < 1024) {
+            size_t capacity = h->capacity ? h->capacity * 2 : 8;
+            SksePairKey *grown = realloc(h->failed, capacity * sizeof *grown);
+            if (grown) { h->failed = grown; h->capacity = capacity; }
+        }
+        if (i < h->capacity) h->failed[h->failures++] = *key;
+        else h->uncertain_missing = true;
+    }
+}
+
+void skse_save_handoff_finish(SkseSaveHandoff *h, SkseDeferredSave *job, bool published) {
+    if (!h || !job) return;
+    pthread_mutex_lock(&h->lock);
+    for (size_t i = 0; i < 2; ++i) {
+        if (h->active[i] != job) continue;
+        note_generation(h, &job->event.saved, published);
+        h->first_database = false;
+        h->active[i] = NULL;
+        break;
+    }
+    pthread_mutex_unlock(&h->lock);
+}
+
+/* No SQLite operation or ESS read holds the handoff mutex. */
+static SksePairResult find_handoff(SkseSaveHandoff *h, const SksePairKey *key, SksePairImage *copy, int *file, bool *first_database) {
+    if (!h) return SKSE_PAIR_MISSING;
+    pthread_mutex_lock(&h->lock);
+    SksePairResult result = SKSE_PAIR_MISSING;
+    SkseDeferredSave *match = NULL;
+    for (size_t i = 0; i < 2; ++i) {
+        SkseDeferredSave *job = h->active[i];
+        if (!job || memcmp(&job->event.saved, key, sizeof *key)) continue;
+        if (match) { result = SKSE_PAIR_CONFLICT; break; }
+        match = job;
+        result = SKSE_PAIR_OK;
+    }
+    if (result == SKSE_PAIR_MISSING) {
+        for (size_t i = 0; i < h->failures; ++i)
+            if (!memcmp(&h->failed[i], key, sizeof *key)) result = SKSE_PAIR_STORAGE;
+    }
+    if (result == SKSE_PAIR_OK && copy) {
+        *first_database = h->first_database;
+        *file = skse_ess_dup_immutable_fd(match->snapshot);
+        result = *file < 0 ? SKSE_PAIR_STORAGE : skse_pair_copy_frozen_image(match->stage, copy);
+    }
+    if (copy && result == SKSE_PAIR_MISSING && h->uncertain_missing) result = SKSE_PAIR_STORAGE;
+    pthread_mutex_unlock(&h->lock);
+    return result;
+}
+
 static SkseBridgeResult from_pair(SksePairResult result, SksePairResult *detail) {
     if (detail) *detail = result;
     return result == SKSE_PAIR_OK || result == SKSE_PAIR_ALREADY ? SKSE_BRIDGE_OK : SKSE_BRIDGE_PAIR;
@@ -67,7 +178,7 @@ static SkseBridgeResult request_matches(SkseEventBridge *bridge, const SkseGameE
 }
 
 static SkseBridgeResult bridge_open(const char *root, const SkseGameScope *running,
-                                    SkseEventBridge **out, SksePairResult *detail, bool readonly) {
+                                    SkseEventBridge **out, SksePairResult *detail, bool readonly, SkseSaveHandoff *handoff) {
     if (detail) *detail = SKSE_PAIR_OK;
     if (!out) return SKSE_BRIDGE_ARGUMENT;
     *out = NULL;
@@ -84,22 +195,38 @@ static SkseBridgeResult bridge_open(const char *root, const SkseGameScope *runni
     if (!bridge) return SKSE_BRIDGE_IO;
     bridge->directory = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (bridge->directory < 0) { free(bridge); return SKSE_BRIDGE_IO; }
-    SksePairResult pair = readonly ? skse_pair_open_readonly(path, bridge->directory, &bridge->store)
+    if (handoff && !same_store(handoff, running, bridge->directory)) {
+        skse_bridge_close(bridge);
+        return SKSE_BRIDGE_SCOPE;
+    }
+    /* The first writer can be creating the database as the loader opens.
+     * Delay this connection until the base load is proved. */
+    SksePairResult pair = handoff ? SKSE_PAIR_OK : readonly ? skse_pair_open_readonly(path, bridge->directory, &bridge->store)
                                    : skse_pair_open(path, &bridge->store);
     SkseBridgeResult status = from_pair(pair, detail);
-    if (status == SKSE_BRIDGE_OK) { bridge->running = *running; bridge->readonly = readonly; *out = bridge; }
-    else skse_bridge_close(bridge);
+    if (status == SKSE_BRIDGE_OK) {
+        bridge->running = *running;
+        bridge->readonly = readonly;
+        bridge->handoff = handoff;
+        memcpy(bridge->path, path, (size_t)length + 1);
+        *out = bridge;
+    } else skse_bridge_close(bridge);
     return status;
 }
 
 SkseBridgeResult skse_bridge_open(const char *root, const SkseGameScope *running,
                                  SkseEventBridge **out, SksePairResult *detail) {
-    return bridge_open(root, running, out, detail, false);
+    return bridge_open(root, running, out, detail, false, NULL);
 }
 
 SkseBridgeResult skse_bridge_open_readonly(const char *root, const SkseGameScope *running,
                                           SkseEventBridge **out, SksePairResult *detail) {
-    return bridge_open(root, running, out, detail, true);
+    return bridge_open(root, running, out, detail, true, NULL);
+}
+
+SkseBridgeResult skse_bridge_open_load(const char *root, const SkseGameScope *running, SkseSaveHandoff *handoff,
+                                      SkseEventBridge **out, SksePairResult *detail) {
+    return bridge_open(root, running, out, detail, true, handoff);
 }
 
 void skse_bridge_close(SkseEventBridge *bridge) {
@@ -129,6 +256,16 @@ static SkseBridgeResult bind_named_ess(const SkseGameScope *scope,
         return from_pair(SKSE_PAIR_STORAGE, detail);
     *event = bound;
     return SKSE_BRIDGE_OK;
+}
+
+void skse_save_handoff_expect(SkseSaveHandoff *h, int saves, const char *leaf, int source) {
+    if (!h) return;
+    SkseGameEvent event;
+    const SkseBridgeResult bound = bind_named_ess(&h->scope, saves, leaf, source, &event, NULL);
+    pthread_mutex_lock(&h->lock);
+    if (bound == SKSE_BRIDGE_OK) note_generation(h, &event.saved, false);
+    else h->uncertain_missing = true;
+    pthread_mutex_unlock(&h->lock);
 }
 
 #if defined(__APPLE__) || defined(__linux__)
@@ -179,7 +316,12 @@ static SkseBridgeResult bind_named_read(SkseEventBridge *bridge, int saves, cons
     uint8_t token[16];
     int marked = read_copy_token(source, token);
     if (!marked) return SKSE_BRIDGE_OK;
-    SksePairResult row = skse_pair_contains(bridge->store, &event->saved);
+    if (find_handoff(bridge->handoff, &event->saved, NULL, NULL, NULL) != SKSE_PAIR_MISSING) return SKSE_BRIDGE_OK;
+    SksePairStore *fresh = NULL;
+    SksePairResult row = SKSE_PAIR_OK;
+    if (bridge->handoff) row = skse_pair_open_readonly(bridge->path, bridge->directory, &fresh);
+    if (row == SKSE_PAIR_OK) row = skse_pair_contains(fresh ? fresh : bridge->store, &event->saved);
+    skse_pair_close(fresh);
     if (row == SKSE_PAIR_OK) return SKSE_BRIDGE_OK;
     if (row != SKSE_PAIR_MISSING) return from_pair(row, detail);
     if (marked < 0) return from_pair(SKSE_PAIR_DAMAGED, detail);
@@ -613,6 +755,44 @@ static SksePairResult check_consumed_input(SkseLoadInput *input, int fd) {
         ? SKSE_PAIR_OK : SKSE_PAIR_WRONG_GENERATION;
 }
 
+static SksePairResult export_loaded(SkseEventBridge *bridge, const SksePairGeneration *g,
+                                    void **data, size_t *length) {
+    if (!bridge->handoff) return skse_pair_export(bridge->store, g, data, length);
+    int file = -1;
+    bool first_database = false;
+    SksePairImage staged = {0};
+    /* Acquire any still-pending data BEFORE reopening the store. A writer
+     * removing its handoff on success has already committed to SQLite. */
+    SksePairResult pending = find_handoff(bridge->handoff, &g->key, &staged, &file, &first_database);
+    SksePairStore *fresh = NULL;
+    SksePairResult disk = skse_pair_open_readonly(bridge->path, bridge->directory, &fresh);
+    const bool open_failed = disk != SKSE_PAIR_OK;
+    if (disk == SKSE_PAIR_OK) disk = skse_pair_export(fresh, g, data, length);
+    skse_pair_close(fresh);
+    /* A just-created SQLite file may temporarily have no header or schema.
+     * This exception requires a matching frozen job and known initial absence.
+     * Durable rows, including digest failures in them, take precedence. */
+    if (disk == SKSE_PAIR_MISSING || (first_database && pending == SKSE_PAIR_OK &&
+        (disk == SKSE_PAIR_BUSY || disk == SKSE_PAIR_DAMAGED || disk == SKSE_PAIR_UNSUPPORTED) && open_failed)) {
+        disk = pending;
+        if (pending == SKSE_PAIR_OK) {
+            SkseEssDigest saved, consumed;
+            disk = skse_ess_digest(file, &saved);
+            if (disk == SKSE_PAIR_OK) disk = skse_ess_digest(g->ess_fd, &consumed);
+            if (disk == SKSE_PAIR_OK && (saved.size != consumed.size ||
+                memcmp(saved.hash, consumed.hash, sizeof saved.hash))) disk = SKSE_PAIR_WRONG_GENERATION;
+            if (disk == SKSE_PAIR_OK) {
+                *data = staged.data;
+                *length = staged.size;
+                staged.data = NULL;
+            }
+        }
+    }
+    free(staged.data);
+    if (file >= 0) close(file);
+    return disk;
+}
+
 SkseBridgeResult skse_bridge_finish_load_input(SkseLoadInput **pending, const SkseEventTrace *trace,
     const SkseBaseEvidence *completed, void **companion, size_t *length, SksePairResult *detail) {
     if (detail) *detail = SKSE_PAIR_OK;
@@ -636,7 +816,7 @@ SkseBridgeResult skse_bridge_finish_load_input(SkseLoadInput **pending, const Sk
     if (status == SKSE_BRIDGE_OK) status = from_pair(check_consumed_input(input, completed->ess_fd), detail);
     if (status == SKSE_BRIDGE_OK) {
         SksePairGeneration generation = {input->requested.saved, input->held_fd};
-        status = from_pair(skse_pair_export(input->bridge->store, &generation, companion, length), detail);
+        status = from_pair(export_loaded(input->bridge, &generation, companion, length), detail);
     }
     if (status == SKSE_BRIDGE_OK) {
         status = from_pair(check_open_input(input), detail);

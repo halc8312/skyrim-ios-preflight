@@ -129,6 +129,9 @@ SksePairResult skse_ess_read_immutable(SkseImmutableEss *snapshot, SkseEssDigest
     *out = snapshot->digest;
     return SKSE_PAIR_OK;
 }
+int skse_ess_dup_immutable_fd(const SkseImmutableEss *snapshot) {
+    return fcntl(snapshot->fd, F_DUPFD_CLOEXEC, 0);
+}
 int skse_ess_take_immutable_fd(SkseImmutableEss *snapshot) {
 #if defined(__linux__)
     /* A sealed memfd capture may share its open file description with the

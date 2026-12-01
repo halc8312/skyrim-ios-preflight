@@ -34,6 +34,7 @@ static struct {
     char root[CLASSIC_RUNTIME_PATH_BYTES];
     int root_directory, store_directory;
     dispatch_queue_t queue;
+    SkseSaveHandoff *handoff;
     atomic_uint pending;
 } storage;
 static _Thread_local struct {
@@ -101,6 +102,9 @@ bool skyrim_save_app_configure_storage(const char *profile, const uint8_t profil
     storage.game.voices = voices;
     arc4random_buf(storage.game.launch, sizeof storage.game.launch);
     memcpy(storage.game.profile, profile_id, sizeof storage.game.profile);
+    SkseSaveHandoff *handoff = skse_save_handoff_create(&storage.game, store);
+    if (!handoff) { dispatch_release(queue); close(store); close(root); return false; }
+    storage.handoff = handoff;
     storage.root_directory = root;
     storage.store_directory = store;
     storage.queue = queue;
@@ -202,6 +206,7 @@ static void publish_storage(void *context) {
     SksePairResult detail;
     SkseBridgeResult result = skse_bridge_open(storage.root, &storage.game, &worker, &detail);
     if (result == SKSE_BRIDGE_OK) result = skse_bridge_publish_deferred(worker, job, &detail);
+    skse_save_handoff_finish(storage.handoff, job, result == SKSE_BRIDGE_OK);
     skse_bridge_drop_deferred(job);
     skse_bridge_close(worker);
     fprintf(stderr, "IOS_CLASSIC_SAVE_STORE phase=2 result=%u detail=%u\n", (unsigned)result, (unsigned)detail);
@@ -213,7 +218,7 @@ static SkseBridgeResult queue_storage(int directory, const char *leaf, int ess, 
     if (!storage.queue) return SKSE_BRIDGE_STATE;
     unsigned pending = atomic_load_explicit(&storage.pending, memory_order_relaxed);
     do {
-        if (pending >= 2) return SKSE_BRIDGE_STATE;
+        if (pending >= 2) { *detail = SKSE_PAIR_BUSY; return SKSE_BRIDGE_PAIR; }
     } while (!atomic_compare_exchange_weak_explicit(&storage.pending, &pending, pending + 1,
                                                     memory_order_relaxed, memory_order_relaxed));
     SkseBridgeResult result = SKSE_BRIDGE_IO;
@@ -236,7 +241,11 @@ static SkseBridgeResult queue_storage(int directory, const char *leaf, int ess, 
             result = skse_bridge_defer_published_save(&storage.game, storage.store_directory, &trace, slot,
                 directory, leaf, ess, scratch, &content, &job, detail);
             close_scratch(scratch, scratch_leaf);
-            if (job) dispatch_async_f(storage.queue, job, publish_storage);
+            if (job) {
+                *detail = skse_save_handoff_track(storage.handoff, job);
+                if (*detail == SKSE_PAIR_OK) dispatch_async_f(storage.queue, job, publish_storage);
+                else { skse_bridge_drop_deferred(job); result = SKSE_BRIDGE_PAIR; }
+            }
         }
     }
     if (result != SKSE_BRIDGE_OK) atomic_fetch_sub_explicit(&storage.pending, 1, memory_order_relaxed);
@@ -269,7 +278,7 @@ static uint64_t begin_load(const struct CPU *cpu) {
     if (saves < 0) return 0;
     SkseEventBridge *bridge = NULL;
     SksePairResult detail;
-    const SkseBridgeResult result = skse_bridge_open_readonly(storage.root, &storage.game, &bridge, &detail);
+    const SkseBridgeResult result = skse_bridge_open_load(storage.root, &storage.game, storage.handoff, &bridge, &detail);
     if (result != SKSE_BRIDGE_OK) { close(saves); return 0; }
     const int scratch = open_scratch(load_attempt.scratch_leaf);
     if (scratch < 0 || !classic_native_load_arm(&load_attempt.native, cpu, bridge, saves, mapped_saves, scratch)) {
@@ -286,19 +295,20 @@ static uint64_t begin_load(const struct CPU *cpu) {
     return ticket;
 }
 
-static bool apply_loaded_storage(const SkyrimVmScope *scope, const void *image, size_t length) {
+static bool apply_loaded_storage(const SkyrimVmScope *scope, const void *image, size_t length, bool missing) {
     ClassicModCatalog *catalog = NULL;
     if (!scope->epoch ||
         classic_mod_catalog_capture(read_catalog, NULL, &catalog) != CLASSIC_MOD_CATALOG_OK) return false;
     SkseInterpretedModMap catalog_map = {0};
     catalog_map.current = classic_mod_catalog_entries(catalog, &catalog_map.current_count);
     SksePluginRecordSet *records = NULL;
-    const bool matched = image &&
-        skse_interpreted_decode(image, length, SKSE_CLASSIC_STORAGE_UID, &records, &catalog_map) == SKSE_PAIR_OK &&
-        catalog_map.status == SKSE_MAP_OK;
+    const SkseStorageLoadAction action = skse_interpreted_select_storage(missing, image, length,
+        SKSE_CLASSIC_STORAGE_UID, &records, &catalog_map);
+    const bool matched = action == SKSE_STORAGE_RESTORE;
     const SkseSerialResolvers resolvers = skse_interpreted_resolvers(&catalog_map.map);
-    const bool applied = skyrim_papyrusutil_apply_storage(scope, catalog_map.current, catalog_map.current_count,
-                                      matched ? records : NULL, matched ? &resolvers : NULL);
+    const bool applied = action != SKSE_STORAGE_SKIP &&
+        skyrim_papyrusutil_apply_storage(scope, catalog_map.current, catalog_map.current_count,
+                                        records, matched ? &resolvers : NULL);
     skse_plugin_record_set_close(records);
     classic_mod_catalog_free(catalog);
     fprintf(stderr, "IOS_CLASSIC_LOAD_RECORDS matched=%u applied=%u\n", (unsigned)matched, (unsigned)applied);
@@ -312,7 +322,7 @@ static void finish_load(const struct CPU *cpu, uint64_t ticket, bool succeeded) 
     SksePairResult detail;
     const SkseBridgeResult result = classic_native_load_finish(&load_attempt.native, &image, &length, &detail);
     if (result == SKSE_BRIDGE_OK || (result == SKSE_BRIDGE_PAIR && detail == SKSE_PAIR_MISSING))
-        (void)apply_loaded_storage(&load_attempt.accepted_vm, image, length);
+        (void)apply_loaded_storage(&load_attempt.accepted_vm, image, length, result == SKSE_BRIDGE_PAIR);
     free(image);
     fprintf(stderr, "IOS_CLASSIC_LOAD_STORE result=%u detail=%u\n", (unsigned)result, (unsigned)detail);
     close_load();
@@ -349,7 +359,8 @@ static uint64_t notify_load(const struct CPU *cpu, unsigned site, uint64_t ticke
         load_attempt.vm = classic_native_load_vm_begin(cpu, first);
         if (load_attempt.vm.site == SkyrimLoadVM) {
             load_attempt.accepted_vm = (SkyrimVmScope){0};
-            (void)skyrim_vm_scope_pending_load(&load_attempt.accepted_vm);
+            if (skyrim_vm_scope_pending_load(&load_attempt.accepted_vm))
+                skyrim_papyrusutil_expect_storage(&load_attempt.accepted_vm);
         }
         return load_attempt.vm.ticket;
     case SkyrimFreshVmLeave:
@@ -416,7 +427,10 @@ static void publication(void *unused, int directory, const char *leaf, int ess,
     (void)unused;
     fputs("IOS_CLASSIC_FRESH_SAVE published=1\n", stderr);
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
-    observe_storage_records(directory, leaf, ess, scope, slot);
+    if (storage.handoff) {
+        skse_save_handoff_expect(storage.handoff, directory, leaf, ess);
+        observe_storage_records(directory, leaf, ess, scope, slot);
+    }
 #else
     (void)directory;
     (void)leaf;

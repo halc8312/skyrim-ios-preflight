@@ -53,7 +53,7 @@ typedef struct {
     uint8_t *storage_pex;
     size_t storage_pex_size;
     int game_fd;
-    uint64_t keyword_world;
+    uint64_t keyword_world, storage_world;
     uint32_t keyword_id;
 } SkyrimPapyrusUtilSettings;
 enum SkyrimLanternDiagnostic {
@@ -63,6 +63,7 @@ void skyrim_papyrusutil_report_lantern(enum SkyrimLanternDiagnostic, bool accept
 void skyrim_papyrusutil_settings_backend(SkyrimPapyrusUtilSettings *, SkyrimPapyrusUtilBackend *out);
 bool skyrim_papyrusutil_needs_initial_catalog(void);
 bool skyrim_papyrusutil_initial_catalog(const SkyrimVmScope *, const SkseLoadedMod *, size_t count);
+void skyrim_papyrusutil_expect_storage(const SkyrimVmScope *);
 bool skyrim_papyrusutil_capture_storage(const SkyrimVmScope *, const SkseLoadedMod *, size_t count,
                                         SksePluginRecordSet **out);
 /* After authentication of a completed base load, a NULL input runs only the
