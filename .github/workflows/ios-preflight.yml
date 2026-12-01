@@ -130,7 +130,7 @@ jobs:
             "${defs[@]}" -fsyntax-only mod_manager.m mod_fomod.m
       - name: Verify optimized mesh reuse across launches
         working-directory: pc-aot
-        run: python3 -m unittest discover -s tests -p 'test_mesh_pack.py' -v
+        run: env -u IPHONEOS_DEPLOYMENT_TARGET -u SDKROOT python3 -m unittest discover -s tests -p 'test_mesh_pack.py' -v
       - name: Prepare the public build tools
         run: |
           set -euo pipefail
