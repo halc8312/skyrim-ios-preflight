@@ -256,7 +256,7 @@ int skyrim_plugin_list_is_managed(const char *bytes, size_t length) {
 }
 
 static int child_path(const char *directory, const char *name, char *out, size_t capacity, int strict) {
-    if (!directory || !name || !out || !capacity) return -1;
+    if (!directory || !name || !out || !capacity) { errno = EINVAL; return -1; }
     DIR *dir = opendir(directory);
     if (!dir && strict) return -1;
     const char *chosen = name;
@@ -276,12 +276,13 @@ static int child_path(const char *directory, const char *name, char *out, size_t
             if (strlen(entry->d_name) >= sizeof found) { matches = 2; break; }
             strcpy(found, entry->d_name);
         }
-        int close_error = closedir(dir);
-        if (matches > 1 || (strict && (read_error || close_error))) return -1;
+        if (closedir(dir) && !read_error) read_error = errno;
+        if (strict && read_error) { errno = read_error; return -1; }
+        if (matches > 1) { errno = EEXIST; return -1; }
         if (matches) chosen = found;
     }
     int n = snprintf(out, capacity, "%s/%s", directory, chosen);
-    if (n < 0 || (size_t)n >= capacity) return -1;
+    if (n < 0 || (size_t)n >= capacity) { errno = ENAMETOOLONG; return -1; }
     return matches ? 1 : 0;
 }
 

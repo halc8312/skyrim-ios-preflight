@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -26,6 +27,8 @@ class ModArchiveTests(unittest.TestCase):
         cls.dir = Path(cls.tmp.name)
         cls.bin = cls.dir / "driver"
         flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror"]
+        if sys.platform.startswith("linux"):
+            flags += ["-DTEST_DEPLOY_DIR_ERRORS", "-Wl,--wrap=readdir,--wrap=closedir"]
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
         probe = subprocess.run([cc, "-x", "c", "-", "-lz", "-o", os.devnull], input="#include <zlib.h>\nint main(void){return 0;}",
@@ -43,8 +46,9 @@ class ModArchiveTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def run_driver(self, *args):
-        out = subprocess.run([str(self.bin), *map(str, args)], check=True, text=True, capture_output=True, timeout=60)
+    def run_driver(self, *args, env=None):
+        out = subprocess.run([str(self.bin), *map(str, args)], check=True, text=True, capture_output=True,
+                             timeout=60, env=env)
         return out.stdout
 
     def make_zip(self, name, files, **kw):
@@ -558,6 +562,65 @@ class ModArchiveTests(unittest.TestCase):
         self.check_skydream_chargen_winner(tri)
         self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), hashlib.sha256(tri).digest())
 
+
+    def test_source_change_within_one_second_invalidates_the_view(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, view, report = root / "game", root / "view", root / "conflicts.tsv"
+            (game / "Data").mkdir(parents=True)
+            source = game / "Data/item.txt"
+            second = 1_700_000_000 * 10**9
+
+            def write_and_key(data, nanos):
+                source.write_bytes(data)
+                os.utime(source, ns=(second, second + nanos))
+                status, error, key = self.run_driver("signature", game).split()
+                self.assertEqual((status, error), ("signature", "0"))
+                return key
+
+            old = write_and_key(b"old", 100_000_000)
+            self.assertIn("deploy 0", self.run_driver("deploy", game, view, report, old))
+            self.assertEqual(self.run_driver("matches", view, report, old).strip(), "matches 1")
+            new = write_and_key(b"new", 800_000_000)
+            self.assertNotEqual(new, old)
+            self.assertEqual(self.run_driver("matches", view, report, new).strip(), "matches 0")
+            self.assertIn("deploy 0", self.run_driver("deploy", game, view, report, new))
+            self.assertEqual((view / "Data/item.txt").read_bytes(), b"new")
+            self.assertEqual(self.run_driver("matches", view, report, new).strip(), "matches 1")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "directory fault injection uses GNU ld --wrap")
+    def test_incomplete_tree_keeps_previous_view_and_conflicts(self):
+        for operation in ("read", "close"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                game, package, view, report = (root / name for name in ("game", "package", "view", "conflicts.tsv"))
+                (game / "Data").mkdir(parents=True)
+                (game / "Data/original.txt").write_bytes(b"old")
+                (game / "Skyrim.ini").write_text("fixture")
+                meshes = package / "meshes"
+                meshes.mkdir(parents=True)
+                for name in ("one.nif", "two.nif"):
+                    (meshes / name).write_text(name)
+                self.assertIn("deploy 0", self.run_driver("deploy", game, view, report, "old"))
+                previous_report = report.read_bytes()
+                env = dict(os.environ, TEST_DEPLOY_DIR_PATH=str(meshes), TEST_DEPLOY_DIR_OPERATION=operation)
+                self.assertEqual(self.run_driver("signature", package, env=env).strip(), f"signature {errno.EIO} 0")
+                for target in (meshes, root / "view.building"):
+                    with self.subTest(target=target.name):
+                        env["TEST_DEPLOY_DIR_PATH"] = str(target)
+                        out = self.run_driver("deploy", game, view, report, "new", package, env=env)
+                        self.assertIn(f"deploy {errno.EIO} ", out)
+                        self.assertIn("matches 0", out)
+                        self.assertEqual(self.run_driver("matches", view, report, "old").strip(), "matches 1")
+                        self.assertEqual(report.read_bytes(), previous_report)
+                        self.assertEqual((view / "Data/original.txt").read_bytes(), b"old")
+                        self.assertFalse((view / "Data/meshes").exists())
+                        self.assertFalse(list(root.glob("view.conflicts.*")))
+                        self.assertFalse((root / "view.building").exists())
+                self.assertIn("deploy 0", self.run_driver("deploy", game, view, report, "new", package))
+                self.assertEqual(self.run_driver("matches", view, report, "new").strip(), "matches 1")
+                for name in ("one.nif", "two.nif"):
+                    self.assertEqual((view / "Data/meshes" / name).read_text(), name)
 
     def test_deploy_overlay_priority_protection_and_reuse(self):
         game = self.dir / "game"; (game / "Data/Textures").mkdir(parents=True)

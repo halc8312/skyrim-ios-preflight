@@ -292,8 +292,11 @@ static int walk(const char *root, char *relative, size_t len, size_t cap, int de
     if (!S_ISDIR(dir_st.st_mode)) return ENOTDIR;
     DIR *dir = opendir(path);
     if (!dir) return errno;
-    struct dirent *entry; int e = 0;
-    while (!e && (entry = readdir(dir))) {
+    int e = 0;
+    while (!e) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { e = errno; break; }
         const char *name = entry->d_name;
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
         size_t nlen = strlen(name);
@@ -311,7 +314,7 @@ static int walk(const char *root, char *relative, size_t len, size_t cap, int de
         else e = EINVAL;
         relative[len] = 0;
     }
-    closedir(dir);
+    if (closedir(dir) && !e) e = errno;
     return e;
 }
 
@@ -326,7 +329,12 @@ static int signature_fn(void *ctx, const char *relative, const char *name, int i
     (void)name;
     uint64_t h = fnv(relative, strlen(relative), 0xcbf29ce484222325ull);
     if (!is_dir) {
-        int64_t v[3] = {(int64_t)st->st_size, (int64_t)st->st_mtime, (int64_t)st->st_ino};
+#ifdef __APPLE__
+        struct timespec mtime = st->st_mtimespec;
+#else
+        struct timespec mtime = st->st_mtim;
+#endif
+        int64_t v[] = {st->st_size, mtime.tv_sec, mtime.tv_nsec, (int64_t)st->st_ino};
         h = fnv(v, sizeof v, h);
     }
     *(uint64_t *)ctx += mix(h);
@@ -334,8 +342,10 @@ static int signature_fn(void *ctx, const char *relative, const char *name, int i
 }
 int skyrim_tree_signature(const char *dir, uint64_t *signature) {
     char rel[4096] = "";
-    *signature = 0;
-    return walk(dir, rel, 0, sizeof rel, 0, signature_fn, signature);
+    uint64_t result = 0;
+    int error = walk(dir, rel, 0, sizeof rel, 0, signature_fn, &result);
+    *signature = error ? 0 : result;
+    return error;
 }
 
 /* ---- case-insensitive map of the view's Data tree ---------------------- */
@@ -521,10 +531,6 @@ static int clone_tree_fn(void *ctx, const char *relative, const char *name, int 
     if (is_dir) return mkdir(dst, 0755) ? errno : 0;
     return clone_regular(src, dst, 1);
 }
-static int find_child(const char *dir, const char *name, char *out, size_t cap) {
-    return skyrim_plugin_child_path(dir, name, out, cap);
-}
-
 #define CONFLICT_KEY_PREFIX "# SkyrimIOS deployment "
 
 int skyrim_deploy_matches(const char *view_dir, const char *conflicts_path, const char *key) {
@@ -584,7 +590,12 @@ int skyrim_deploy_build(const char *game_dir, const char *const *package_roots, 
         e = walk(game_dir, rel, 0, sizeof rel, 0, clone_tree_fn, (void *)roots);
         if (e) { snprintf(err, err_cap, "cannot copy the game folder (%d)", e); skyrim_remove_tree(building); return e; }
     }
-    if (find_child(building, "Data", data, sizeof data) < 0) { skyrim_remove_tree(building); snprintf(err, err_cap, "ambiguous Data folder"); return EEXIST; }
+    if (skyrim_plugin_lookup_child_path(building, "Data", data, sizeof data) < 0) {
+        e = errno;
+        skyrim_remove_tree(building);
+        snprintf(err, err_cap, "cannot locate Data folder (%d)", e);
+        return e;
+    }
     if (mkdir(data, 0755) && errno != EEXIST) { e = errno; skyrim_remove_tree(building); return e; }
     Deploy d = {0};
     d.data_dir = data; d.err = err; d.err_cap = err_cap;

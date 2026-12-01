@@ -7,9 +7,57 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef TEST_DEPLOY_DIR_ERRORS
+#include <dirent.h>
+#include <sys/stat.h>
+
+static const char *fault_path;
+static unsigned files_seen;
+static const char *fault_operation;
+
+static int is_target(DIR *dir, const char *operation) {
+    if (!fault_operation || strcmp(fault_operation, operation)) return 0;
+    int saved_errno = errno;
+    struct stat st, target;
+    int match = !stat(fault_path, &target) && !fstat(dirfd(dir), &st) &&
+        st.st_dev == target.st_dev && st.st_ino == target.st_ino;
+    errno = saved_errno;
+    return match;
+}
+
+struct dirent *__real_readdir(DIR *dir);
+struct dirent *__wrap_readdir(DIR *dir) {
+    struct dirent *entry = __real_readdir(dir);
+    if (entry && is_target(dir, "read") && strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..") &&
+        ++files_seen == 2) {
+        errno = EIO;
+        return NULL;
+    }
+    return entry;
+}
+
+int __real_closedir(DIR *dir);
+int __wrap_closedir(DIR *dir) {
+    int fault = is_target(dir, "close");
+    int result = __real_closedir(dir);
+    if (fault && !result) { errno = EIO; return -1; }
+    return result;
+}
+#endif
 
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
+#ifdef TEST_DEPLOY_DIR_ERRORS
+    fault_operation = getenv("TEST_DEPLOY_DIR_OPERATION");
+    fault_path = getenv("TEST_DEPLOY_DIR_PATH");
+    if (fault_operation && !fault_path) return 2;
+#endif
+    if (!strcmp(argv[1], "signature") && argc == 3) {
+        uint64_t signature = 0;
+        int error = skyrim_tree_signature(argv[2], &signature);
+        printf("signature %d %llx\n", error, (unsigned long long)signature);
+        return 0;
+    }
     const int enb_extract = !strcmp(argv[1], "enb-extract");
     if (enb_extract || !strcmp(argv[1], "list") || !strcmp(argv[1], "extract") || !strcmp(argv[1], "root")) {
         SkyrimZip zip;

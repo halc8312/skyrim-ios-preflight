@@ -1238,7 +1238,7 @@ static NSString *GeneratedOutputWarning(NSDictionary *package, NSDictionary *fin
 static NSString *PreparePackageView(NSString *game, NSString *profileID, NSArray<NSString *> *ids) {
     uint64_t signature = 0;
     int signatureError = skyrim_tree_signature(game.fileSystemRepresentation, &signature);
-    NSMutableString *keySource = [NSMutableString stringWithFormat:@"v1|%llx|%@", (unsigned long long)signature,
+    NSMutableString *keySource = [NSMutableString stringWithFormat:@"v2|%llx|%@", (unsigned long long)signature,
                                    [ids componentsJoinedByString:@","]];
     for (NSString *pid in ids) {
         if (!IsMeshPackage(LoadPackage(pid))) continue;
