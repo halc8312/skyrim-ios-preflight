@@ -83,6 +83,20 @@ for item in lock['patches']:
     subprocess.run(['git','-C',str(source),'apply',str(patch)],check=True)
 PY
 
+if [[ "$PAPYRUSUTIL" == 1 ]]; then
+  # Check the in-game path before the long dependency build. The bare
+  # installer check cannot include the guest ABI without the pinned headers.
+  check_flags=(-DSKYRIM_IOS_CLASSIC_SKSE=1 -DSKYRIM_IOS_SKSE_DLL_PROBE=1
+    -DSKYRIM_IOS_MOD_HOOKS=1 -DSKYRIM_IOS_CLASSIC_PAPYRUSUTIL=1
+    -DSKYRIM_CLASSIC_SETTINGS_BACKEND=1 -DSKYRIM_IOS_SKYUI_DENSITY=1
+    -Iios/runtime-port -Iios/private-abi -I"$RUN/source/runtime"
+    -Iexperiments/skse-cosave -Iexperiments/skse-plugin-vm -Iexperiments/fuz-voice
+    -Iexperiments/classic-highheels -Iexperiments/classic-loading-menu -Iexperiments/classic-skyui-density)
+  xcrun --sdk iphoneos clang -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+    -target arm64-apple-ios18.0 -fobjc-arc -fmodules "${check_flags[@]}" \
+    -fsyntax-only ios/runtime-port/mod_manager.m ios/runtime-port/mod_dll_trial.m
+fi
+
 # These public fixtures execute the changed helpers/texture bridge on this ARM Mac.
 # They do not contain the game or imply physical iPhone gameplay/performance.
 (
@@ -102,6 +116,7 @@ PY
       python3 -m unittest discover -s tests -p 'test_classic_*.py' -v
   fi
   if [[ "$MOD_HOOKS" == 1 ]]; then
+    run_validation env CC=clang python3 -m unittest discover -s tests -p 'test_mod_papyrus_*.py' -v
     run_validation env CC=clang python3 -m unittest discover -s tests -p 'test_mod_hooks_*.py' -v
     run_validation env CC=clang python3 -m unittest discover -s tests -p 'test_mod_highheel_*.py' -v
     run_validation env CC=clang PYTHONPATH=tests python3 -B -m unittest -v \
