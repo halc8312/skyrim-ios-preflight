@@ -75,7 +75,27 @@ SkseSettingsStatus skse_classic_settings_commit(SkseClassicSettings *, uint64_t 
 void skse_classic_settings_discard(SkseClassicSettings *, uint64_t epoch, uint64_t ticket);
 
 typedef enum {
-    SKSE_STORAGE_KEYWORD_GET_INT, SKSE_STORAGE_KEYWORD_SET_INT, SKSE_STORAGE_KEYWORD_METHOD_LIMIT
+    SKSE_GLOBAL_GET_INT, SKSE_GLOBAL_SET_INT, SKSE_GLOBAL_HAS_INT, SKSE_GLOBAL_UNSET_INT,
+    SKSE_GLOBAL_GET_FLOAT, SKSE_GLOBAL_SET_FLOAT, SKSE_GLOBAL_HAS_FLOAT, SKSE_GLOBAL_UNSET_FLOAT,
+    SKSE_GLOBAL_GET_STRING, SKSE_GLOBAL_SET_STRING, SKSE_GLOBAL_HAS_STRING, SKSE_GLOBAL_UNSET_STRING,
+    SKSE_GLOBAL_METHOD_LIMIT
+} SkseStorageGlobalMethod;
+
+/* Before publication, verify the effective StorageUtil.pex from the DLL's
+ * package. The bytes are borrowed only during verification. No Keyword
+ * owner is required for global values in the current world's records. */
+SkseSettingsStatus skse_classic_storage_enable_globals(SkseClassicSettings *, uint64_t epoch,
+    const uint8_t *pex, size_t size);
+bool skse_classic_storage_has_globals(const SkseClassicSettings *, uint64_t epoch);
+/* Argument zero must be SKSE_CLASSIC_CATALOG_FORM with an empty payload
+ * (Papyrus None). Use the same commit and discard calls as JsonUtil. */
+SkseSettingsStatus skse_classic_storage_invoke_global(SkseClassicSettings *, uint64_t epoch,
+    SkseStorageGlobalMethod, const SkseClassicScalar *, size_t count, uint32_t uptime_ms,
+    SkseClassicScalarResult *, uint64_t *ticket, SkseX86Result *);
+
+typedef enum {
+    SKSE_STORAGE_KEYWORD_GET_INT = SKSE_GLOBAL_GET_INT, SKSE_STORAGE_KEYWORD_SET_INT = SKSE_GLOBAL_SET_INT,
+    SKSE_STORAGE_KEYWORD_METHOD_LIMIT
 } SkseStorageKeywordMethod;
 
 /* Opt in for the verified Wearable Lanterns static Keyword for this scope.

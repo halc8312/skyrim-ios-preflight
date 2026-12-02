@@ -314,14 +314,14 @@ def check_owned_settings_sequence(test, binary, dll, bootstrap, root, scripts, e
     base_file = game / "Data/SKSE/Plugins/WearableLanternsData/profile1.json"
     standard_file = game / "Data/SKSE/Plugins/StorageUtilData/profile1.json"
     base_bytes = b'{"int":{"brightness":208}}'
-    for phase in ("write", "records", "startup-list", "read", "keyword", "standard", "base"):
+    for phase in ("write", "records", "globals", "startup-list", "read", "keyword", "standard", "base"):
         if phase == "base":
             test.assertEqual(list(game.iterdir()), [])
             base_file.parent.mkdir(parents=True)
             base_file.write_bytes(base_bytes)
             standard_file.parent.mkdir()
             standard_file.write_bytes(base_bytes)
-        extra = [scripts / "StorageUtil.pex"] if phase == "keyword" else []
+        extra = [scripts / "StorageUtil.pex"] if phase in ("keyword", "globals") else []
         result = subprocess.run([binary, dll, scripts / "JsonUtil.pex", bootstrap, game, store,
                                  phase, executable, owner_digest, *extra],
                                 capture_output=True, text=True, timeout=30)

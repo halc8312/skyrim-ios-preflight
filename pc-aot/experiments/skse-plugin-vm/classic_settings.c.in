@@ -8,6 +8,7 @@
 #include "../skse-profile-json/profile_overlay.h"
 
 #include <fcntl.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #if defined(__APPLE__)
@@ -66,9 +67,19 @@ static const SettingsSignature settings_signatures[] = {
     [SKSE_SETTINGS_HAS_FLOAT] = {"HasFloatValue", 5, 2, {2, 2}},
     [SKSE_SETTINGS_HAS_STRING] = {"HasStringValue", 5, 2, {2, 2}}
 };
-static const SettingsSignature storage_keyword_signatures[] = {
-    [SKSE_STORAGE_KEYWORD_GET_INT] = {"GetIntValue", 3, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 3}},
-    [SKSE_STORAGE_KEYWORD_SET_INT] = {"SetIntValue", 3, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 3}}
+static const SettingsSignature storage_signatures[SKSE_GLOBAL_METHOD_LIMIT] = {
+    [SKSE_GLOBAL_GET_INT] = {"GetIntValue", 3, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 3}},
+    [SKSE_GLOBAL_SET_INT] = {"SetIntValue", 3, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 3}},
+    [SKSE_GLOBAL_HAS_INT] = {"HasIntValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}},
+    [SKSE_GLOBAL_UNSET_INT] = {"UnsetIntValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}},
+    [SKSE_GLOBAL_GET_FLOAT] = {"GetFloatValue", 4, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 4}},
+    [SKSE_GLOBAL_SET_FLOAT] = {"SetFloatValue", 4, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 4}},
+    [SKSE_GLOBAL_HAS_FLOAT] = {"HasFloatValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}},
+    [SKSE_GLOBAL_UNSET_FLOAT] = {"UnsetFloatValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}},
+    [SKSE_GLOBAL_GET_STRING] = {"GetStringValue", 2, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 2}},
+    [SKSE_GLOBAL_SET_STRING] = {"SetStringValue", 2, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 2}},
+    [SKSE_GLOBAL_HAS_STRING] = {"HasStringValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}},
+    [SKSE_GLOBAL_UNSET_STRING] = {"UnsetStringValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}}
 };
 
 struct SkseClassicSettings {
@@ -76,6 +87,7 @@ struct SkseClassicSettings {
     SkseClassicCatalog catalog;
     const SkseClassicDeclaration *methods[SKSE_SETTINGS_METHOD_LIMIT];
     const SkseClassicDeclaration *util[SKSE_UTIL_METHOD_LIMIT];
+    const SkseClassicDeclaration *globals[SKSE_GLOBAL_METHOD_LIMIT];
     const SkseClassicDeclaration *storage_keyword[SKSE_STORAGE_KEYWORD_METHOD_LIMIT];
     uint32_t storage_keyword_id;
     SkseProfileJsonStore *store;
@@ -466,6 +478,39 @@ void skse_classic_settings_discard(SkseClassicSettings *settings, uint64_t epoch
         settings_retire(settings, SKSE_SETTINGS_RETIRED);
 }
 
+SkseSettingsStatus skse_classic_storage_enable_globals(SkseClassicSettings *settings, uint64_t epoch,
+    const uint8_t *pex, size_t size) {
+    if (!settings || settings->epoch != epoch || settings->last_ticket || !pex) return SKSE_SETTINGS_ARGUMENT;
+    if (settings->retired) return SKSE_SETTINGS_RETIRED;
+    if (size != STORAGE_PEX_BYTES || !settings_digest_matches(pex, size, storage_pex_hash))
+        return SKSE_SETTINGS_VERSION;
+    const SkseClassicDeclaration *methods[SKSE_GLOBAL_METHOD_LIMIT];
+    SkseSettingsStatus status = settings_check_signatures(&settings->catalog, pex, size, "StorageUtil",
+        storage_signatures, 0, SKSE_GLOBAL_METHOD_LIMIT, methods);
+    if (status == SKSE_SETTINGS_OK) memcpy(settings->globals, methods, sizeof methods);
+    return status;
+}
+
+bool skse_classic_storage_has_globals(const SkseClassicSettings *settings, uint64_t epoch) {
+    return settings && settings->epoch == epoch && !settings->retired && settings->globals[0] != NULL;
+}
+
+SkseSettingsStatus skse_classic_storage_invoke_global(SkseClassicSettings *settings, uint64_t epoch,
+    SkseStorageGlobalMethod method, const SkseClassicScalar *arguments, size_t count, uint32_t uptime_ms,
+    SkseClassicScalarResult *output, uint64_t *ticket, SkseX86Result *trace) {
+    if (trace) *trace = (SkseX86Result){.status = SKSE_X86_BAD_ARGUMENT};
+    if (!settings || settings->epoch != epoch || settings->pending || !arguments || !output || !ticket ||
+        (unsigned)method >= SKSE_GLOBAL_METHOD_LIMIT) return SKSE_SETTINGS_ARGUMENT;
+    const SkseClassicDeclaration *row = settings->globals[method];
+    if (!row) return SKSE_SETTINGS_SIGNATURE;
+    if (count != row->count || arguments[1].text_size < 2 ||
+        (count == 3 && arguments[2].type == 4 && (arguments[2].bits & 0x7f800000u) == 0x7f800000u))
+        return SKSE_SETTINGS_ARGUMENT;
+    /* The scalar frame requires exact types, an empty Form payload and
+     * bounded NUL-terminated strings. No identity is supplied for None. */
+    return settings_execute(settings, row, arguments, count, uptime_ms, false, NULL, NULL, output, ticket, trace);
+}
+
 static bool lantern_owner(const SkseLoadedMod *owner) {
     static const uint8_t name[] = "Chesko_WearableLantern.esp";
     return owner && owner->kind == SKSE_LOADED_CLASSIC && owner->index && owner->index < SKSE_CLASSIC_MOD_LIMIT &&
@@ -485,7 +530,7 @@ SkseSettingsStatus skse_classic_storage_enable_keyword(SkseClassicSettings *sett
     if (settings->storage_keyword_id) return SKSE_SETTINGS_OK;
     const SkseClassicDeclaration *methods[SKSE_STORAGE_KEYWORD_METHOD_LIMIT];
     SkseSettingsStatus status = settings_check_signatures(&settings->catalog, storage_pex, pex_size, "StorageUtil",
-        storage_keyword_signatures, 0, SKSE_STORAGE_KEYWORD_METHOD_LIMIT, methods);
+        storage_signatures, 0, SKSE_STORAGE_KEYWORD_METHOD_LIMIT, methods);
     if (status == SKSE_SETTINGS_OK) {
         memcpy(settings->storage_keyword, methods, sizeof methods);
         settings->storage_keyword_id = form_id;
@@ -624,6 +669,12 @@ static SkseSettingsStatus storage_run(SkseClassicSettings *settings, uint64_t ep
     services->read_view_count = old_count;
     free((void *)views[3].bytes);
     if (result == SKSE_SESSION_NO_MEMORY) return SKSE_SETTINGS_MEMORY;
+    if (result == SKSE_SESSION_FAULTED) {
+        const SkseX86Result *fault = &session->result.serialization_fault;
+        fprintf(stderr, "StorageUtil %s vm=%u ip=%08x address=%08x service=%08x work=%u\n",
+                input ? "restore" : out ? "capture" : "reset", (unsigned)fault->status, fault->instruction_va,
+                fault->fault_address, fault->failed_service, fault->work);
+    }
     return result == SKSE_SESSION_OK ? SKSE_SETTINGS_OK : settings_retire(settings, SKSE_SETTINGS_EXECUTION);
 }
 
