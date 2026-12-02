@@ -35,6 +35,10 @@ on:
         description: Check read-only ECE preset screens in Arabic and Japanese on the simulator
         type: boolean
         default: false
+      ece_sdk:
+        description: Compile the ECE sources and run host tests without booting a simulator
+        type: boolean
+        default: false
       guest_tls_sdk:
         description: Link the guest hook library's thread-local receipt with the iPhoneOS SDK and run it in the simulator
         type: boolean
@@ -45,7 +49,7 @@ permissions:
 
 jobs:
   apple-sdk-preflight:
-    if: ${{ !inputs.full_title_host && !inputs.classic_trial && !inputs.dll_probe && !inputs.first_wave_trial && !inputs.mod_screens && !inputs.native_menu_screens && !inputs.ece_screens && !inputs.guest_tls_sdk && !inputs.enb_preset_trial }}
+    if: ${{ !inputs.full_title_host && !inputs.classic_trial && !inputs.dll_probe && !inputs.first_wave_trial && !inputs.mod_screens && !inputs.native_menu_screens && !inputs.ece_screens && !inputs.ece_sdk && !inputs.guest_tls_sdk && !inputs.enb_preset_trial }}
     runs-on: macos-26
     timeout-minutes: 25
     env:
@@ -276,7 +280,7 @@ jobs:
           retention-days: 1
 
   classic-mod-simulator:
-    if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens }}
+    if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens || inputs.ece_sdk }}
     runs-on: macos-26
     # Allow for the full screen test's 55 minutes plus boot, compilation and export.
     timeout-minutes: ${{ inputs.mod_screens && 70 || 45 }}
@@ -290,7 +294,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check the ECE experiment with iPhoneOS headers and public fixtures
-        if: ${{ inputs.ece_screens }}
+        if: ${{ inputs.ece_screens || inputs.ece_sdk }}
         working-directory: pc-aot
         run: |
           set -euo pipefail
@@ -317,6 +321,7 @@ jobs:
             test_mod_ece_part test_mod_ece_profile test_ece_tri_lease test_ece_nose_edit test_ui_language
           CC=clang PYTHONPATH=tests python3 -B -m unittest -v -k ece_bundled test_mod_archive
       - name: Prepare the pinned simulator dependencies
+        if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens }}
         working-directory: pc-aot
         run: |
           set -euo pipefail
@@ -333,6 +338,7 @@ jobs:
           SKYRIM_IOS_DEPS_ROOT="$RUNNER_TEMP/skyrim-mod-dependencies" \
             bash ios/dependencies/build-mod-archive-dependencies.sh iphonesimulator
       - name: Exercise the Classic MOD screens
+        if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens }}
         working-directory: pc-aot
         env:
           SIMULATOR_SCOPE: ${{ inputs.mod_screens && 'screens' || inputs.ece_screens && 'ece-presets' || 'native-menu' }}
@@ -340,7 +346,7 @@ jobs:
           bash scripts/check-mod-simulator.sh "$RUNNER_TEMP/mod-simulator" "$RUNNER_TEMP/skyrim-sdl-headers" \
             "$RUNNER_TEMP/skyrim-mod-dependencies/mod-archive/iphonesimulator/prefix" "$SIMULATOR_SCOPE"
       - name: Save simulator evidence
-        if: always()
+        if: ${{ always() && (inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens) }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: classic-mod-simulator-evidence
