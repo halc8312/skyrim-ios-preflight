@@ -58,7 +58,7 @@ int main(void) {
         source = (PORT / "ios_entry.m").read_text(encoding="utf-8")
         order = [source.index(call) for call in (
             "if (pc_guest_open(", "skyrim_mods_prepare_game(", "skyrim_mobile_prepare_mods(",
-            "publish_papyrusutil();", "skyrim_mods_start_dll_trial();",
+            "publish_papyrusutil();", "skyrim_mods_start_dll_trial(papyrusutil_scope.settings != NULL)",
             "int result = skyrim_ios_runtime_main(",
         )]
         self.assertEqual(order, sorted(order))
@@ -136,6 +136,22 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     + function(manager, "static BOOL SkyUITrialSelected(")
     + function(manager, "BOOL skyrim_mods_prepare_skyui_trial(")
     + "\n#define SKYRIM_IOS_MOD_HOOKS 1\n#define SKYRIM_IOS_CLASSIC_PAPYRUSUTIL 1\n"
+    + r'''
+enum { SKYRIM_FEATURE_PAPYRUSUTIL = 1, PC_GUEST_MOD_HOOK_VM_LIFECYCLE = 4 };
+static BOOL dllTrialPending, registrationDeferred, settingsRequested, settingsStaged;
+static BOOL frozenEnabled, genericReady;
+static unsigned selectedHooks;
+static const char *skyrim_feature_key(unsigned f) { assert(f == SKYRIM_FEATURE_PAPYRUSUTIL); return "papyrusutil"; }
+static int skyrim_mods_feature_enabled(unsigned f) { assert(f == SKYRIM_FEATURE_PAPYRUSUTIL); return frozenEnabled; }
+static unsigned pc_guest_mod_hooks_selected(void) { return selectedHooks; }
+static BOOL PlanDllTrial(NSDictionary *profile, NSString *view) { (void)profile; (void)view; return genericReady; }
+static BOOL SKStartDllTrial(BOOL hooks) { return hooks && genericReady; }
+int pc_guest_select_classic_dll_only(void) { return pc_guest_select_classic_skse(2); }
+'''
+    + function(manager, "static BOOL FeatureSelected(")
+    + function(manager, "static BOOL SettingsLaunchAllowed(")
+    + function(manager, "BOOL skyrim_mods_start_dll_trial(")
+    + function(manager, "BOOL skyrim_mods_prepare_skyui_trial(").replace("skyrim_mods_prepare_skyui_trial", "prepareForPlay")
     + function(manager, "static void RestoreLastGoodSetup(")
     + "#undef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL\n#undef SKYRIM_IOS_MOD_HOOKS\n"
     + between(manager, "BOOL skyrim_mods_manages_plugins(", "static NSArray<NSDictionary *> *PluginChoiceSnapshot(")
@@ -323,6 +339,42 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert(!SkyUITrialSelected(running) && !running[@"highHeelPlayerTrial"]);
     assert(!running[@"scalarDllTrial"] && [other[@"scalarDllTrial"] isEqual:@YES]);
     assert([other[@"highHeelPlayerTrial"] isEqual:@YES]);
+
+    // Stage settings only in the opted-in running named profile with a verified
+    // frozen feature and the selected lifecycle hook. No menu replacement.
+    NSString *named = [NSUUID UUID].UUIDString;
+    running[@"id"] = named;
+    state[@"next"] = activeProfile = named;
+    running[@"features"] = @{@"papyrusutil":@YES};
+    launchPackageIds = @[named];
+    launchPluginListFailed = launchWithoutMods = NO;
+    selectedHooks = PC_GUEST_MOD_HOOK_VM_LIFECYCLE;
+    frozenEnabled = YES;
+    launchSetup = [NSMutableDictionary dictionary];
+    int baseline = bridgeCalls;
+    assert(prepareForPlay(NO, game) && bridgeCalls == baseline && !SettingsLaunchAllowed());
+    launchSetup[@"features"] = running[@"features"];
+    assert(SettingsLaunchAllowed());
+    activeProfile = @"default"; assert(!SettingsLaunchAllowed());
+    activeProfile = [NSUUID UUID].UUIDString; assert(!SettingsLaunchAllowed());
+    activeProfile = named;
+    launchWithoutMods = YES; assert(!SettingsLaunchAllowed()); launchWithoutMods = NO;
+    launchPluginListFailed = YES; assert(!SettingsLaunchAllowed()); launchPluginListFailed = NO;
+    frozenEnabled = NO; assert(!SettingsLaunchAllowed()); frozenEnabled = YES;
+    selectedHooks = 0; assert(!SettingsLaunchAllowed()); selectedHooks = PC_GUEST_MOD_HOOK_VM_LIFECYCLE;
+    launchPackageIds = @[]; assert(!SettingsLaunchAllowed()); launchPackageIds = @[named];
+    assert(skyrim_mods_start_dll_trial(YES) && settingsStaged && bridgeSelection == 2 && bridgeCalls == baseline + 1);
+    assert(!SkyUITrialSelected(launchSetup));
+    assert(prepareForPlay(NO, game) && skyrim_mods_start_dll_trial(NO) && !settingsStaged && bridgeSelection == 0);
+    genericReady = YES;
+    assert(prepareForPlay(NO, game) && skyrim_mods_start_dll_trial(NO) && bridgeSelection == 2);
+    running[@"skyuiTrial"] = @YES;
+    baseline = bridgeCalls;
+    assert(prepareForPlay(YES, game) && skyrim_mods_start_dll_trial(YES) && bridgeSelection == 1 && bridgeCalls == baseline + 1);
+    running[@"features"] = nil;
+    assert(prepareForPlay(NO, game) && !SettingsLaunchAllowed());
+    rejectSelection = 1;
+    assert(!skyrim_mods_start_dll_trial(NO));
     puts("Classic SkyUI trial startup and recovery PASS");
 } }
 ''', encoding="utf-8")
@@ -350,6 +402,10 @@ int main(int argc, char **argv) { @autoreleasepool {
                 "early/SKSE/Plugins/Sample.dll": b"hidden",
                 "early/SKSE/Plugins/First.dll": b"1",
                 "late/skse/plugins/sample.DLL": b"2",
+                "view/Data/SKSE/Plugins/sample.DLL": b"2",
+                "view/Data/SKSE/Plugins/First.dll": b"1",
+                "late/skse/plugins/replaced.dll": b"3",
+                "view/Data/SKSE/Plugins/replaced.dll": b"4",
                 "late/skse/plugins/StorageUtil.dll": b"reserved",
                 "early/Scripts/Shared.pex": b"x",
                 "late/scripts/Shared.pex": b"x",
@@ -387,9 +443,10 @@ SkyrimDllReport skyrim_classic_dll_prepare(const void *dll, size_t size, const c
     assert(!match);
     return (SkyrimDllReport){.status = SKYRIM_DLL_NO_MATCH};
 }
+static SkyrimDllReport current = {.status = SKYRIM_DLL_LINKED, .functions = 1, .calls = 2, .deferred = 3};
 SkyrimDllReport skyrim_classic_dll_status(unsigned slot) {
     assert(!slot);
-    return (SkyrimDllReport){.status = SKYRIM_DLL_LINKED, .functions = 1, .calls = 2};
+    return current;
 }
 int main(int argc, char **argv) { @autoreleasepool {
     assert(argc == 2);
@@ -401,8 +458,18 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert(SKPlanDllTrial(roots, view) && !SKStartDllTrial(NO) && !attempts);
     assert(SKPlanDllTrial(roots, view) && SKStartDllTrial(YES) && attempts == 2);
     NSString *result = [SKDllTrialResults() componentsJoinedByString:@"\n"];
-    for (NSString *token in @[@"Conflicting", @"Reserved", @"Failed", @"No matching", @"Submitted", @"Calls 2"])
+    for (NSString *token in @[@"Conflicting", @"Reserved", @"Failed", @"No matching", @"Submitted", @"Calls 2",
+                              @"Partial support", @"Unavailable imported functions · 3"])
         assert([result containsString:token]);
+    current = (SkyrimDllReport){.status = SKYRIM_DLL_FAILED, .reason = SKYRIM_DLL_REASON_CALLED_IMPORT,
+        .deferred = 3, .missing_library = "sample.dll", .missing_symbol = "Example", .errors = 1};
+    result = [SKDllTrialResults() componentsJoinedByString:@"\n"];
+    assert([result containsString:@"Stopped when"] && [result containsString:@"sample.dll · Example"]);
+    assert([result containsString:@"Errors 1"] && ![result containsString:@"Partial support"]);
+    current = (SkyrimDllReport){.status = SKYRIM_DLL_UNSUPPORTED, .reason = SKYRIM_DLL_REASON_INTERFACE, .interface_id = 5};
+    assert([[SKDllTrialResults() componentsJoinedByString:@"\n"] containsString:@"SKSE interface · ID 5"]);
+    current = (SkyrimDllReport){.status = SKYRIM_DLL_FAILED, .reason = SKYRIM_DLL_REASON_EXECUTION};
+    assert([[SKDllTrialResults() componentsJoinedByString:@"\n"] containsString:@"unexpected error"]);
 } }
 ''', encoding="utf-8")
             flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(PORT), "-I", str(VM)]

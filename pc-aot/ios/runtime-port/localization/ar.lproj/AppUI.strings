@@ -1,4 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+"Requires a named profile and matching StorageUtil.dll and JsonUtil.pex in one enabled mod. SkyUI is optional." = "يتطلب ملفًا شخصيًا باسم خاص وملفي StorageUtil.dll وJsonUtil.pex متوافقين في مود واحد مفعّل. SkyUI اختياري.";
+"Settings functions prepared at startup." = "تم تجهيز وظائف الإعدادات عند بدء التشغيل.";
+"PapyrusUtil 3.3 (partial)" = "PapyrusUtil 3.3 (دعم جزئي)";
+"A matching PapyrusUtil.pex adds GetVersion and selected numeric functions." = "يضيف ملف PapyrusUtil.pex متوافق وظيفة GetVersion وبعض الوظائف العددية.";
+"Settings unavailable this session. Check the profile and both files." = "الإعدادات غير متاحة في هذه الجلسة. تحقق من الملف الشخصي وكلا الملفين.";
+"Stopped when the DLL called an unavailable function." = "توقف تنفيذ مكتبة DLL عند استدعائها وظيفة غير متاحة.";
+"Unsupported SKSE interface · ID %u" = "واجهة SKSE غير مدعومة · المعرّف %u";
+"An unexpected error stopped DLL execution." = "أوقف خطأ غير متوقع تنفيذ مكتبة DLL.";
+"\nUnavailable imported functions · %u" = "\nالوظائف المستوردة غير المتاحة · %u";
+"Partial support · Calling any of these stops this DLL." = "دعم جزئي · يؤدي استدعاء أي من هذه الوظائف إلى إيقاف مكتبة DLL هذه.";
 "LE DLL trial" = "تجربة مكتبات DLL لإصدار LE";
 "Tries simple Papyrus functions in enabled mods after restart. Tap for this session’s results." = "يجرّب وظائف Papyrus البسيطة في المودات المفعّلة بعد إعادة التشغيل. اضغط لعرض نتائج الجلسة الحالية.";
 "Restart the app to apply the DLL setting." = "أعد تشغيل التطبيق لتطبيق إعداد DLL.";

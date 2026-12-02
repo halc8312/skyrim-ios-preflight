@@ -149,7 +149,7 @@ static const struct {
 };
 enum { WINDOWS_SERVICE_COUNT = sizeof windows_services / sizeof windows_services[0] };
 
-/* A temporary diagnostic can link these known Windows imports.
+/* A diagnostic or an isolated Classic scalar session can bind these known imports.
  * A call to any of them stops the trial immediately. No substitute behavior
  * or host function resolution is provided. */
 #define HALT_IMPORT_BASE UINT32_C(0xe0002000)
@@ -339,6 +339,7 @@ struct SksePluginSession {
     SksePeImportBinding imports[MAX_TRIAL_IMPORTS];
     size_t import_count;
     bool trace_windows_imports, resident;
+    const bool *declared_stops; /* Isolated scalar session only. Immutable through reset. */
     SkseX86Service entries[SKSE_X86_MAX_SERVICES];
     uint32_t tls_offsets[SKSE_DEPENDENCY_MAX_MODULES];
     SkseX86CoreMessaging core;
@@ -527,7 +528,10 @@ static size_t halt_import_index(const char *library, const char *symbol, bool in
 static void add_halt_imports(SksePluginSession *session, SkseTrialDependency primary, bool include_extra) {
     bool declared[HALT_IMPORT_COUNT + EXTRA_HALT_COUNT] = {0};
     bool has_extra = false;
-    if (include_extra) {
+    if (session->declared_stops) {
+        memcpy(declared, session->declared_stops, sizeof declared);
+        has_extra = true; /* Bind only declared names, even if all are in kernel32. */
+    } else if (include_extra) {
         SksePeReport *report = malloc(sizeof *report);
         if (report) {
             skse_pe_inspect(primary.bytes, primary.length, report);
@@ -567,7 +571,8 @@ static bool map_session(SksePluginSession *session, SkseTrialDependency primary,
     if (runtime) {
         for (size_t i = 0; i < WINDOWS_SERVICE_COUNT; ++i) imports[i] = windows_services[i].binding;
         session->import_count = WINDOWS_SERVICE_COUNT;
-        if (session->trace_windows_imports) add_halt_imports(session, primary, policy == NO_CATALOG);
+        if (session->trace_windows_imports || session->declared_stops)
+            add_halt_imports(session, primary, policy == NO_CATALOG);
         if (policy != NO_CATALOG) {
             if (policy == EXPLICIT_HELPER) {
                 bool too_large = primary.length > SKSE_PE_MAX_FILE_BYTES || catalog[0].length > SKSE_PE_MAX_FILE_BYTES - primary.length;
@@ -606,7 +611,7 @@ static bool map_session(SksePluginSession *session, SkseTrialDependency primary,
         return false;
     }
     if (policy == NO_CATALOG) space->count = 1;
-    result->partial_windows_imports = session->trace_windows_imports;
+    result->partial_windows_imports = session->trace_windows_imports || session->declared_stops;
     return true;
 }
 
@@ -745,7 +750,9 @@ static bool prepare_vm(SksePluginSession *session, SkseTrialOptions options, con
         services.files = &session->files;
         services.sync = &session->sync;
         services.system_exports = session->imports;
-        services.system_export_count = session->import_count;
+        /* An optional GetProcAddress probe must see stop-only imports as
+         * unavailable. Only a direct imported call reaches the stop token. */
+        services.system_export_count = session->declared_stops ? WINDOWS_SERVICE_COUNT : session->import_count;
         services.module_names = session->module_names;
         services.read_views = runtime->read_views;
         services.read_view_count = runtime->read_view_count;

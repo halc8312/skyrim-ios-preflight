@@ -18,7 +18,7 @@ enum {
     STACK = FIXTURE_ORIGIN + 0x600, RESULT = STACK + 0x2c, BASE = STACK + 0x38,
     STATE = STACK + 0x180, LIST = STACK + 0x1c0, ARGS = STACK + 0x200, FIXTURE_RUN_RETURN = 0xc46e61,
     FILE_TEXT = STACK + 0x300, KEY_TEXT = STACK + 0x380, INPUT_TEXT_BYTES = 128, GUEST_HEAP = FIXTURE_ORIGIN + 0x1000,
-    STRING_POOL = FIXTURE_ORIGIN + 0x3000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 8,
+    STRING_POOL = FIXTURE_ORIGIN + 0x3000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 24,
     FIXTURE_FORM_VALUE = FIXTURE_ORIGIN + 0x10020, FIXTURE_FORM_CLASS = 0x111100, FIXTURE_KEYWORD_CLASS = 0x124800,
     FIXTURE_KEYWORD = 0x128000, FIXTURE_KEYWORD_RECORD = 0x138000,
     FIXTURE_REFERENCE_CLASS = 0x166000, FIXTURE_REFERENCE = 0x167000,
@@ -34,7 +34,7 @@ typedef struct {
 static CPU cpu;
 static uint32_t memory[(FIXTURE_FORM_VALUE + 8) / 4];
 static uint32_t next_address = GUEST_HEAP;
-static Allocation allocations[64];
+static Allocation allocations[128];
 static unsigned allocated, registrations, guest_attempts, result_deletions, form_deletions;
 static unsigned fail_guest;
 static bool fail_form;
@@ -405,6 +405,64 @@ static bool commit_value_result(void *context, uint64_t epoch, uint32_t function
 static uint32_t run_values(uint32_t thunk, uint32_t self, uint32_t registry, uint32_t result) {
     return run_thunk(&cpu, thunk, self, BASE, registry, result);
 }
+
+#ifdef SKYRIM_TEST_PAPYRUSUTIL_SCALARS
+#include "classic_papyrusutil.h"
+uint8_t *MEM = (uint8_t *)memory;
+
+void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool enabled,
+                         uint8_t *storage, size_t storage_size) {
+    SkyrimPapyrusUtilSettings scope = {.settings = settings, .epoch = epoch, .uptime_ms = 4300,
+                                       .storage_pex = storage, .storage_pex_size = storage_size};
+    SkyrimPapyrusUtilBackend backend;
+    skyrim_papyrusutil_settings_backend(&scope, &backend);
+    assert(!skyrim_papyrusutil_publish(&backend, FIXTURE_EPOCH));
+    register_functions();
+    skyrim_vm_epoch_registered(REGISTRY);
+    check_builtin();
+    assert(registrations == 1u + SKYRIM_PAPYRUSUTIL_FUNCTIONS + (storage ? 2u : 0u) + enabled * SKSE_UTIL_METHOD_LIMIT);
+    assert(!strcmp(class_names[1], "JsonUtil") && !strcmp(function_names[1], "GetIntValue"));
+    if (enabled) {
+        if (storage)
+            assert(!strcmp(class_names[13], "StorageUtil") && !strcmp(function_names[14], "SetIntValue"));
+        const struct {
+            const char *name;
+            uint32_t type, expected, count, args[3];
+        } cases[SKSE_UTIL_METHOD_LIMIT] = {
+            {"GetVersion", 3, 33, 0, {0}},
+            {"ClampInt", 3, 3, 3, {9, 1, 3}},
+            {"ClampFloat", 4, 0x3f800000, 3, {0xc0000000, 0x3f800000, 0x40400000}},
+            {"WrapInt", 3, 1, 3, {4, 3, 1}},
+            {"WrapFloat", 4, 0x40400000, 3, {0, 0x40400000, 0x3f800000}},
+            {"SignInt", 3, (uint32_t)-7, 2, {1, 7}},
+            {"SignFloat", 4, 0x40200000, 2, {0, 0xc0200000}}
+        };
+        M32(STATE) = LIST;
+        for (unsigned i = 0; i < SKSE_UTIL_METHOD_LIMIT; ++i) {
+            const unsigned row = registrations - SKSE_UTIL_METHOD_LIMIT + i;
+            assert(!strcmp(class_names[row], "PapyrusUtil") && !strcmp(function_names[row], cases[i].name));
+            assert(!strcmp(skyrim_papyrusutil_functions()[row - 1].name, cases[i].name));
+            const uint32_t object = objects[row], thunk = M32(M32(object) + RUN_SLOT * 4);
+            for (unsigned j = 0; j < cases[i].count; ++j)
+                argument(j, (!j && cases[i].count == 2) ? 5 : cases[i].type, cases[i].args[j]);
+            assert(run_values(thunk, object, REGISTRY, RESULT));
+            if (M32(RESULT + 4) != cases[i].expected)
+                fprintf(stderr, "%s returned %08x\n", cases[i].name, M32(RESULT + 4));
+            assert(M32(RESULT) == cases[i].type && M32(RESULT + 4) == cases[i].expected);
+        }
+        const uint32_t clamp = objects[registrations - SKSE_UTIL_METHOD_LIMIT + SKSE_UTIL_CLAMP_INT];
+        argument(0, 3, 0x80000000);
+        argument(1, 3, (uint32_t)-7);
+        argument(2, 3, 0x7fffffff);
+        assert(run_values(M32(M32(clamp) + RUN_SLOT * 4), clamp, REGISTRY, RESULT));
+        assert(M32(RESULT) == 3 && M32(RESULT + 4) == (uint32_t)-7);
+        SkyrimPapyrusUtilStats stats;
+        skyrim_papyrusutil_stats(&stats);
+        assert(stats.calls == SKSE_UTIL_METHOD_LIMIT + 1 && stats.commits == stats.calls && !stats.errors);
+    }
+    assert(skse_classic_values_retire(FIXTURE_EPOCH));
+}
+#endif
 
 static bool observe_provider(void *context) {
     unsigned *calls = context;

@@ -35,6 +35,9 @@ void skyrim_mods_report_mesh_launch(void);
  * Eligible only for the opted-in running named profile and its finalized
  * MOD view. The caller releases the snapshots and descriptors. */
 int skyrim_mods_acquire_papyrus_inputs(SkyrimPapyrusInputs *inputs);
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+int skyrim_mods_acquire_settings_for_play(SkyrimPapyrusInputs *inputs);
+#endif
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 /* 1 when the feature (a SkyrimFeature value) was chosen in the running profile
@@ -62,7 +65,8 @@ void skyrim_mods_no_plugin_loaded(void);
  * publication, before any guest code runs. */
 BOOL skyrim_mods_prepare_skyui_trial(BOOL skyui_listed, NSString *game_view);
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
-void skyrim_mods_start_dll_trial(void);
+/* Seal the registration choice after provider validation, before guest entry. */
+BOOL skyrim_mods_start_dll_trial(BOOL settingsPublished);
 #endif
 #endif
 /* Called with the running frame count; marks the launch healthy once. */

@@ -43,7 +43,7 @@ typedef struct {
     uint32_t papyrus_probe_epoch; // Opt-in, resident test session only.
     bool papyrus_fixture_int0; // Enables a shadow RegisterFunction for the authored int() fixture.
     bool capture_papyrus_startup; // Hosted one-shot trial accepts registrations without executing them.
-    bool trace_known_windows_imports; // Temporary diagnostic fallback. Resident sessions always bind strictly.
+    bool trace_known_windows_imports; // Temporary diagnostic fallback. Scalar sessions select declared stops separately.
     /* Optional host-only snapshots. Storage must be retained unchanged for
      * the trial or session, including unload. No MOD can declare a view. */
     const SkseX86ReadView *read_views;

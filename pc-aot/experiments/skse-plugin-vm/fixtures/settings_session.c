@@ -445,6 +445,41 @@ int main(int argc, char **argv) {
         save_check(inputs);
     } else if (!strcmp(argv[6], "read")) {
         read_check(inputs);
+#ifdef SKYRIM_TEST_PAPYRUSUTIL_SCALARS
+    } else if (!strcmp(argv[6], "util")) {
+        extern void check_settings_util(SkseClassicSettings *, uint64_t, bool, uint8_t *, size_t);
+        SkseClassicSettings *settings = open_settings(&inputs);
+        uint8_t *script = read_file(argv[7], &size);
+        const bool enable = strcmp(argv[8], "disabled") != 0;
+        assert(!skse_classic_settings_has_util(settings, inputs.epoch));
+        script[0] ^= 1;
+        assert(skse_classic_settings_enable_util(settings, inputs.epoch, script, size) == SKSE_SETTINGS_VERSION);
+        script[0] ^= 1;
+        if (enable)
+            assert(skse_classic_settings_enable_util(settings, inputs.epoch, script, size) == SKSE_SETTINGS_OK);
+        free(script);
+        assert(skse_classic_settings_has_util(settings, inputs.epoch) == enable);
+        SkseClassicScalarResult result = {.bits = 7};
+        uint64_t ticket = 42;
+        if (enable) {
+            SkseClassicScalar args[2] = {{.type = 5}, {.type = 4, .bits = 0x7fc00000}};
+            assert(skse_classic_settings_invoke_util(settings, inputs.epoch, SKSE_UTIL_SIGN_FLOAT,
+                args, 2, 0, &result, &ticket, NULL) == SKSE_SETTINGS_ARGUMENT);
+            args[1].bits = 0;
+            args[0].bits = 2;
+            assert(skse_classic_settings_invoke_util(settings, inputs.epoch, SKSE_UTIL_SIGN_FLOAT,
+                args, 2, 0, &result, &ticket, NULL) == SKSE_SETTINGS_ARGUMENT);
+        } else {
+            assert(skse_classic_settings_invoke_util(settings, inputs.epoch, SKSE_UTIL_GET_VERSION,
+                NULL, 0, 0, &result, &ticket, NULL) == SKSE_SETTINGS_SIGNATURE);
+        }
+        assert(result.bits == 7 && ticket == 42);
+        size = 0;
+        uint8_t *storage = enable && strcmp(argv[8], "enable") ? read_file(argv[8], &size) : NULL;
+        check_settings_util(settings, inputs.epoch, enable, storage, size);
+        free(storage);
+        skse_classic_settings_close(settings);
+#endif
     } else if (!strcmp(argv[6], "records")) {
         check_storage_records(&inputs);
     } else if (!strcmp(argv[6], "keyword")) {

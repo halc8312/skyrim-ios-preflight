@@ -100,15 +100,30 @@ class ClassicInt0StagingTests(unittest.TestCase):
         coff_cc, linker, code_path = coff_tools()
         root = self.stage.parent
         native = ROOT / "tests/native"
+        # lld's librarian makes the import table without an SDK or a separate dlltool.
+        definition, library = root / "kernel32.def", root / "kernel32.lib"
+        definition.write_text("LIBRARY KERNEL32.dll\nEXPORTS\n  Sleep\n  GetModuleHandleA\n  GetProcAddress\n", encoding="ascii")
+        subprocess.run([linker, "/lib", "/machine:x86", f"/def:{code_path(definition)}",
+                        f"/out:{code_path(library)}"], check=True, timeout=60)
         for name, defines in [("first", ["-DFIXTURE_COUNTER"]), ("second", []),
+                              ("load", ["-DFIXTURE_COUNTER", "-DFIXTURE_SLEEP_LOAD"]),
                               ("third", ["-DFIXTURE_ECHO"]), ("fourth", ["-DFIXTURE_INVERT"])]:
             obj, dll = root / f"{name}.obj", root / f"{name}.dll"
             subprocess.run([coff_cc, "--target=i686-pc-windows-msvc", "-ffreestanding",
                             "-fno-stack-protector", "-Wall", "-Wextra", "-Werror", "-O2", *defines,
                             "-c", code_path(native / "classic_scalar_dll.c"), "-o", code_path(obj)],
                            check=True, timeout=60)
+            # Resolve the decorated stdcall reference to the undecorated Win32 import.
+            imports = []
+            if name in ("first", "load"):
+                for symbol, arity in (("Sleep", 4), ("GetModuleHandleA", 4), ("GetProcAddress", 8)):
+                    imports.append(f"/alternatename:__imp__{symbol}@{arity}=__imp__{symbol}")
+                imports.append(code_path(library))
             subprocess.run([linker, "/dll", "/nodefaultlib", "/machine:x86", "/noentry",
-                            f"/out:{code_path(dll)}", code_path(obj)], check=True, timeout=60)
+                            f"/out:{code_path(dll)}", code_path(obj), *imports], check=True, timeout=60)
+        counter = (root / "first.dll").read_bytes()
+        self.assertGreaterEqual(counter.count(b"Sleep\0"), 1)
+        (root / "unknown.dll").write_bytes(counter.replace(b"Sleep\0", b"NoApi\0"))
         (root / "Counter.pex").write_bytes(declaration("Counter", "Int", "Int"))
         (root / "Mirror.pex").write_bytes(declaration("Mirror", "Float", "Float", "Bool"))
         (root / "Echo.pex").write_bytes(declaration("Echo", "String", "String"))
@@ -211,6 +226,32 @@ class ClassicInt0StagingTests(unittest.TestCase):
                                     f"/out:{code_path(dll)}", code_path(obj)], check=True, timeout=60)
                     self.run_fixture(binary, "interpreter-bad" if bad_type else "interpreter", dll)
 
+
+    @unittest.skipUnless(os.name == "posix", "needs a POSIX C compiler for the staged engine fixture")
+    def test_staged_papyrusutil_scalars_require_exact_script_and_run_owned_wrappers(self):
+        archive = os.environ.get("SKYRIM_TEST_OWNED_PAPYRUS_ZIP")
+        executable = os.environ.get("SKYRIM_TEST_OWNED_LE_EXE")
+        host_cc = shutil.which(os.environ.get("CC", "cc"))
+        if not archive or not executable or not host_cc:
+            self.skipTest("Local LE executable, PapyrusUtil 3.3 ZIP and C compiler required")
+        classic.prepare(self.vendor, self.stage)
+        (self.stage / "x86.h").write_text('#include "rt.h"\nextern uint8_t *MEM;\n', encoding="utf-8")
+        root = self.stage.parent
+        dll, words, scripts = prepare_owned_json_inputs(archive, executable, root)
+        game, store = root / "game", root / "store"
+        game.mkdir()
+        store.mkdir(mode=0o700)
+        fixture = ROOT / "tests/native/test_classic_papyrus_int0.c"
+        binary = root / "owned-util"
+        compile_local_probe(host_cc, binary, settings_backend=True,
+                            extra_flags=(*self.scenario_flags(), PROBE_DEFINE, "-DSKYRIM_TEST_CLASSIC_VALUES_ENGINE",
+                                         "-DSKYRIM_TEST_PAPYRUSUTIL_SCALARS", "-DFIXTURE_ORIGIN=0x10000",
+                                         "-I", str(fixture.parent)),
+                            extra_sources=(fixture, PORT / "classic_vm_epoch.c", PORT / "classic_papyrusutil.c",
+                                           PORT / "mod_plugins.c"))
+        for mode in ("disabled", "enable", scripts / "StorageUtil.pex"):
+            self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "util",
+                             scripts / "PapyrusUtil.pex", mode)
 
     @unittest.skipUnless(os.name == "posix", "needs a POSIX C compiler for the staged engine fixture")
     def test_staged_engine_returns_the_verified_owned_papyrus_version(self):

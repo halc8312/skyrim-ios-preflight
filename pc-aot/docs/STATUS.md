@@ -1,5 +1,15 @@
 # 開発状況
 
+**LE用DLLの部分対応とPapyrusUtil 3.3（ローカル・未配布）**
+
+「LE用DLLの試験」は既知の未実装Windows関数を宣言するDLLに限り、実際にその関数を呼ぶまで実行を許す。未知の依存は初期化前に拒否する。動的な関数検索には未実装関数を公開しない。使用時には該当DLLを停止して名前を表示し、他のDLLと設定用関数は継続できる。配置済みDLLとPEXの両方を有効なパッケージと照合する。今回の8本の配布DLLの共通登録は引き続き0本。Enhanced Camera、Safety Load、PreCacheKillerはゲーム内の変更要求、StorageUtilとHighHeelsはゲーム本体へのアクセスで停止。FuzとJContainersは未対応の依存、HDT Physicsはサイズ上限。
+
+個別対応のPapyrusUtil 3.3は、追加したプロファイルで有効にするとSkyUIなしでも登録を要求できる。検証済みのStorageUtil.dllとJsonUtil.pexに加え、同じMODのPapyrusUtil.pexが有効なら、GetVersion、ClampInt/Float、WrapInt/Float、SignInt/Floatを登録する。追加スクリプトが不一致・欠落・他のMODで上書きされた場合、既存の設定機能を維持する。GetVersionはDLL自身が返す33で、全APIの対応を示すものではない。
+
+所有者の実物のDLLと模擬ゲームの登録・呼び出し処理で7関数の戻り値を確認。12・19・21関数の構成、未対応関数の使用時停止、他のDLLの継続を検査した。追加した有限値の単精度乗算は別途100万組でPCの計算とビット単位で一致。関連52件は試験変更中のリンク失敗1件とTSanの再実行を含め49件合格、Foundationの3件は未実行。インタープリター関連のLinux試験50件中39件合格、Windows用の11件を含むWindows試験13件合格。関連するASan/UBSan試験とDarwinヘッダーを使ったarm64構文検査も合格。
+
+実機用に自作のClassicDllCheck.zip（2本のDLLで42と56）とClassicUtilCheck.zip（別途所有者のPapyrusUtil 3.3が必要）を非公開で用意。別々の試験用プロファイルと使い捨てのセーブで、起動後の判定と呼び出し件数を確認する。Apple SDKでのビルド、実機での実行と負荷、異なる作者の配布DLL2本の共通実行は未確認。
+
 **LE用DLLの共通呼び出し試験（ローカル実装・未配布）**
 
 Classic PapyrusUtil と VM ライフサイクル対応の構成に、プロファイル別の「設定 → MOD → LE用DLLの試験」を追加。初期値はオフ。オンで再起動すると、有効なパッケージの SKSE/Plugins にある DLL と、同じパッケージで配置に勝った Scripts の単独 PEX を照合する。個別対応用 DLL は除外。SkyUI を使わない場合には Papyrus 登録のみを選択する。行をタップすると登録要求、対象外の理由、成功した呼び出し数、エラー数を確認できる。登録要求だけでは実行成功を意味しない。

@@ -11,6 +11,8 @@ typedef struct {
     size_t dll_size, pex_size;
     uint8_t *wearable_plugin, *storage_pex;
     size_t wearable_plugin_size, storage_pex_size;
+    uint8_t *util_pex;
+    size_t util_pex_size;
 } SkyrimPapyrusInputs;
 
 /* Open the app's private settings directory and snapshot one paired package

@@ -2085,7 +2085,7 @@ static void branch(Vm *vm, uint32_t address, bool tail) {
 typedef enum {
     VECTOR_LOAD, VECTOR_STORE, VECTOR_FROM_GPR, VECTOR_TO_GPR,
     VECTOR_AND, VECTOR_OR, VECTOR_XOR, VECTOR_EQUAL, VECTOR_SIGN_BITS, VECTOR_SHUFFLE, VECTOR_UNPACK_LOW,
-    VECTOR_WIDEN_FLOAT, VECTOR_NARROW_FLOAT, VECTOR_NARROW_PAIR
+    VECTOR_WIDEN_FLOAT, VECTOR_NARROW_FLOAT, VECTOR_NARROW_PAIR, VECTOR_COMPARE_FLOAT, VECTOR_MULTIPLY_FLOAT
 } VectorOp;
 
 /* Scalar IEEE-754 conversions with the guest's default rounding mode.
@@ -2127,6 +2127,22 @@ static uint32_t narrow_float(uint64_t bits) {
     if (remainder > half || (remainder == half && (rounded & 1))) ++rounded;
     const uint32_t bias = exponent > 897 ? (exponent - 897) << 23 : 0;
     return sign | (bias + rounded);
+}
+
+/* Exact finite binary32 product, with a single round-to-nearest-even.
+ * Widening normalizes subnormals. Multiplying two 24-bit significands
+ * gives 47 or 48 bits, which fit without loss into binary64. */
+static uint32_t multiply_finite_float(uint32_t a, uint32_t b) {
+    const uint32_t sign = (a ^ b) & 0x80000000u;
+    const uint64_t x = widen_float(a & 0x7fffffffu), y = widen_float(b & 0x7fffffffu);
+    if (!x || !y) return sign;
+    const uint64_t fraction = UINT64_C(0xfffffffffffff);
+    const uint64_t lhs = 0x800000u | ((x & fraction) >> 29);
+    const uint64_t rhs = 0x800000u | ((y & fraction) >> 29);
+    const uint64_t product = lhs * rhs;
+    const unsigned carry = (unsigned)(product >> 47);
+    const uint64_t exponent = (x >> 52) + (y >> 52) - 1023 + carry;
+    return sign | narrow_float((exponent << 52) | ((product << (6 - carry)) & fraction));
 }
 
 static void x87_push(Vm *vm, Extended value) {
@@ -2296,6 +2312,16 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
         operation = opcode == 0x28 ? VECTOR_LOAD : VECTOR_STORE;
         aligned_access = true;
         break;
+    case 0x2f: // COMISS xmm, xmm/m32
+        if (prefix) return false;
+        operation = VECTOR_COMPARE_FLOAT;
+        width = 4;
+        break;
+    case 0x59: // MULSS xmm, xmm/m32
+        if (prefix != REPEAT) return false;
+        operation = VECTOR_MULTIPLY_FLOAT;
+        width = 4;
+        break;
     case 0x5a:
         if (prefix == REPEAT) {
             operation = VECTOR_WIDEN_FLOAT;
@@ -2424,6 +2450,23 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
     } else if (operation == VECTOR_LOAD) {
         memmove(xmm, other, width);
         if (zero_upper || (!memory_only && !rm.is_register && width < 16)) memset(xmm + width, 0, 16 - width);
+    } else if (operation == VECTOR_MULTIPLY_FLOAT) {
+        const uint32_t a = little_endian(xmm, 4), b = little_endian(other, 4);
+        if ((a & 0x7f800000u) == 0x7f800000u || (b & 0x7f800000u) == 0x7f800000u)
+            fail(vm, SKSE_X86_UNSUPPORTED_INSTRUCTION);
+        else write_bits(xmm, 4, multiply_finite_float(a, b));
+    } else if (operation == VECTOR_COMPARE_FLOAT) {
+        /* Default masked SSE exceptions. Order the binary32 encodings
+         * without host floating-point operations or flushing subnormals. */
+        const uint32_t a = little_endian(xmm, 4), b = little_endian(other, 4);
+        const uint32_t sign = UINT32_C(0x80000000);
+        vm->flags &= ~(OF | SF | AF | ZF | PF | CF);
+        if ((a & ~sign) > 0x7f800000u || (b & ~sign) > 0x7f800000u)
+            vm->flags |= ZF | PF | CF;
+        else if (a == b || !((a | b) & ~sign))
+            vm->flags |= ZF;
+        else if (((a & sign) ? ~a : a ^ sign) < ((b & sign) ? ~b : b ^ sign))
+            vm->flags |= CF;
     } else if (operation == VECTOR_WIDEN_FLOAT) {
         write_bits(xmm, 8, widen_float(little_endian(other, 4)));
     } else if (operation == VECTOR_NARROW_FLOAT) {

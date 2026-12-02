@@ -41,9 +41,8 @@ static int OpenDirectory(const char *path) {
     return open(path, flags);
 }
 
-/* Deployment deliberately omits DLLs. Apply the same last-package-wins
- * order, but refuse ambiguous directories and never fall back if a winner
- * cannot be read. Inspect direct children only. */
+/* Enumerate direct children in package order. Deployment protects original
+ * DLLs and may skip files, so confirm the candidate against the final view. */
 static BOOL ListDlls(NSString *data, NSMutableArray<NSString *> *names) {
     const char *parent = data.fileSystemRepresentation;
     char path[2][PATH_MAX];
@@ -115,6 +114,15 @@ typedef struct {
     uint8_t *script;
 } ScriptReader;
 
+static bool MatchesView(int view, const char *path, const uint8_t *expected, size_t length) {
+    uint8_t *deployed = NULL;
+    size_t n = 0;
+    bool match = length && !skse_probe_asset_read_unique(&view, path, length, &deployed, &n) &&
+        n == length && !memcmp(deployed, expected, length);
+    free(deployed);
+    return match;
+}
+
 static bool ReadScript(void *opaque, const char *name, const void **bytes, size_t *size) {
     ScriptReader *r = opaque;
     free(r->script);
@@ -139,11 +147,7 @@ static bool ReadScript(void *opaque, const char *name, const void **bytes, size_
         close(fd);
         if (status != 2 && status != 3) return false; /* only missing file/directory */
     }
-    uint8_t *deployed = NULL;
-    size_t n;
-    bool matches = !skse_probe_asset_read_unique(&r->view, path, length, &deployed, &n) &&
-        n == length && !memcmp(deployed, r->script, length);
-    free(deployed);
+    bool matches = MatchesView(r->view, path, r->script, length);
     if (matches) { *bytes = r->script; *size = length; }
     return matches;
 }
@@ -165,7 +169,9 @@ BOOL SKStartDllTrial(BOOL hooksSelected) {
         uint8_t *dll = NULL;
         size_t size;
         uint32_t error = skse_probe_asset_read_unique(&source, path.UTF8String, AssetLimit, &dll, &size);
-        if (!error && size) {
+        if (!error && size && !MatchesView(view, [@"Data/" stringByAppendingString:path].UTF8String, dll, size)) {
+            item.report = (SkyrimDllReport){.status = SKYRIM_DLL_CONFLICT};
+        } else if (!error && size) {
             ScriptReader reader = {.owner = item.root, .source = source, .view = view};
             item.report = skyrim_classic_dll_prepare(dll, size, item.name.UTF8String, ReadScript, &reader);
             if (item.report.status == SKYRIM_DLL_READY) ++ready;
@@ -184,12 +190,18 @@ static NSString *T(NSString *en, NSString *ja) {
     return SKUIString(SKCurrentUILanguage(), en, ja);
 }
 
-static NSString *Reason(SkyrimDllReason reason) {
+static NSString *Reason(SkyrimDllReason reason, unsigned interfaceID) {
     switch (reason) {
     case SKYRIM_DLL_REASON_IMPORT: return T(@"Unsupported DLL dependency", @"未対応のDLL依存関係");
     case SKYRIM_DLL_REASON_ENGINE: return T(@"Unsupported game engine access", @"未対応のゲームエンジンへのアクセス");
     case SKYRIM_DLL_REASON_REGISTRATION: return T(@"Registration failed", @"登録失敗");
     case SKYRIM_DLL_REASON_TYPE: return T(@"Unsupported function signature", @"未対応の関数形式");
+    case SKYRIM_DLL_REASON_CALLED_IMPORT:
+        return T(@"Stopped when the DLL called an unavailable function.", @"未対応の外部関数を呼び出したため、DLLの実行を停止しました。");
+    case SKYRIM_DLL_REASON_INTERFACE:
+        return [NSString stringWithFormat:T(@"Unsupported SKSE interface · ID %u", @"未対応のSKSEインターフェイス · ID %u"), interfaceID];
+    case SKYRIM_DLL_REASON_EXECUTION:
+        return T(@"An unexpected error stopped DLL execution.", @"予期しないエラーでDLLの実行を停止しました。");
     default: return nil;
     }
 }
@@ -216,12 +228,18 @@ NSArray<NSString *> *SKDllTrialResults(void) {
         if (r.status == SKYRIM_DLL_READY) r = skyrim_classic_dll_status(r.slot);
         NSString *status = item.reserved ? T(@"Skipped · Reserved for separate support", @"対象外 · 個別対応用") : Status(r.status);
         NSString *line = [NSString stringWithFormat:@"%u · %@\n%@", (unsigned)item.root + 1, item.name, status];
-        NSString *why = Reason(r.reason);
+        NSString *why = Reason(r.reason, r.interface_id);
         if (why) line = [line stringByAppendingFormat:@"\n%@", why];
         if (r.missing_library[0] && r.missing_symbol[0]) {
             NSString *library = [NSString stringWithUTF8String:r.missing_library];
             NSString *symbol = [NSString stringWithUTF8String:r.missing_symbol];
             if (library && symbol) line = [line stringByAppendingFormat:@"\n%@ · %@", library, symbol];
+        }
+        if (r.deferred) {
+            line = [line stringByAppendingFormat:T(@"\nUnavailable imported functions · %u", @"\n未対応の外部関数 · %u個"), r.deferred];
+            if (r.status == SKYRIM_DLL_READY || r.status == SKYRIM_DLL_LINKED)
+                line = [line stringByAppendingFormat:@"\n%@", T(@"Partial support · Calling any of these stops this DLL.",
+                    @"一部対応 · これらの関数を呼び出すと、このDLLの実行を停止します。")];
         }
         if (r.functions || r.skipped || r.calls || r.errors)
             line = [line stringByAppendingFormat:T(@"\nFunctions %u · Skipped %u · Calls %u · Errors %u",

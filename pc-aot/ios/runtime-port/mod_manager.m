@@ -67,6 +67,7 @@
 #include "classic_dll.h"
 #include "mod_highheel_scene_requests.h"
 static BOOL dllTrialPending;
+static BOOL registrationDeferred, settingsRequested, settingsStaged;
 #endif
 /* classic_skse_control.h, in the staged skse_system.c */
 void skyrim_classic_control_form_deleted(struct CPU *cpu, uint32_t vm, uint64_t handle);
@@ -916,7 +917,8 @@ static void InspectLaunchEnb(void) {
 #endif
 
 /* Reasons: 0 enabled, 1 host implementation unavailable, 2 MOD not in the active packages, 3 safe mode or plugin list
- * failure, 4 the guest lacks the needed hook groups (rebuild it), 5 the MOD version could not be verified. */
+ * failure, 4 the guest lacks the needed hook groups (rebuild it), 5 the MOD version could not be verified,
+ * 6 the feature requires a named running profile. */
 static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     NSMutableDictionary *enabledKeys = [NSMutableDictionary dictionary];
     BOOL firstIsOriginal;
@@ -931,6 +933,12 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     for (unsigned f = 0; f < SKYRIM_FEATURE_COUNT; ++f) {
         reasons[f] = launchWithoutMods || launchPluginListFailed ? 3 : !FeatureImplementedInApp(f) ? 1
                    : !scan.features[f].providers ? 2 : 0;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+        if (f == SKYRIM_FEATURE_PAPYRUSUTIL && !reasons[f]) {
+            if (!ValidId(activeProfile) || ![activeProfile isEqual:profile[@"id"]]) reasons[f] = 6;
+            else if (!launchPackageIds.count || (firstIsOriginal && !scan.features[f].winner)) reasons[f] = 2;
+        }
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
         if (f == SKYRIM_FEATURE_PRECACHE_KILLER && FeatureSelected(profile, f) && !reasons[f] &&
             !VerifiedViewDLL(profile, skyrim_precache_killer_path, 108032,
@@ -1055,11 +1063,25 @@ static BOOL PlanDllTrial(NSDictionary *profile, NSString *game) {
     return SKPlanDllTrial(blocked ? nil : roots, CanonicalSupportPath(game));
 }
 
-void skyrim_mods_start_dll_trial(void) {
-    if (!dllTrialPending) return;
+static BOOL SettingsLaunchAllowed(void) {
+    return settingsRequested && !launchWithoutMods && !launchPluginListFailed &&
+        ValidId(activeProfile) && [RunningProfile()[@"id"] isEqual:activeProfile] && launchPackageIds.count &&
+        FeatureSelected(launchSetup, SKYRIM_FEATURE_PAPYRUSUTIL) &&
+        skyrim_mods_feature_enabled(SKYRIM_FEATURE_PAPYRUSUTIL) &&
+        (pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_VM_LIFECYCLE);
+}
+
+BOOL skyrim_mods_start_dll_trial(BOOL settingsPublished) {
+    if (settingsPublished && !SettingsLaunchAllowed()) return NO;
+    settingsStaged = settingsPublished;
+    const BOOL trialReady = dllTrialPending &&
+        SKStartDllTrial((pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_VM_LIFECYCLE) != 0);
     dllTrialPending = NO;
-    if (SKStartDllTrial((pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_VM_LIFECYCLE) != 0))
-        launchSetup[@"scalarDllTrial"] = @YES;
+    if (trialReady) launchSetup[@"scalarDllTrial"] = @YES;
+    if (!registrationDeferred) return YES;
+    registrationDeferred = NO;
+    if (trialReady || settingsPublished) return pc_guest_select_classic_dll_only() == 0;
+    return pc_guest_select_classic_skse(0) == 0;
 }
 #endif
 
@@ -1067,13 +1089,16 @@ BOOL skyrim_mods_prepare_skyui_trial(BOOL skyui_listed, NSString *game_view) {
     NSDictionary *profile = RunningProfile();
     BOOL requested = SkyUITrialSelected(profile);
     BOOL enabled = requested && !launchWithoutMods && !launchPluginListFailed && skyui_listed;
+    BOOL selectNow = YES;
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
     dllTrialPending = PlanDllTrial(profile, game_view);
-    if (dllTrialPending && !enabled) {
-        if (pc_guest_select_classic_dll_only() != 0) return NO;
-    } else
+    settingsRequested = FeatureSelected(profile, SKYRIM_FEATURE_PAPYRUSUTIL);
+    /* High Heels needs the SkyUI selection during FreezeFeatures. Without
+     * SkyUI, keep the original callbacks until a DLL provider is staged. */
+    registrationDeferred = !enabled && (dllTrialPending || settingsRequested);
+    selectNow = !registrationDeferred;
 #endif
-    if (pc_guest_select_classic_skse(enabled) != 0) return NO;
+    if (selectNow && pc_guest_select_classic_skse(enabled) != 0) return NO;
     if (enabled) launchSetup[@"skyuiTrial"] = @YES;
     const SkyrimSkyUIRequirements needs = requested ? SkyUIRequirementsFor(launchWithoutMods ? @[] : launchPackageIds)
         : (SkyrimSkyUIRequirements){.status = SKYRIM_SKYUI_REQ_SKYUI_ABSENT};
@@ -1485,12 +1510,18 @@ unsigned skyrim_mods_arabic_text_status(NSString *gameView) {
 }
 
 #if defined(SKYRIM_IOS_CLASSIC_SKSE) && defined(SKYRIM_IOS_SKSE_DLL_PROBE)
-int skyrim_mods_acquire_papyrus_inputs(SkyrimPapyrusInputs *inputs) {
+static int AcquirePapyrusInputs(SkyrimPapyrusInputs *inputs, BOOL forPlay) {
     if (!inputs) return EINVAL;
     *inputs = (SkyrimPapyrusInputs){.settings_fd = -1, .game_fd = -1};
     if (![NSThread isMainThread]) return EPERM;
-    if (launchWithoutMods || launchPluginListFailed || !ValidId(activeProfile) ||
-        ![launchSetup[@"skyuiTrial"] isEqual:@YES] || !launchPackageIds.count) return ENOENT;
+    BOOL allowed = [launchSetup[@"skyuiTrial"] isEqual:@YES];
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    if (forPlay) allowed = SettingsLaunchAllowed();
+#else
+    (void)forPlay;
+#endif
+    if (!allowed || launchWithoutMods || launchPluginListFailed || !ValidId(activeProfile) ||
+        !launchPackageIds.count) return ENOENT;
 
     NSString *directory = CanonicalSupportPath(Base());
     if (!directory.length) return ENOENT;
@@ -1513,6 +1544,15 @@ int skyrim_mods_acquire_papyrus_inputs(SkyrimPapyrusInputs *inputs) {
     close(support);
     return result;
 }
+
+int skyrim_mods_acquire_papyrus_inputs(SkyrimPapyrusInputs *inputs) {
+    return AcquirePapyrusInputs(inputs, NO);
+}
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+int skyrim_mods_acquire_settings_for_play(SkyrimPapyrusInputs *inputs) {
+    return AcquirePapyrusInputs(inputs, YES);
+}
+#endif
 #endif
 
 NSString *skyrim_mods_launch_notice(void) { return launchNotice; }
@@ -3324,7 +3364,12 @@ static NSArray<NSString *> *ReportLines(NSDictionary *package) {
 static NSString *FeatureName(unsigned feature) {
     switch (feature) {
     case SKYRIM_FEATURE_FUZ: return T(@"Fuz Ro D-oh 6.1 (subtitles and lip sync for unvoiced lines)", @"Fuz Ro D-oh 6.1（無音声の台詞に字幕と口の動き）");
-    case SKYRIM_FEATURE_PAPYRUSUTIL: return T(@"PapyrusUtil (JsonUtil settings)", @"PapyrusUtil（JsonUtilの設定）");
+    case SKYRIM_FEATURE_PAPYRUSUTIL:
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+        return T(@"PapyrusUtil 3.3 (partial)", @"PapyrusUtil 3.3（一部対応）");
+#else
+        return T(@"PapyrusUtil (JsonUtil settings)", @"PapyrusUtil（JsonUtilの設定）");
+#endif
     case SKYRIM_FEATURE_PRECACHE_KILLER: return @"ShowRaceMenu Precache Killer 1.3";
     case SKYRIM_FEATURE_RACEMENU: return @"RaceMenu";
     case SKYRIM_FEATURE_NIOVERRIDE: return @"NetImmerse Override";
@@ -3420,6 +3465,10 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
     NSMutableArray *found = [NSMutableArray array];
     for (unsigned f = 0; f < SKYRIM_FEATURE_COUNT; ++f) if (self.scan.features[f].providers) [found addObject:@(f)];
 #if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
+    if (!self.scan.features[SKYRIM_FEATURE_PAPYRUSUTIL].providers &&
+        (FeatureSelected(profile, SKYRIM_FEATURE_PAPYRUSUTIL) ||
+         (settingsRequested && [self.shownProfileID isEqual:activeProfile])))
+        [found addObject:@(SKYRIM_FEATURE_PAPYRUSUTIL)];
     if (!self.scan.features[SKYRIM_FEATURE_HDT_HIGHHEELS].providers &&
         ([profile[@"highHeelPlayerTrial"] isEqual:@YES] ||
          ([self.shownProfileID isEqualToString:heelLaunchProfile] &&
@@ -3481,6 +3530,23 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
     }
 #endif
     unsigned providers = self.scan.features[f].providers;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    if (f == SKYRIM_FEATURE_PAPYRUSUTIL && implemented) {
+        status = T(@"Requires a named profile and matching StorageUtil.dll and JsonUtil.pex in one enabled mod. SkyUI is optional.",
+                   @"追加したプロファイルを使用し、対応するStorageUtil.dllとJsonUtil.pexを同じMODで有効にしてください。SkyUIは不要です。");
+        implemented = ValidId(self.shownProfileID);
+        if (implemented) status = [status stringByAppendingFormat:@"\n%@", T(
+            @"A matching PapyrusUtil.pex adds GetVersion and selected numeric functions.",
+            @"対応するPapyrusUtil.pexがあれば、GetVersionと一部の数値関数も使用できます。")];
+        if (settingsRequested && [self.shownProfileID isEqual:activeProfile]) {
+            NSString *current = settingsStaged ? T(@"Settings functions prepared at startup.", @"起動時に設定用の関数を準備しました。")
+                : launchWithoutMods ? T(@"Disabled by safe mode.", @"セーフモードで無効になりました。")
+                : launchPluginListFailed ? T(@"The startup plugin list could not be verified.", @"起動時のプラグイン一覧を確認できませんでした。")
+                : T(@"Settings unavailable this session. Check the profile and both files.", @"今回は設定用の関数を使用できません。プロファイルと両方のファイルを確認してください。");
+            status = [status stringByAppendingFormat:@"\n%@", current];
+        }
+    } else
+#endif
     if (f == SKYRIM_FEATURE_NIOVERRIDE && self.nioverrideDetails)
         status = [status stringByAppendingString:self.nioverrideDetails];
     else if (providers > 1)

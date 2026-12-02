@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * PapyrusUtil 3.3 JsonUtil natives during play (plan P3-2). The declarations
  * cover Wearable Lanterns 4.0.2's configuration and startup compatibility
- * check from ebf678e, and the selected static Keyword used by StorageUtil.
+ * check from ebf678e, the selected static Keyword used by StorageUtil,
+ * and optional scalar PapyrusUtil calls from the matching package.
  *
  * A call's result and its settings file change are published only in the VM
  * generation that started the call (classic_vm_epoch.h). The commit holds the
@@ -19,7 +20,8 @@ enum { SKYRIM_PAPYRUSUTIL_FUNCTIONS = 12 };
 
 /* What the provider needs from the settings scope; production binds
  * skse_classic_settings (SKYRIM_CLASSIC_SETTINGS_BACKEND), tests an authored one.
- * method: row number in SkseSettingsMethod. */
+ * Method IDs 1 through 12 match SkseSettingsMethod, followed by optional
+ * StorageUtil and PapyrusUtil functions. */
 typedef struct {
     bool (*invoke)(void *context, unsigned method, const ClassicValue *args, size_t count, ClassicValue *result,
                    char *text, size_t capacity, uint64_t *ticket);

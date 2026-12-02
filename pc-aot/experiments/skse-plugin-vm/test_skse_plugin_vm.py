@@ -31,6 +31,13 @@ def coff_tools():
 
 
 def compile_interpreter(compiler, output, test_source, flag_list):
+    # The MSVC linker does not implicitly supply Clang's 128-bit division
+    # helper for the x87 interpreter. Use this compiler's own host runtime.
+    if sys.platform == "win32" and Path(compiler).stem.startswith("clang"):
+        builtins = subprocess.check_output(
+            [str(compiler), "--rtlib=compiler-rt", "-print-libgcc-file-name"], text=True, timeout=10).strip()
+        if Path(builtins).is_file():
+            flag_list = [*flag_list, builtins]
     run(compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", *flag_list,
         HERE / "pe_image.c", HERE / "x86_call.c", HERE / "x86_heap.c", HERE / "x86_winthread.c", HERE / "x86_wintext.c", HERE / "x86_winfile.c",
         HERE / "x86_winsync.c", HERE / "x86_winenv.c", HERE / "x86_skse_records.c", HERE / "papyrus_trial.c",

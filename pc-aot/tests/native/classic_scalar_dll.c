@@ -14,12 +14,16 @@ static const Value *arg(const uint32_t *state, unsigned index) {
 }
 
 #ifdef FIXTURE_COUNTER
+__declspec(dllimport) void __stdcall Sleep(uint32_t milliseconds);
+__declspec(dllimport) void *__stdcall GetModuleHandleA(const char *);
+__declspec(dllimport) void *__stdcall GetProcAddress(void *, const char *);
 static const char script[] = "Counter";
 enum { result_type = 3, argc = 1 };
 static const unsigned types[] = {3};
 static uint32_t total;
 static void compute(Value *out, const uint32_t *state) {
     total += arg(state, 0)->bits;
+    if (total == 100) Sleep(1);
     /* Intentionally violate the return signature to test failure isolation. */
     if (total == 99) out->type = 4;
     out->bits = total;
@@ -79,6 +83,13 @@ _Bool __cdecl SKSEPlugin_Query(const FixtureInterface *api, FixtureInfo *info) {
 }
 
 _Bool __cdecl SKSEPlugin_Load(const FixtureInterface *api) {
+#ifdef FIXTURE_COUNTER
+    void *kernel = GetModuleHandleA("kernel32.dll");
+    if (!kernel || !GetProcAddress(kernel, "GetLastError") || GetProcAddress(kernel, "Sleep")) return 0;
+#endif
+#ifdef FIXTURE_SLEEP_LOAD
+    Sleep(1);
+#endif
     const FixturePapyrus *papyrus = api->query_interface(2);
     return papyrus && papyrus->version == 1 && papyrus->register_callback(bind);
 }

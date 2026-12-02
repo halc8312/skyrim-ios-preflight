@@ -33,6 +33,9 @@ SkseResidentStatus skse_classic_resident_reset(SkseClassicResident *, uint64_t e
 const SkseClassicCatalog *skse_classic_resident_catalog(const SkseClassicResident *);
 bool skse_classic_resident_supported(const SkseClassicDeclaration *);
 const char *skse_classic_resident_status_name(SkseResidentStatus);
+unsigned skse_classic_resident_deferred(const SkseClassicResident *);
+/* Identify a stop-only service from any failed phase. Returned names are static. */
+bool skse_classic_resident_stop(uint32_t token, const char **library, const char **symbol);
 
 /* One outstanding result, published by the host only to its original live
  * receiver. Failure leaves output and ticket unchanged. Execution faults and

@@ -7,6 +7,7 @@
 #include "classic_resident.h"
 #include "classic_pex.h"
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
 
@@ -28,9 +29,21 @@ typedef struct {
     SkyrimDllReport metadata;
     atomic_bool published, failed;
     atomic_uint calls, errors;
+    /* Written before failed becomes true and immutable thereafter. */
+    uint32_t stopped_service;
+    SkyrimDllReason fault;
     DllCall call;
 } DllSlot;
 static DllSlot slots[SKYRIM_DLL_SLOTS];
+
+static bool report_stop(SkyrimDllReport *r, uint32_t token) {
+    const char *library, *symbol;
+    if (!skse_classic_resident_stop(token, &library, &symbol)) return false;
+    r->reason = SKYRIM_DLL_REASON_CALLED_IMPORT;
+    snprintf(r->missing_library, sizeof r->missing_library, "%s", library);
+    snprintf(r->missing_symbol, sizeof r->missing_symbol, "%s", symbol);
+    return true;
+}
 
 static bool owns_frame(void *ctx, CPU *cpu, uint64_t receipt, const ClassicValueFrame *frame) {
     DllSlot *s = ctx;
@@ -57,10 +70,17 @@ static bool invoke(void *ctx, uint64_t receipt, uint32_t id, const ClassicValue 
         } else input[i].bits = args[i].bits;
     }
     SkseClassicScalarResult result;
+    SkseX86Result trace;
     const uint64_t epoch = s->call.scope.epoch;
-    if (skse_classic_resident_reset(s->session, epoch, uptime) != SKSE_RESIDENT_OK ||
-        skse_classic_resident_invoke(s->session, epoch, id - 1, input, count, uptime,
-                                     &result, &s->call.ticket, NULL) != SKSE_RESIDENT_OK) {
+    if (skse_classic_resident_reset(s->session, epoch, uptime) != SKSE_RESIDENT_OK) {
+        s->fault = SKYRIM_DLL_REASON_REGISTRATION;
+        atomic_store(&s->failed, true);
+        return false;
+    }
+    if (skse_classic_resident_invoke(s->session, epoch, id - 1, input, count, uptime,
+                                     &result, &s->call.ticket, &trace) != SKSE_RESIDENT_OK) {
+        s->fault = trace.protection_address ? SKYRIM_DLL_REASON_ENGINE : SKYRIM_DLL_REASON_EXECUTION;
+        s->stopped_service = trace.failed_service;
         atomic_store(&s->failed, true);
         return false;
     }
@@ -190,12 +210,24 @@ SkyrimDllReport skyrim_classic_dll_prepare(const void *dll, size_t size, const c
             memcpy(r.missing_library, trial.dependencies.requested, sizeof r.missing_library - 1);
             memcpy(r.missing_symbol, trial.dependencies.import_symbol, sizeof r.missing_symbol - 1);
         }
-        else if (trial.unavailable_interface || trial.status == SKSE_TRIAL_ENGINE_HOOKS_OBSERVED ||
-                 trial.attach.protection_address || trial.query.protection_address ||
-                 trial.load.protection_address || trace.protection_address) r.reason = SKYRIM_DLL_REASON_ENGINE;
-        else if (opened == SKSE_RESIDENT_REGISTRATION) r.reason = SKYRIM_DLL_REASON_REGISTRATION;
+        else {
+            const SkseX86Result *phases[] = {&trial.tls_fault, &trial.attach, &trial.query, &trial.load, &trace};
+            for (size_t i = 0; i < sizeof phases / sizeof phases[0]; ++i) {
+                if (report_stop(&r, phases[i]->failed_service)) return r;
+                if (phases[i]->protection_address) r.reason = SKYRIM_DLL_REASON_ENGINE;
+                else if (phases[i]->work && phases[i]->status != SKSE_X86_OK)
+                    r.reason = SKYRIM_DLL_REASON_EXECUTION;
+            }
+            if (trial.unavailable_interface && !r.reason) {
+                r.reason = SKYRIM_DLL_REASON_INTERFACE;
+                r.interface_id = trial.unavailable_interface;
+            }
+            if (trial.status == SKSE_TRIAL_ENGINE_HOOKS_OBSERVED) r.reason = SKYRIM_DLL_REASON_ENGINE;
+            if (!r.reason && opened == SKSE_RESIDENT_REGISTRATION) r.reason = SKYRIM_DLL_REASON_REGISTRATION;
+        }
         return r;
     }
+    r.deferred = skse_classic_resident_deferred(s->session);
     ClassicValueFunction functions[CLASSIC_VALUES_FUNCTIONS];
     SksePexNative *natives = calloc(SKSE_PEX_MAX_ROWS, sizeof *natives);
     if (natives) {
@@ -228,7 +260,11 @@ SkyrimDllReport skyrim_classic_dll_status(unsigned index) {
     SkyrimDllReport r = s->metadata;
     r.calls = atomic_load(&s->calls);
     r.errors = atomic_load(&s->errors);
-    if (atomic_load(&s->failed)) r.status = SKYRIM_DLL_FAILED;
+    if (atomic_load(&s->failed)) {
+        r.status = SKYRIM_DLL_FAILED;
+        r.reason = s->fault;
+        report_stop(&r, s->stopped_service);
+    }
     else if (skse_classic_values_submitted()) r.status = SKYRIM_DLL_LINKED;
     return r;
 }

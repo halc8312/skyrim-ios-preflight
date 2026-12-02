@@ -60,6 +60,10 @@ int main(int argc, char **argv) {
             printf(" ");
             print_hex(inputs.storage_pex, inputs.storage_pex_size);
         }
+        if (inputs.util_pex) {
+            printf(" ");
+            print_hex(inputs.util_pex, inputs.util_pex_size);
+        }
         int game = inputs.game_fd, settings = inputs.settings_fd;
         skyrim_mods_release_papyrus_inputs(&inputs);
         assert(fcntl(game, F_GETFD) == -1 && errno == EBADF);
@@ -67,6 +71,7 @@ int main(int argc, char **argv) {
     }
     assert(fcntl(root, F_GETFD) >= 0 && close(root) == 0);
     skyrim_mods_release_papyrus_inputs(&inputs);
+    assert(!inputs.util_pex && !inputs.util_pex_size);
     require_empty(&inputs);
     puts("");
     return 0;

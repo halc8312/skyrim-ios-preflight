@@ -8,10 +8,23 @@ struct SkseClassicResident {
     SkseClassicDeclaration rows[SKSE_CLASSIC_CATALOG_MAX_ROWS];
     uint64_t epoch, sequence, pending;
     bool retired, used;
+    bool stops[HALT_IMPORT_COUNT + EXTRA_HALT_COUNT];
+    unsigned deferred;
     char basename[SKSE_PE_MAX_IMPORT_NAME];
     size_t size;
     uint8_t source[];
 };
+
+unsigned skse_classic_resident_deferred(const SkseClassicResident *r) { return r ? r->deferred : 0; }
+
+bool skse_classic_resident_stop(uint32_t token, const char **library, const char **symbol) {
+    if (!library || !symbol || token < HALT_IMPORT_BASE || (token - HALT_IMPORT_BASE) % 4) return false;
+    size_t index = (token - HALT_IMPORT_BASE) / 4;
+    if (index >= HALT_IMPORT_COUNT + EXTRA_HALT_COUNT) return false;
+    *library = index < HALT_IMPORT_COUNT ? "KERNEL32.dll" : extra_halt_imports[index - HALT_IMPORT_COUNT].library;
+    *symbol = skse_trial_windows_service_name(token);
+    return true;
+}
 
 const char *skse_classic_resident_status_name(SkseResidentStatus status) {
     switch (status) {
@@ -53,6 +66,7 @@ static SkseResidentStatus resident_start(SkseClassicResident *r, uint32_t uptime
     const SkseTrialRuntime runtime = {.uptime_ms = uptime_ms, .static_tls = 1, .papyrus_probe_epoch = 1};
     const SkseTrialDependency primary = {r->basename, r->source, r->size};
     s->resident = true;
+    s->declared_stops = r->deferred ? r->stops : NULL;
     s->files.read_only = true;
     initialize_session(s, primary, options, &runtime, NULL, 0, NO_CATALOG);
     s->result.papyrus_startup_registrations = (unsigned)s->papyrus.count;
@@ -111,6 +125,17 @@ SkseResidentStatus skse_classic_resident_open(const uint8_t *dll, size_t size, c
     SksePeStatus image_status = skse_pe_inspect(r->source, size, pe);
     if (pe->image_size > SKSE_RESIDENT_MAX_IMAGE) image_status = SKSE_PE_SIZE_LIMIT;
     else if (pe->image_size) image_status = SKSE_PE_OK;
+    /* Only the existing named stop list qualifies. The mapper still checks
+     * every import. A stop token can never invoke a host API or return success. */
+    if (image_status == SKSE_PE_OK) for (unsigned i = 0; i < pe->symbol_count; ++i) {
+        const SksePeImportSymbol *sym = &pe->symbols[i];
+        if (sym->by_ordinal || sym->library_index >= pe->library_count) continue;
+        size_t k = halt_import_index(pe->libraries[sym->library_index], sym->name, true);
+        if (k < HALT_IMPORT_COUNT + EXTRA_HALT_COUNT && !r->stops[k]) {
+            r->stops[k] = true;
+            ++r->deferred;
+        }
+    }
     free(pe);
     if (image_status != SKSE_PE_OK) {
         if (report) report->image_status = image_status;

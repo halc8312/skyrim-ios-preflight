@@ -119,7 +119,7 @@ static void close_papyrusutil_scope(void) {
 static void publish_papyrusutil(void) {
     if (!classic_input_verified || !skyrim_mods_feature_enabled(SKYRIM_FEATURE_PAPYRUSUTIL)) return;
     SkyrimPapyrusInputs selected;
-    const int acquired = skyrim_mods_acquire_papyrus_inputs(&selected);
+    const int acquired = skyrim_mods_acquire_settings_for_play(&selected);
     if (acquired) {
         fprintf(stderr, "IOS_PAPYRUSUTIL_OPEN acquisition=%d\n", acquired);
         return;
@@ -140,6 +140,12 @@ static void publish_papyrusutil(void) {
         fprintf(stderr, "IOS_PAPYRUSUTIL_OPEN status=%u\n", (unsigned)status);
         return;
     }
+    if (selected.util_pex) {
+        SkseSettingsStatus util = skse_classic_settings_enable_util(settings, inputs.epoch,
+            selected.util_pex, selected.util_pex_size);
+        if (util != SKSE_SETTINGS_OK)
+            fprintf(stderr, "IOS_PAPYRUSUTIL_UTIL skipped=%u\n", (unsigned)util);
+    }
     papyrusutil_scope = (SkyrimPapyrusUtilSettings){
         .settings = settings, .epoch = inputs.epoch, .uptime_ms = inputs.uptime_ms, .game_fd = -1
     };
@@ -157,6 +163,7 @@ static void publish_papyrusutil(void) {
     SkyrimPapyrusUtilBackend backend;
     skyrim_papyrusutil_settings_backend(&papyrusutil_scope, &backend);
     if (skyrim_papyrusutil_publish(&backend, 1) != 0) close_papyrusutil_scope();
+    else skyrim_papyrusutil_report(); /* Include the staged count in live diagnostics. */
 }
 
 static void retire_papyrusutil(void) {
@@ -366,7 +373,8 @@ int SDL_main(int argc, char **argv) {
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
         publish_papyrusutil();
-        skyrim_mods_start_dll_trial();
+        if (!skyrim_mods_start_dll_trial(papyrusutil_scope.settings != NULL))
+            startup_failure(@"Cannot select Papyrus registration callbacks. The guest was not started.");
 #endif
         set_default("LB_LOG", skyrim_mobile_verbose() ? "1" : "0");
         set_default("DXVK_LOG_PATH", cache.fileSystemRepresentation);

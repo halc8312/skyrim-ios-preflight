@@ -45,6 +45,20 @@ typedef struct {
 SkseSettingsStatus skse_classic_settings_open(const SkseSettingsInputs *, SkseClassicSettings **);
 void skse_classic_settings_close(SkseClassicSettings *);
 
+/* Optional, before publication. The host attests that the effective
+ * PapyrusUtil.pex belongs to this DLL's package. Bytes are borrowed only
+ * for digest and static native signature verification. */
+typedef enum {
+    SKSE_UTIL_GET_VERSION, SKSE_UTIL_CLAMP_INT, SKSE_UTIL_CLAMP_FLOAT, SKSE_UTIL_WRAP_INT, SKSE_UTIL_WRAP_FLOAT,
+    SKSE_UTIL_SIGN_INT, SKSE_UTIL_SIGN_FLOAT, SKSE_UTIL_METHOD_LIMIT
+} SkseUtilMethod;
+SkseSettingsStatus skse_classic_settings_enable_util(SkseClassicSettings *, uint64_t epoch,
+    const uint8_t *pex, size_t size);
+bool skse_classic_settings_has_util(const SkseClassicSettings *, uint64_t epoch);
+SkseSettingsStatus skse_classic_settings_invoke_util(SkseClassicSettings *, uint64_t epoch, SkseUtilMethod,
+    const SkseClassicScalar *, size_t count, uint32_t uptime_ms, SkseClassicScalarResult *, uint64_t *ticket,
+    SkseX86Result *);
+
 /* Optional launch preparation of a selected file using GetIntValue. The
  * preparation budget is larger than the gameplay budget. It cannot write. */
 SkseSettingsStatus skse_classic_settings_prepare(SkseClassicSettings *, uint64_t epoch,

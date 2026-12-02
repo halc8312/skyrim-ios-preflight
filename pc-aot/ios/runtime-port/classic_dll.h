@@ -10,12 +10,13 @@ typedef enum {
 } SkyrimDllStatus;
 typedef enum {
     SKYRIM_DLL_REASON_NONE, SKYRIM_DLL_REASON_IMPORT, SKYRIM_DLL_REASON_ENGINE,
-    SKYRIM_DLL_REASON_REGISTRATION, SKYRIM_DLL_REASON_TYPE
+    SKYRIM_DLL_REASON_REGISTRATION, SKYRIM_DLL_REASON_TYPE,
+    SKYRIM_DLL_REASON_CALLED_IMPORT, SKYRIM_DLL_REASON_INTERFACE, SKYRIM_DLL_REASON_EXECUTION
 } SkyrimDllReason;
 typedef struct {
     SkyrimDllStatus status;
     SkyrimDllReason reason;
-    unsigned slot, functions, skipped, calls, errors;
+    unsigned slot, functions, skipped, calls, errors, deferred, interface_id;
     char missing_library[128], missing_symbol[128];
 } SkyrimDllReport;
 

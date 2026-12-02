@@ -119,7 +119,53 @@ static void convert(Conversion operation, bool memory, const uint64_t input[2], 
     memcpy(output, scratch + OUTPUT_OFFSET, 16);
 }
 
+static void check_comiss(void) {
+    uint8_t bytes[] = {
+        0xf3, 0x0f, 0x10, 0x44, 0x24, 0x04, // MOVSS xmm0, [esp+4]
+        0x68, 0xd5, 0x08, 0, 0, 0x9d,       // set all six arithmetic flags
+        0x0f, 0x2f, 0x44, 0x24, 0x08,       // COMISS xmm0, [esp+8]
+        0x9c, 0x58, 0xc3                     // PUSHFD, POP eax, RET
+    };
+    SksePeImage image = {.base = IMAGE, .size = sizeof bytes, .bytes = bytes, .section_count = 1,
+                         .sections = {{0, sizeof bytes, SKSE_PE_READ | SKSE_PE_EXEC}}};
+    const uint32_t cases[][3] = {
+        {0, 0x80000000, 0x40}, {1, 0, 0}, {0x80000001, 0, 1}, {0xbf800000, 0xc0000000, 0},
+        {0xff800000, 0x7f800000, 1}, {0x7f800000, 0x7f800000, 0x40},
+        {0, 0x7fc00000, 0x45}, {0xff800001, 0, 0x45}
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        SkseX86Result result = skse_x86_call(&image, IMAGE, (SkseX86Scratch){SCRATCH, scratch, sizeof scratch},
+                                            cases[i], 2, 30, (SkseX86Services){0}, SKSE_X86_CDECL);
+        assert(result.status == SKSE_X86_OK && (result.eax & 0x8d5) == cases[i][2]);
+    }
+}
+
+static void check_mulss(void) {
+    uint8_t bytes[] = {
+        0xf3, 0x0f, 0x10, 0x44, 0x24, 0x04, // MOVSS xmm0, [esp+4]
+        0xf3, 0x0f, 0x59, 0x44, 0x24, 0x08, // MULSS xmm0, [esp+8]
+        0x66, 0x0f, 0x7e, 0xc0, 0xc3         // MOVD eax, xmm0; RET
+    };
+    SksePeImage image = {.base = IMAGE, .size = sizeof bytes, .bytes = bytes, .section_count = 1,
+                         .sections = {{0, sizeof bytes, SKSE_PE_READ | SKSE_PE_EXEC}}};
+    const uint32_t cases[][3] = {
+        {0, 0xbf800000, 0x80000000}, {1, 0xbf800000, 0x80000001}, {0x40000000, 0x7f7fffff, 0x7f800000},
+        {0xbfc00000, 0x3fc00000, 0xc0100000}, {0x3f800001, 0x3fc00000, 0x3fc00002},
+        {1, 0x3f000000, 0}, {3, 0x3f000000, 2}, {0x00800000, 0x3f000000, 0x00400000},
+        {0x7f800000, 0, 0}, {0x7fc00000, 0x3f800000, 0}
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        SkseX86Result result = skse_x86_call(&image, IMAGE, (SkseX86Scratch){SCRATCH, scratch, sizeof scratch},
+                                            cases[i], 2, 30, (SkseX86Services){0}, SKSE_X86_CDECL);
+        if ((cases[i][0] & 0x7f800000u) == 0x7f800000u)
+            assert(result.status == SKSE_X86_UNSUPPORTED_INSTRUCTION);
+        else assert(result.status == SKSE_X86_OK && result.eax == cases[i][2]);
+    }
+}
+
 static void check_boundaries(void) {
+    check_comiss();
+    check_mulss();
     const uint64_t input[] = {UINT64_C(0x3ff0000030000000), UINT64_C(0xb690000000000000)};
     for (Conversion operation = WIDEN; operation <= PACKED; ++operation) {
         SkseX86Result result = interpreted(operation, true, input, true);

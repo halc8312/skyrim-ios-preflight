@@ -19,6 +19,7 @@ static const char dll_path[] = "Data/SKSE/Plugins/StorageUtil.dll";
 static const char pex_path[] = "Data/Scripts/JsonUtil.pex";
 static const char wearable_plugin_path[] = "Data/Chesko_WearableLantern.esp";
 static const char storage_pex_path[] = "Data/Scripts/StorageUtil.pex";
+static const char util_pex_path[] = "Data/Scripts/PapyrusUtil.pex";
 /* PapyrusUtil Classic 3.3 is 978944 and 8182 bytes respectively. */
 enum { DLL_LIMIT = 2 * 1024 * 1024, PEX_LIMIT = 64 * 1024, WEARABLE_PLUGIN_LIMIT = 110384 };
 static const SkyrimPapyrusInputs unavailable = {.settings_fd = -1, .game_fd = -1};
@@ -83,15 +84,30 @@ static int package_asset_matches(int package, const char *path, const uint8_t *e
 }
 
 static int validate_package_pair(int mods, const struct stat *support, const char *const *ids,
-                                 size_t count, const SkyrimPapyrusInputs *inputs) {
+                                 size_t count, SkyrimPapyrusInputs *inputs) {
     /* Later packages win. The first package that provides either file must
      * provide both, and the actual projected bytes must match that package. */
+    bool check_util = true;
     for (size_t i = count; i > 0; --i) {
         int package = owned_directory_at(mods, ids[i-1], support, false);
         if (package < 0) return errno;
         bool dll, pex = false;
         int error = package_asset_matches(package, dll_path, inputs->dll, inputs->dll_size, &dll);
         if (!error) error = package_asset_matches(package, pex_path, inputs->pex, inputs->pex_size, &pex);
+        /* The optional script must win from the same package as both required
+         * assets. Any later provider or uncertain lookup excludes only it. */
+        if (!error && check_util) {
+            uint8_t *bytes = NULL;
+            size_t size = 0;
+            const int lookup = snapshot(package, util_pex_path, PEX_LIMIT, &bytes, &size);
+            check_util = lookup == ENOENT;
+            bool projected = false;
+            if (!lookup && size && dll && pex &&
+                !package_asset_matches(inputs->game_fd, util_pex_path, bytes, size, &projected) && projected) {
+                inputs->util_pex = bytes;
+                inputs->util_pex_size = size;
+            } else free(bytes);
+        }
         close(package);
         if (error) return error;
         if (dll || pex) return dll && pex ? 0 : ESTALE;
@@ -155,5 +171,6 @@ void skyrim_mods_release_papyrus_inputs(SkyrimPapyrusInputs *inputs) {
     free(inputs->pex);
     free(inputs->wearable_plugin);
     free(inputs->storage_pex);
+    free(inputs->util_pex);
     *inputs = unavailable;
 }

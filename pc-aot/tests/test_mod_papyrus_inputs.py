@@ -72,6 +72,22 @@ class PapyrusInputTests(unittest.TestCase):
         self.assertIn(error, errors)
         self.assertEqual(data, [])
 
+    def test_utility_script_requires_same_owner_and_projected_bytes(self):
+        code = b"optional utility"
+        view = self.write(self.view, "data/SCRIPTS/PapyrusUtil.pex", code)
+        self.check_success(PAPYRUS, OVERLAY)
+        owner = self.write(self.papyrus, "Data/scripts/PapyrusUtil.pex", code)
+        error, data = self.acquire(PAPYRUS, OVERLAY)
+        self.assertEqual((error, data[-1]), (0, code.hex()))
+        later = self.write(self.overlay, "Data/Scripts/PapyrusUtil.pex", code)
+        self.check_success(PAPYRUS, OVERLAY)
+        later.unlink()
+        later.symlink_to(owner)
+        self.check_success(PAPYRUS, OVERLAY)
+        later.unlink()
+        view.write_bytes(b"different")
+        self.check_success(PAPYRUS, OVERLAY)
+
     def test_named_profiles_grant_only_authored_pair_and_separate_private_root(self):
         self.check_success(PAPYRUS, OVERLAY)
         self.assertTrue(self.settings.is_dir())

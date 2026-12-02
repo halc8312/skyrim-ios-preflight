@@ -71,6 +71,7 @@ struct SkseClassicSettings {
     SksePluginSession session;
     SkseClassicCatalog catalog;
     const SkseClassicDeclaration *methods[SKSE_SETTINGS_METHOD_LIMIT];
+    const SkseClassicDeclaration *util[SKSE_UTIL_METHOD_LIMIT];
     const SkseClassicDeclaration *storage_keyword[SKSE_STORAGE_KEYWORD_METHOD_LIMIT];
     uint32_t storage_keyword_id;
     SkseProfileJsonStore *store;
@@ -350,6 +351,54 @@ static SkseSettingsStatus settings_execute(SkseClassicSettings *settings, const 
         *ticket = settings->pending;
     }
     return SKSE_SETTINGS_OK;
+}
+
+SkseSettingsStatus skse_classic_settings_enable_util(SkseClassicSettings *settings, uint64_t epoch,
+    const uint8_t *pex, size_t size) {
+    static const uint8_t digest[32] = {
+        0xde, 0x4c, 0xed, 0x26, 0x96, 0x09, 0x3b, 0x07, 0xe2, 0x31, 0x1e, 0x62, 0x09, 0x12, 0x1d, 0xee,
+        0xff, 0x02, 0x5b, 0xa1, 0x28, 0x96, 0x06, 0x9a, 0x91, 0xaa, 0x79, 0x9a, 0x77, 0xd4, 0x7b, 0x67
+    };
+    static const SettingsSignature signatures[SKSE_UTIL_METHOD_LIMIT] = {
+        [SKSE_UTIL_GET_VERSION] = {"GetVersion", 3, 0, {0}},
+        [SKSE_UTIL_CLAMP_INT] = {"ClampInt", 3, 3, {3, 3, 3}},
+        [SKSE_UTIL_CLAMP_FLOAT] = {"ClampFloat", 4, 3, {4, 4, 4}},
+        [SKSE_UTIL_WRAP_INT] = {"WrapInt", 3, 3, {3, 3, 3}},
+        [SKSE_UTIL_WRAP_FLOAT] = {"WrapFloat", 4, 3, {4, 4, 4}},
+        [SKSE_UTIL_SIGN_INT] = {"SignInt", 3, 2, {5, 3}},
+        [SKSE_UTIL_SIGN_FLOAT] = {"SignFloat", 4, 2, {5, 4}}
+    };
+    if (!settings || settings->epoch != epoch || settings->last_ticket || !pex) return SKSE_SETTINGS_ARGUMENT;
+    if (settings->retired) return SKSE_SETTINGS_RETIRED;
+    if (size != 7955 || !settings_digest_matches(pex, size, digest)) return SKSE_SETTINGS_VERSION;
+    const SkseClassicDeclaration *methods[SKSE_UTIL_METHOD_LIMIT];
+    SkseSettingsStatus status = settings_check_signatures(&settings->catalog, pex, size, "PapyrusUtil",
+        signatures, 0, SKSE_UTIL_METHOD_LIMIT, methods);
+    if (status == SKSE_SETTINGS_OK) memcpy(settings->util, methods, sizeof methods);
+    return status;
+}
+
+bool skse_classic_settings_has_util(const SkseClassicSettings *settings, uint64_t epoch) {
+    return settings && settings->epoch == epoch && !settings->retired && settings->util[0] != NULL;
+}
+
+SkseSettingsStatus skse_classic_settings_invoke_util(SkseClassicSettings *settings, uint64_t epoch,
+    SkseUtilMethod method, const SkseClassicScalar *arguments, size_t count, uint32_t uptime_ms,
+    SkseClassicScalarResult *output, uint64_t *ticket, SkseX86Result *trace) {
+    if (trace) *trace = (SkseX86Result){.status = SKSE_X86_BAD_ARGUMENT};
+    if (!settings || settings->epoch != epoch || settings->pending || !output || !ticket ||
+        (unsigned)method >= SKSE_UTIL_METHOD_LIMIT || (count && !arguments))
+        return SKSE_SETTINGS_ARGUMENT;
+    if (!settings->util[method]) return SKSE_SETTINGS_SIGNATURE;
+    if (count != settings->util[method]->count) return SKSE_SETTINGS_ARGUMENT;
+    for (size_t i = 0; i < count; ++i) {
+        const SkseClassicScalar *arg = arguments + i;
+        if (arg->type != settings->util[method]->arguments[i] || arg->text || arg->text_size ||
+            (arg->type == 4 && (arg->bits & 0x7f800000u) == 0x7f800000u) ||
+            (arg->type == 5 && arg->bits > 1)) return SKSE_SETTINGS_ARGUMENT;
+    }
+    return settings_execute(settings, settings->util[method], arguments, count, uptime_ms, false, NULL, NULL,
+                            output, ticket, trace);
 }
 
 static SkseSettingsStatus settings_call(SkseClassicSettings *settings, uint64_t epoch, SkseSettingsMethod method,
