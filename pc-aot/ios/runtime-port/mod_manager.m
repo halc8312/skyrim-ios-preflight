@@ -3765,7 +3765,7 @@ static void EceDetails(NSMutableDictionary *details,NSUInteger row,SKListControl
         NSMutableArray *lines=[NSMutableArray array];
         for (unsigned f=0;f<SKYRIM_ECE_STOCK_FIELDS;++f)
             if (face.present & (UINT32_C(1)<<f))
-                [lines addObject:[NSString stringWithFormat:@"%@ · %.6f",labels[f],(double)face.value[f]]];
+                [lines addObject:[NSString stringWithFormat:SKCurrentUILanguage()==SKUIArabic ? @"%@ · \u200e%.6f" : @"%@ · %.6f",labels[f],(double)face.value[f]]];
         if (!lines.count) [lines addObject:T(@"No standard face values in this file.",@"このファイルには標準の顔の値が含まれていません。")];
         if (face.other_rows) [lines addObject:[NSString stringWithFormat:T(@"Other preset entries: %u",@"その他のプリセット項目数：%u"),face.other_rows]];
         SKListController *next=[[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];

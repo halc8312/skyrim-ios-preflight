@@ -516,6 +516,10 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertFalse(self.app.staticTexts[create].exists || self.app.buttons[create].exists);
     [[self findRow:expected] tap];
     XCTAssertFalse([self.app.alerts.firstMatch waitForExistenceWithTimeout:1]);
+    NSString *detail = arabic ? @"ارتفاع الأنف · \u200e-0.750000" : @"鼻の高さ · -0.750000";
+    XCTAssertTrue([self.app.staticTexts[detail] waitForExistenceWithTimeout:8]);
+    [self capture:arabic ? @"ece-parameters-arabic" : @"ece-parameters-japanese"];
+    [self goBackFrom:arabic ? @"\u2066Nordpreset1.slot\u2069" : @"Nordpreset1.slot"];
 #endif
     [self capture:arabic ? @"ece-bundled-arabic" : @"ece-bundled-japanese"];
     [self goBackFrom:@"Enhanced Character Edit"];
@@ -560,8 +564,10 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     NSString *jaCreate = @"ECE試験用プロファイルを作成";
     [self reopenECE:base stage:@"-ECETrialSource" arabic:NO];
     XCTAssertTrue([self.app.staticTexts[jaSlot] waitForExistenceWithTimeout:8]);
-    [[self findRow:jaSlot] tap]; /* A normal profile only previews values. */
-    XCTAssertFalse([self.app.alerts.firstMatch waitForExistenceWithTimeout:1]);
+    [[self findRow:jaSlot] tap]; /* A normal profile opens the read-only details. */
+    XCTAssertTrue([self.app.staticTexts[@"鼻の高さ · -0.250000"] waitForExistenceWithTimeout:8]);
+    XCTAssertFalse(self.app.alerts.firstMatch.exists);
+    [self goBackFrom:@"#1"];
     [self tapECEAction:jaCreate];
     [self chooseECEAlert:jaCreate action:@"キャンセル"];
     [self tapECEAction:jaCreate];
