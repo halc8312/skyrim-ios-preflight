@@ -53,7 +53,7 @@ class GroupRules(unittest.TestCase):
                             ("CAMERA_RENDER_OBSERVE", 1024), ("ECE_TRI_OBSERVE", 2048), ("FRESH_LOAD", 4096),
                             ("CAMERA_CULL_OBSERVE", 8192), ("ECE_NOSE_OBSERVE", 16384), ("HIGHHEEL_PEX_OBSERVE", 32768),
                             ("HIGHHEEL_SCENE_OBSERVE", 65536), ("HIGHHEEL_EFFECT_OBSERVE", 131072),
-                            ("HIGHHEEL_LOCAL_TRANSFORM", 262144)):
+                            ("HIGHHEEL_LOCAL_TRANSFORM", 262144), ("ECE_NOSE_COMMIT", 524288)):
             self.assertIn(f"PC_GUEST_MOD_HOOK_{name} = {value}u", text)
         self.assertIn('"skyrim_guest_bind_mod_hooks_v1"', text)
 
@@ -74,7 +74,7 @@ class NativeBinding(unittest.TestCase):
                      "-DMOD_FIXTURE_GUEST", FIXTURE, ABI / "pc_guest_library.c", ABI / "pc_guest_skse_library.c"]
             guests = {}
             for groups in (15, 3, 8, 4, 16, 32, 64, 128, 256, 640, 1024, 2048, 4095, 4164, 8191, 8192,
-                           16383, 18432, 32767, 32772, 65535, 65536, 131071, 163844, 262143, 491524, 524287):
+                           16383, 18432, 32767, 32772, 65535, 65536, 131071, 163844, 262143, 491524, 524287, 542724, 1048575):
                 guests[groups] = stage / f"guest-{groups}"
                 subprocess.run([*guest, ABI / "pc_guest_mod_hooks_library.c",
                                 f"-DPC_GUEST_MOD_HOOKS_COMPILED={groups}u", "-o", guests[groups]], check=True)
@@ -111,7 +111,8 @@ class NativeBinding(unittest.TestCase):
                                      (32772, 0), (32772, 32772), (65535, 65535),
                                      (65536, 0), (65536, 65536), (131071, 131071),
                                      (163844, 0), (163844, 32772), (163844, 163844), (262143, 262143),
-                                     (491524, 0), (491524, 229380), (491524, 491524), (524287, 524287)):
+                                     (491524, 0), (491524, 229380), (491524, 491524), (524287, 524287), (542724, 542724),
+                                     (1048575, 1048543)):
                 with self.subTest(compiled=compiled, choice=choice):
                     run = subprocess.run([host, guests[compiled], str(compiled), str(choice), plain, bad],
                                          capture_output=True, text=True)

@@ -21,6 +21,10 @@ _Static_assert(((PC_GUEST_MOD_HOOKS_COMPILED) & (PC_GUEST_MOD_HOOK_SAFETY_LOAD |
 _Static_assert(!(PC_GUEST_MOD_HOOKS_COMPILED & PC_GUEST_MOD_HOOK_FRESH_LOAD) ||
                (PC_GUEST_MOD_HOOKS_COMPILED & PC_GUEST_MOD_HOOK_FRESH_LOAD_REQUIRED) == PC_GUEST_MOD_HOOK_FRESH_LOAD_REQUIRED,
                "Fresh Load requires the existing Save and VM stages");
+_Static_assert(!(PC_GUEST_MOD_HOOKS_COMPILED & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) ||
+               (PC_GUEST_MOD_HOOKS_COMPILED & (PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE | PC_GUEST_MOD_HOOK_VM_LIFECYCLE)) ==
+               (PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE | PC_GUEST_MOD_HOOK_VM_LIFECYCLE),
+               "ECE preset edits require the nose observer and VM load generations");
 _Static_assert((PC_GUEST_MOD_HOOKS_COMPILED & (PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE | PC_GUEST_MOD_HOOK_ECE_TRI_OBSERVE))
                != PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE,
                "ECE nose observation requires the TRI read observation");
@@ -62,6 +66,8 @@ bool skyrim_highheel_transform_guest_selected;
 bool skyrim_highheel_pex_guest_selected;
 bool skyrim_highheel_effect_guest_selected;
 bool skyrim_ece_nose_guest_selected;
+bool skyrim_ece_nose_commit_selected;
+static PcGuestEceCommitFn ece_commit;
 bool skyrim_camera_cull_guest_selected;
 unsigned skyrim_camera_cull_guest_frames;
 
@@ -103,6 +109,10 @@ static int select_hooks(const PcGuestModHooks *table) {
     if (table->groups & PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM) {
         highheel_transform = table->highheel_transform;
         skyrim_highheel_transform_guest_selected = true;
+    }
+    if (table->groups & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) {
+        ece_commit = table->ece_commit;
+        skyrim_ece_nose_commit_selected = true;
     }
     selected = table->groups;
     selection_final = 1;
@@ -181,6 +191,12 @@ static const PcGuestModHooksGuest highheel_scene_reply = {
     .table_bytes = PC_GUEST_MOD_HOOKS_HIGHHEEL_SCENE_BYTES, .select = select_hooks
 };
 
+static const PcGuestModHooksGuest highheel_transform_reply = {
+    .version = PC_GUEST_MOD_HOOKS_ABI, .bytes = sizeof(PcGuestModHooksGuest),
+    .compiled_groups = PC_GUEST_MOD_HOOKS_COMPILED & PC_GUEST_MOD_HOOKS_HIGHHEEL_TRANSFORM,
+    .table_bytes = PC_GUEST_MOD_HOOKS_HIGHHEEL_TRANSFORM_BYTES, .select = select_hooks
+};
+
 static const PcGuestModHooksGuest highheel_effect_reply = {
     .version = PC_GUEST_MOD_HOOKS_ABI, .bytes = sizeof(PcGuestModHooksGuest),
     .compiled_groups = PC_GUEST_MOD_HOOKS_COMPILED & PC_GUEST_MOD_HOOKS_HIGHHEEL_EFFECT,
@@ -202,6 +218,7 @@ const PcGuestModHooksGuest *skyrim_guest_bind_mod_hooks_v1(uint32_t version, uin
     if (table_bytes == PC_GUEST_MOD_HOOKS_ECE_NOSE_BYTES) return &ece_nose_reply;
     if (table_bytes == PC_GUEST_MOD_HOOKS_HIGHHEEL_PEX_BYTES) return &highheel_pex_reply;
     if (table_bytes == PC_GUEST_MOD_HOOKS_HIGHHEEL_SCENE_BYTES) return &highheel_scene_reply;
+    if (table_bytes == PC_GUEST_MOD_HOOKS_HIGHHEEL_TRANSFORM_BYTES) return &highheel_transform_reply;
     if (table_bytes == PC_GUEST_MOD_HOOKS_HIGHHEEL_EFFECT_BYTES) return &highheel_effect_reply;
     return &reply;
 }
@@ -390,6 +407,10 @@ uint64_t skyrim_ece_tri_begin(const struct CPU *cpu, uint32_t path, uint32_t str
 
 void skyrim_ece_tri_finish(const struct CPU *cpu, uint64_t ticket, uint8_t parsed) {
     if ((selected & PC_GUEST_MOD_HOOK_ECE_TRI_OBSERVE) && ticket) ece_tri.finish(cpu, ticket, parsed);
+}
+
+bool skyrim_ece_nose_commit_notify(struct CPU *cpu, enum SkyrimEceCommitEvent event, uint32_t menu, SkyrimEceCommit *op) {
+    return skyrim_ece_nose_commit_selected && ece_commit(cpu, event, menu, op);
 }
 
 uint64_t skyrim_ece_nose_guest_notify(const struct CPU *cpu, enum SkyrimEceNoseNotice site, uint32_t first,

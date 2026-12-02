@@ -70,10 +70,13 @@ bool skyrim_ece_nose_app_observed(void) {
     return atomic_load_explicit(&nose_observed, memory_order_relaxed);
 }
 
+static bool verified_input;
+void skyrim_ece_tri_enable_verified_trial(void) { if (!configured) allowed=verified_input; }
 void skyrim_ece_tri_allow_input(const char *sha256, bool detailed) {
     if (configured) skyrim_ece_tri_retire();
-    allowed = detailed && sha256 &&
+    verified_input = sha256 &&
         !strcmp(sha256, "d97eb0cc0ceef0923d2234d42b382c0d033853356528b271bc043542b1f5e605");
+    allowed=verified_input && detailed;
 }
 
 bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest) {

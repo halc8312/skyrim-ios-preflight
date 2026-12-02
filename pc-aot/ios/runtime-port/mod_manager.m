@@ -42,6 +42,12 @@
 #ifdef SKYRIM_IOS_ENB
 #include "enb_preset.h"
 #endif
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#include "PcGuestModHooksABI.h"
+#include "mod_ece_live.h"
+#include "mod_ece_trial.h"
+#include "ece_nose_edit.h"
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 #include "PcGuestModHooksABI.h"
 #include "classic_vm_epoch.h"
@@ -292,6 +298,43 @@ static NSMutableDictionary *CreateProfileFrom(NSDictionary *source, NSString *na
     if ([source[@"meshoptMerge"] isKindOfClass:NSNumber.class]) profile[@"meshoptMerge"] = source[@"meshoptMerge"];
     return profile;
 }
+
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+static int OpenEceProfileDirectory(NSString *directory);
+static BOOL EceTrialProfile(NSDictionary *p) {
+    return ValidId(p[@"id"]) && [p[@"eceTrialId"] isEqual:p[@"id"]];
+}
+static BOOL EceTrialUsable(NSDictionary *p) {
+    if (!EceTrialProfile(p)) return NO;
+    NSString *path=CanonicalSupportPath(ProfileDir(p));
+    int fd=path ? OpenEceProfileDirectory(path) : -1;
+    BOOL clear=skyrim_ece_trial_clear(fd);
+    if (fd>=0) close(fd);
+    return clear;
+}
+static BOOL CreateEceTrial(NSString *sourceID) {
+    NSDictionary *source=ProfileById(sourceID);
+    if (!source || ![sourceID isEqual:activeProfile] || ![sourceID isEqual:SelectedProfile()[@"id"]] ||
+        EceTrialProfile(source) || IsBenchmarkProfile(sourceID)) return NO;
+    NSMutableDictionary *p=CreateProfileFrom(source,@"ECE");
+    if (!p) return NO;
+    p[@"eceTrialId"]=p[@"id"]; p[@"eceSourceId"]=sourceID;
+    /* Keep MOD/plugin selections. CreateProfileFrom copies INIs only.
+     * Slots/saves and any pending external edits belong to the original. */
+    id old=state[@"next"];
+    [Profiles() addObject:p]; state[@"next"]=p[@"id"];
+    if (SaveState()) {
+        [NSNotificationCenter.defaultCenter postNotificationName:@"SKModsChanged" object:nil];
+        return YES;
+    }
+    state[@"next"]=old; [Profiles() removeObjectIdenticalTo:p];
+    [NSFileManager.defaultManager removeItemAtPath:ProfileDir(p) error:NULL];
+    return NO;
+}
+static bool EceDigest(const void *bytes,size_t n,uint8_t out[32]) {
+    return bytes && n && n <= UINT32_MAX && CC_SHA256(bytes,(CC_LONG)n,out)!=NULL;
+}
+#endif
 
 BOOL skyrim_mods_benchmark_profile_active(void) {
     return IsBenchmarkProfile(activeProfile) && ProfileById(activeProfile) != nil;
@@ -655,6 +698,25 @@ static bool DigestEceInput(int fd, size_t length, uint8_t result[32]) {
     return tail == 0 && CC_SHA256_Final(result, &hash) == 1;
 }
 
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+static bool ConfigureEceEditAtLaunch(void) {
+    NSDictionary *p=ProfileById(activeProfile);
+    if (!EceTrialUsable(p) || launchWithoutMods || launchPluginListFailed || !launchPackageIds.count) return false;
+    NSString *view=CanonicalSupportPath([[Base() stringByAppendingPathComponent:@"Views"] stringByAppendingPathComponent:activeProfile]);
+    NSString *path=CanonicalSupportPath(ProfileDir(p));
+    char data[PATH_MAX];
+    if (!path || !view || skyrim_plugin_lookup_child_path(view.fileSystemRepresentation,"Data",data,sizeof data)!=1) return false;
+    NSUUID *uuid=[[NSUUID alloc] initWithUUIDString:activeProfile];
+    if (!uuid) return false;
+    uuid_t idBytes; [uuid getUUIDBytes:idBytes];
+    int pf=OpenEceProfileDirectory(path), df=OpenEceProfileDirectory(@(data));
+    bool ok=pf>=0 && df>=0 && skyrim_ece_live_configure(idBytes,pf,df,EceDigest) &&
+            skyrim_vm_epoch_subscribe(skyrim_ece_live_retire,NULL);
+    if (pf>=0) close(pf);
+    if (df>=0) close(df);
+    return ok;
+}
+#endif
 static bool PrepareEceTriObserver(void) {
     if (!launchPackageIds.count || !ValidId(activeProfile)) return false;
     BOOL plugin = NO;
@@ -788,12 +850,23 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
                                    PC_GUEST_MOD_HOOK_CAMERA_CULL_OBSERVE);
     if (!launchWithoutMods && !launchPluginListFailed && menuObserver &&
         (compiled & PC_GUEST_MOD_HOOK_LOADING_MENU_OBSERVE)) plan->groups |= PC_GUEST_MOD_HOOK_LOADING_MENU_OBSERVE;
-    if (!launchWithoutMods && !launchPluginListFailed && skyrim_mobile_verbose() &&
+    bool eceObserve=skyrim_mobile_verbose()!=0;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    const uint32_t eceGroups=PC_GUEST_MOD_HOOK_ECE_TRI_OBSERVE|PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE|
+        PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT|PC_GUEST_MOD_HOOK_VM_LIFECYCLE;
+    const bool eceTrial=(compiled & eceGroups)==eceGroups && EceTrialProfile(ProfileById(activeProfile)) &&
+        !launchWithoutMods && !launchPluginListFailed && !(plan->groups & PC_GUEST_MOD_HOOK_CHARGEN_SLIDER);
+    if (eceTrial) { eceObserve=true; skyrim_ece_tri_enable_verified_trial(); }
+#endif
+    if (!launchWithoutMods && !launchPluginListFailed && eceObserve &&
         (compiled & PC_GUEST_MOD_HOOK_ECE_TRI_OBSERVE) && PrepareEceTriObserver()) {
         plan->groups |= PC_GUEST_MOD_HOOK_ECE_TRI_OBSERVE;
         // Observe the stock path only when no preset substitution was selected.
         if (!(plan->groups & PC_GUEST_MOD_HOOK_CHARGEN_SLIDER))
             plan->groups |= compiled & PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        if (eceTrial && ConfigureEceEditAtLaunch()) plan->groups |= eceGroups;
+#endif
     }
     if (inventoryFit && (compiled & PC_GUEST_MOD_HOOK_INVENTORY_FIT))
         plan->groups |= PC_GUEST_MOD_HOOK_INVENTORY_FIT;
@@ -876,11 +949,18 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
     if (plan->groups & PC_GUEST_MOD_HOOK_ECE_TRI_OBSERVE)
         table.ece_tri = (PcGuestModEceTriHooks){skyrim_ece_tri_app_begin, skyrim_ece_tri_app_finish};
     if (plan->groups & PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE) table.ece_nose.notify = skyrim_ece_nose_app_observe;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    if (plan->groups & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) table.ece_commit=skyrim_ece_live_notify;
+#endif
     if (plan->groups & PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE) skyrim_highheel_pex_fill(&table);
     if (plan->groups & PC_GUEST_MOD_HOOK_HIGHHEEL_SCENE_OBSERVE) skyrim_highheel_scene_fill(&table);
     if (plan->groups & PC_GUEST_MOD_HOOK_HIGHHEEL_EFFECT_OBSERVE) skyrim_highheel_effect_fill(&table);
     if (plan->groups & PC_GUEST_MOD_HOOK_SAVE_LIFECYCLE) skyrim_save_app_fill(&table);
     if (pc_guest_select_mod_hooks(plan->groups, plan->groups ? &table : NULL) == 0) {
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        if ((plan->groups & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) && !skyrim_ece_live_enable())
+            fputs("IOS_ECE_EDIT disabled at launch\n",stderr);
+#endif
         NSDictionary *touchSettings = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"mobile-settings-v1"];
         skyrim_menu_focus_app_configure([touchSettings[@"menuFocus"] boolValue], skyrim_mobile_verbose());
         return plan->enabled;
@@ -1179,6 +1259,15 @@ static NSInteger AskBeforeLaunch(NSString *title, NSString *message, NSArray<NSS
 NSString *skyrim_mods_select_profile(NSString *defaultProfile) {
     EnsureState();
     NSMutableDictionary *profile = SelectedProfile();
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    if (EceTrialProfile(profile) && !EceTrialUsable(profile)) {
+        NSDictionary *source=ProfileById(profile[@"eceSourceId"]);
+        profile=(source && !EceTrialProfile(source)) ? ProfileById(source[@"id"]) : ProfileById(@"default");
+        state[@"next"]=profile[@"id"]; SaveState();
+        launchNotice=T(@"The ECE trial ended before the edit was verified. Your original profile is open.",
+                       @"ECEの編集を確認できなかったため、元のプロファイルで起動しました。");
+    }
+#endif
     NSDictionary *last = MutableJSON([NSData dataWithContentsOfFile:LaunchPath()]);
     launchPlugins = EffectivePlugins(profile);
     launchWithoutMods = [state[@"safeNext"] boolValue];
@@ -2833,6 +2922,9 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
     if (saveCopyTargetID || self.presentedViewController || (NSUInteger)item.row >= self.targets.count) return;
     NSString *targetID = self.targets[item.row][@"id"];
     NSDictionary *source = ProfileById(self.sourceID), *target = ProfileById(targetID);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    if (EceTrialProfile(source)) { [self reportCopy:EPERM side:0 profile:nil]; return; }
+#endif
     NSString *sourcePath = RelativeSavesDir(source), *targetPath = RelativeSavesDir(target);
     if (![self.sourceID isEqual:activeProfile] || [targetID isEqual:activeProfile] || !sourcePath || !targetPath) {
         [self reportCopy:ENOENT side:0 profile:nil];
@@ -2945,6 +3037,12 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 - (void)exportSave:(NSString *)name {
     if (saveCopyTargetID || self.preparingBackup || self.presentedViewController ||
         ![self.sourceProfileID isEqual:activeProfile]) return;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    if (EceTrialProfile(ProfileById(self.sourceProfileID))) {
+        skyrim_mobile_show_notice(T(@"Saves stay in the ECE test profile.", @"セーブはECE試験用プロファイル内に残ります。"));
+        return;
+    }
+#endif
     NSString *source = RelativeSavesDir(ProfileById(self.sourceProfileID));
     if (!source) return;
     self.preparingBackup = YES;
@@ -3112,6 +3210,9 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
 @property(nonatomic, strong) NSURL *dllProbeFolder;
 #endif
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+@property(nonatomic, copy) NSDictionary<NSNumber *,void (^)(void)> *eceActions;
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 @property(nonatomic, copy) NSString *raceMenuPackage;
 @property(nonatomic, copy) NSString *raceMenuProfile;
@@ -3208,7 +3309,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #endif
     return count;
 }
-#ifdef SKYRIM_IOS_MOD_HOOKS
+#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_IOS_ECE_PRESET_EDIT)
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p {
     [t deselectRowAtIndexPath:p animated:YES];
     NSUInteger row = (NSUInteger)p.row;
@@ -3218,6 +3319,11 @@ static UITableViewCell *ReusableCell(UITableView *t) {
         --row;
     }
 #endif
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    void (^ece)(void)=self.eceActions[@(row)];
+    if (ece) { ece(); return; }
+#endif
+#ifdef SKYRIM_IOS_MOD_HOOKS
     if (!self.raceMenuPackage || row != self.lines.count) return;
     NSMutableDictionary *profile = ProfileById(self.raceMenuProfile);
     NSDictionary *package = LoadPackage(self.raceMenuPackage);
@@ -3243,6 +3349,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
     }
     skyrim_mobile_show_notice(T(@"After restarting, open character creation to apply only Nose Height.",
                                 @"アプリ再起動後にキャラクター作成を開くと、鼻の高さだけを反映します。"));
+#endif
 }
 #endif
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s { (void)t; (void)s; return self.footer; }
@@ -3272,6 +3379,13 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #endif
     c.textLabel.text = self.lines[row]; c.textLabel.numberOfLines = 0;
     c.textLabel.font = [UIFont systemFontOfSize:14]; c.selectionStyle = UITableViewCellSelectionStyleNone;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    if (self.eceActions[@(row)]) {
+        c.selectionStyle=UITableViewCellSelectionStyleDefault;
+        c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+        c.accessibilityTraits|=UIAccessibilityTraitButton;
+    }
+#endif
     return c;
 }
 @end
@@ -3535,6 +3649,9 @@ typedef struct {
     int error;
     SkyrimEceSlotStatus status[40];
     float value[40];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    uint8_t digest[40][32];
+#endif
 } EcePreviews;
 
 /* The selected profile can differ from the one actually deployed. Never
@@ -3568,6 +3685,10 @@ static EcePreviews InspectEcePresets(NSString *directory, BOOL bundled, BOOL val
                             : skyrim_mod_read_ece_slot(fd, i + 1, &bytes, &length);
         result.status[i] = error ? SKYRIM_ECE_SLOT_MALFORMED :
             skyrim_ece_slot_stock_nose_height((const char *)bytes, length, &result.value[i]);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        if (result.status[i]==SKYRIM_ECE_SLOT_OK && !EceDigest(bytes,length,result.digest[i]))
+            result.status[i]=SKYRIM_ECE_SLOT_MALFORMED;
+#endif
         free(bytes);
     }
     close(fd);
@@ -3584,6 +3705,74 @@ static NSString *EceValueText(SkyrimEceSlotStatus status, float value) {
     return T(@"Could not verify this preset", @"このプリセットを確認できませんでした");
 }
 
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+static NSString *EceStatusText(SkyrimEceView v) {
+    if (v.quarantined || ece_nose_edit_must_discard())
+        return T(@"The trial could not verify the edit. Restart and use your original profile.",
+                 @"編集結果を確認できませんでした。再起動して元のプロファイルを使ってください。");
+    if (v.status==SKYRIM_ECE_APPLIED)
+        return T(@"Nose Height was applied. Check the face in the game.", @"鼻の高さを反映しました。ゲーム画面で顔を確認してください。");
+    if (v.status==SKYRIM_ECE_UNCHANGED)
+        return T(@"This Nose Height already matches.", @"鼻の高さはすでに同じ値です。");
+    if (v.status==SKYRIM_ECE_REFUSED || v.status==SKYRIM_ECE_DROPPED || v.status==SKYRIM_ECE_EXPIRED)
+        return T(@"The preset was not applied. Reopen character creation and try again.", @"プリセットを反映できませんでした。キャラクター作成画面を開き直してください。");
+    if (!v.menu_open)
+        return T(@"Open character creation with a female Nord, then return here.", @"ノルド女性のキャラクター作成画面を開いた状態で、ここに戻ってください。");
+    return T(@"Choose a preset to apply only its Nose Height.", @"プリセットを選ぶと、その鼻の高さだけを反映できます。");
+}
+static void EcePick(SKListController *screen,NSString *pid,NSString *name,SkyrimEceChoice choice) {
+    if (!screen || screen.navigationController.topViewController!=screen || screen.presentedViewController ||
+        ![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] || !EceTrialProfile(ProfileById(pid))) return;
+    SkyrimEceView v=skyrim_ece_request_snapshot(), selected={0};
+    uuid_t uuid; NSUUID *identity=[[NSUUID alloc] initWithUUIDString:pid];
+    if (!identity) return;
+    [identity getUUIDBytes:uuid];
+    if (!v.enabled || memcmp(uuid,v.scope.profile,16) || !v.menu_open ||
+        !skyrim_ece_request_select(&v,SKYRIM_ECE_LIVE_MENU,&choice,&selected)) {
+        skyrim_mobile_show_notice(EceStatusText(skyrim_ece_request_snapshot())); return;
+    }
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:name
+        message:[NSString stringWithFormat:T(@"Apply Nose Height %.6f to this female Nord in the ECE test profile?",
+            @"ECE試験用プロファイルのこのノルド女性に、鼻の高さ %.6f を反映しますか？"),(double)choice.nose_height]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel
+        handler:^(__unused UIAlertAction *action){ skyrim_ece_request_cancel(selected.serial); }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Apply Nose Height",@"鼻の高さを反映") style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action){
+            if (![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] ||
+                !skyrim_ece_request_confirm(&selected)) {
+                skyrim_ece_request_cancel(selected.serial);
+                skyrim_mobile_show_notice(EceStatusText(skyrim_ece_request_snapshot())); return;
+            }
+            skyrim_mobile_show_notice(T(@"Close Settings to apply. Return here to see the result.",
+                                        @"設定を閉じると反映します。結果はこの画面で確認できます。"));
+        }]];
+    [screen presentViewController:a animated:YES completion:nil];
+}
+static void EceAction(NSMutableDictionary *actions,NSUInteger row, SKListController *screen,NSString *pid,
+                      NSString *name,const EcePreviews *rows,unsigned i,bool bundled) {
+    if (rows->status[i]!=SKYRIM_ECE_SLOT_OK) return;
+    SkyrimEceChoice choice={.kind=bundled?SKYRIM_ECE_BUNDLED:SKYRIM_ECE_IMPORTED,.index=bundled?i:i+1,
+        .nose_height=rows->value[i]};
+    memcpy(choice.digest,rows->digest[i],sizeof choice.digest);
+    __weak SKListController *weak=screen;
+    actions[@(row)]=[^{ EcePick(weak,pid,name,choice); } copy];
+}
+static void EceCreateAlert(SKListController *screen,NSString *pid) {
+    if (!screen || screen.navigationController.topViewController!=screen || screen.presentedViewController) return;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:T(@"Create ECE test profile",@"ECE試験用プロファイルを作成")
+        message:T(@"Copies the current MOD setup into a new profile named ECE. Saves are kept separate. Restart to switch.",
+                  @"現在のMOD構成を「ECE」という新しいプロファイルにコピーします。セーブは別管理です。再起動で切り替わります。")
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Create",@"作成") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        skyrim_mobile_show_notice(CreateEceTrial(pid)?
+            T(@"Saved for the next launch.",@"次回起動から反映するよう保存しました。"):
+            T(@"Could not save the setting.",@"設定を保存できませんでした。"));
+    }]];
+    [screen presentViewController:a animated:YES completion:nil];
+}
+#endif
 @implementation SKFeatures
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = T(@"MOD features", @"MODの機能");
@@ -3808,6 +3997,10 @@ static NSString *EceValueText(SkyrimEceSlotStatus status, float value) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (preview.navigationController.topViewController != preview) return;
             NSMutableArray<NSString *> *lines = [NSMutableArray array];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+            NSMutableDictionary *actions=[NSMutableDictionary dictionary];
+            bool edit=false;
+#endif
             if (![SelectedProfile()[@"id"] isEqual:pid] || !ProfileById(pid)) {
                 [lines addObject:T(@"Could not check the presets in this profile.", @"このプロファイルのプリセットを確認できませんでした。")];
             } else {
@@ -3820,11 +4013,30 @@ static NSString *EceValueText(SkyrimEceSlotStatus status, float value) {
                             @"ノルド女性の鼻を調整した際の形状データはまだ確認できていません。")];
                 }
 #endif
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                if ([pid isEqual:activeProfile] && (pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT)) {
+                    NSDictionary *profile=ProfileById(pid);
+                    if (EceTrialProfile(profile)) {
+                        SkyrimEceView current=skyrim_ece_request_snapshot();
+                        edit=current.enabled && !current.quarantined && !ece_nose_edit_must_discard();
+                        [lines addObject:current.enabled ? EceStatusText(current) :
+                            T(@"ECE editing is unavailable with the currently loaded MOD files.",
+                              @"現在読み込まれているMODファイルではECEの編集を使用できません。")];
+                    } else if (!IsBenchmarkProfile(pid) && view) {
+                        __weak SKListController *weak=preview;
+                        actions[@(lines.count)]=[^{ EceCreateAlert(weak,pid); } copy];
+                        [lines addObject:T(@"Create ECE test profile",@"ECE試験用プロファイルを作成")];
+                    }
+                }
+#endif
                 if (result.error)
                     [lines addObject:T(@"Could not check the presets in this profile.", @"このプロファイルのプリセットを確認できませんでした。")];
                 for (unsigned i = 0; !result.error && i < 40; ++i) {
                     if (!(result.slots & (UINT64_C(1) << i))) continue;
                     NSString *value = EceValueText(result.status[i], result.value[i]);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                    if (edit) EceAction(actions,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,false);
+#endif
                     [lines addObject:[NSString stringWithFormat:T(@"Slot %u · %@", @"スロット%u · %@"), i + 1, value]];
                 }
                 if (bundled.error || (view && ![view isEqual:LaunchedEceView(pid)])) {
@@ -3836,6 +4048,9 @@ static NSString *EceValueText(SkyrimEceSlotStatus status, float value) {
                         NSString *name = @(skyrim_mod_ece_bundled_name(i));
                         if (SKCurrentUILanguage() == SKUIArabic)
                             name = [NSString stringWithFormat:@"\u2066%@\u2069", name];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                        if (edit) EceAction(actions,lines.count,preview,pid,name,&bundled,i,true);
+#endif
                         [lines addObject:[NSString stringWithFormat:@"%@ · %@", name, EceValueText(bundled.status[i], bundled.value[i])]];
                     }
                 } else if (!result.error && !result.slots) {
@@ -3843,6 +4058,11 @@ static NSString *EceValueText(SkyrimEceSlotStatus status, float value) {
                         @"このプロファイルでECE 1.59を有効にして再起動すると、同梱プリセットを確認できます。番号付きの .slot ファイル（1〜40番）も追加できます。")];
                 }
             }
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+            preview.eceActions=actions;
+            if (edit) preview.footer=T(@"Only Nose Height changes. Other sliders, hair, and custom races stay as they are.",
+                                       @"変更するのは鼻の高さだけです。他のスライダー、髪、カスタム種族は変更しません。");
+#endif
             preview.lines = lines;
             [preview.tableView reloadData];
         });

@@ -13,6 +13,7 @@
  */
 #pragma once
 #include "PcGuestABI.h"
+#include "PcGuestEceEdit.h"
 #include "lift_world_seam.h" /* experiments/fuz-voice: menu, voice and policy types */
 #include <stdbool.h>
 #include <stddef.h>
@@ -45,7 +46,8 @@ enum {
     PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE = 32768u,
     PC_GUEST_MOD_HOOK_HIGHHEEL_SCENE_OBSERVE = 65536u,
     PC_GUEST_MOD_HOOK_HIGHHEEL_EFFECT_OBSERVE = 131072u,
-    PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM = 262144u
+    PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM = 262144u,
+    PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT = 524288u
 };
 #define PC_GUEST_MOD_HOOKS_ORIGINAL (PC_GUEST_MOD_HOOK_FUZ_MENU | PC_GUEST_MOD_HOOK_FUZ_WORLD | \
     PC_GUEST_MOD_HOOK_VM_LIFECYCLE | PC_GUEST_MOD_HOOK_CHARGEN_PRECACHE | PC_GUEST_MOD_HOOK_CHARGEN_SLIDER | \
@@ -62,7 +64,8 @@ enum {
 #define PC_GUEST_MOD_HOOKS_HIGHHEEL_PEX (PC_GUEST_MOD_HOOKS_ECE_NOSE | PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE)
 #define PC_GUEST_MOD_HOOKS_HIGHHEEL_SCENE (PC_GUEST_MOD_HOOKS_HIGHHEEL_PEX | PC_GUEST_MOD_HOOK_HIGHHEEL_SCENE_OBSERVE)
 #define PC_GUEST_MOD_HOOKS_HIGHHEEL_EFFECT (PC_GUEST_MOD_HOOKS_HIGHHEEL_SCENE | PC_GUEST_MOD_HOOK_HIGHHEEL_EFFECT_OBSERVE)
-#define PC_GUEST_MOD_HOOKS_DEFINED (PC_GUEST_MOD_HOOKS_HIGHHEEL_EFFECT | PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM)
+#define PC_GUEST_MOD_HOOKS_HIGHHEEL_TRANSFORM (PC_GUEST_MOD_HOOKS_HIGHHEEL_EFFECT | PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM)
+#define PC_GUEST_MOD_HOOKS_DEFINED (PC_GUEST_MOD_HOOKS_HIGHHEEL_TRANSFORM | PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT)
 #define PC_GUEST_MOD_HOOK_HIGHHEEL_TRANSFORM_REQUIRED (PC_GUEST_MOD_HOOK_HIGHHEEL_SCENE_OBSERVE | \
     PC_GUEST_MOD_HOOK_HIGHHEEL_EFFECT_OBSERVE)
 #define PC_GUEST_MOD_HOOK_FRESH_LOAD_REQUIRED (PC_GUEST_MOD_HOOK_SAVE_LIFECYCLE | PC_GUEST_MOD_HOOK_VM_LIFECYCLE)
@@ -232,6 +235,7 @@ typedef struct {
     PcGuestModHighHeelSceneHooks highheel_scene;
     PcGuestModHighHeelEffectHooks highheel_effect;
     PcGuestModHighHeelTransformHooks highheel_transform;
+    PcGuestEceCommitFn ece_commit;
 } PcGuestModHooks;
 
 /* Hosts and guests built with the original v1 table still use this prefix. */
@@ -246,6 +250,7 @@ typedef struct {
 #define PC_GUEST_MOD_HOOKS_ECE_NOSE_BYTES offsetof(PcGuestModHooks, highheel_pex)
 #define PC_GUEST_MOD_HOOKS_HIGHHEEL_PEX_BYTES offsetof(PcGuestModHooks, highheel_scene)
 #define PC_GUEST_MOD_HOOKS_HIGHHEEL_SCENE_BYTES offsetof(PcGuestModHooks, highheel_effect)
+#define PC_GUEST_MOD_HOOKS_HIGHHEEL_TRANSFORM_BYTES offsetof(PcGuestModHooks, ece_commit)
 #define PC_GUEST_MOD_HOOKS_HIGHHEEL_EFFECT_BYTES offsetof(PcGuestModHooks, highheel_transform)
 
 /* Guest reply. select copies the selected tables and succeeds at most once. */
@@ -264,6 +269,7 @@ static inline int pc_guest_mod_hooks_groups_valid(uint32_t groups) {
         && (!(groups & PC_GUEST_MOD_HOOK_SAFETY_LOAD) || (groups & PC_GUEST_MOD_HOOK_LOADING_MENU_OBSERVE))
         && (!(groups & PC_GUEST_MOD_HOOK_FRESH_LOAD) ||
             (groups & PC_GUEST_MOD_HOOK_FRESH_LOAD_REQUIRED) == PC_GUEST_MOD_HOOK_FRESH_LOAD_REQUIRED)
+        && (!(groups & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) || ((groups & PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE) && (groups & PC_GUEST_MOD_HOOK_VM_LIFECYCLE)))
         && (!(groups & PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE) || (groups & PC_GUEST_MOD_HOOK_ECE_TRI_OBSERVE))
         && (!(groups & PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE) || (groups & PC_GUEST_MOD_HOOK_VM_LIFECYCLE))
         && (!(groups & PC_GUEST_MOD_HOOK_HIGHHEEL_EFFECT_OBSERVE) || (groups & PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE))
@@ -273,6 +279,7 @@ static inline int pc_guest_mod_hooks_groups_valid(uint32_t groups) {
 
 static inline uint32_t pc_guest_mod_hooks_groups_for_bytes(uint32_t bytes) {
     if (bytes == sizeof(PcGuestModHooks)) return PC_GUEST_MOD_HOOKS_DEFINED;
+    if (bytes == PC_GUEST_MOD_HOOKS_HIGHHEEL_TRANSFORM_BYTES) return PC_GUEST_MOD_HOOKS_HIGHHEEL_TRANSFORM;
     if (bytes == PC_GUEST_MOD_HOOKS_HIGHHEEL_EFFECT_BYTES) return PC_GUEST_MOD_HOOKS_HIGHHEEL_EFFECT;
     if (bytes == PC_GUEST_MOD_HOOKS_HIGHHEEL_SCENE_BYTES) return PC_GUEST_MOD_HOOKS_HIGHHEEL_SCENE;
     if (bytes == PC_GUEST_MOD_HOOKS_HIGHHEEL_PEX_BYTES) return PC_GUEST_MOD_HOOKS_HIGHHEEL_PEX;
@@ -321,6 +328,7 @@ static inline int pc_guest_mod_hooks_table_valid(const PcGuestModHooks *t) {
     if ((g & PC_GUEST_MOD_HOOK_HIGHHEEL_SCENE_OBSERVE) && !t->highheel_scene.notify) return 0;
     if ((g & PC_GUEST_MOD_HOOK_HIGHHEEL_EFFECT_OBSERVE) &&
         (!t->highheel_effect.plugins_ready || !t->highheel_effect.phase)) return 0;
+    if ((g & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) && (!t->ece_commit || (g & PC_GUEST_MOD_HOOK_CHARGEN_SLIDER))) return 0;
     if ((g & PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM) && !t->highheel_transform.local_z) return 0;
     return 1;
 }

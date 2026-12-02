@@ -16,12 +16,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PORT = ROOT / "ios" / "runtime-port"
 
-# Only r[], fs_base and the two call signatures are used by the public
-# test. The opt-in build uses the original runtime headers instead.
+# The public test supplies a bounded address space for its authored keys
+# and destinations. The owned build uses the original runtime headers.
 RUNTIME = """#pragma once
 #include <stdint.h>
 #define GUEST_VA_END 0xE0000000u
 typedef struct CPU { uint32_t r[8], fs_base; } CPU;
+extern uint8_t *MEM;
 CPU *rt_current_cpu(void);
 uint32_t rt_invoke(CPU *, uint32_t, int, const uint32_t *);
 """
@@ -89,8 +90,12 @@ class EceNoseEditTests(unittest.TestCase):
             args += [HERE / "test_ece_nose_edit.c", HERE / "ece_nose_edit.c", HERE / "ece_nose_preview.c",
                      HERE / "ece_tri_lease.c", PORT / "mod_ece_slot.c", "-lm", "-o", exe]
             subprocess.run(args, check=True, timeout=90)
-            for failure in ([], ["release"], ["unlock"], ["end"]):
-                subprocess.run([exe, *failure], check=True, timeout=30)
+            subprocess.run([exe], check=True, timeout=30)
+            failures = subprocess.check_output([exe, "cases"], text=True, timeout=30).splitlines()
+            self.assertTrue(failures)
+            for issue in failures:
+                with self.subTest(issue=issue):
+                    subprocess.run([exe, issue], check=True, timeout=30)
 
 
 if __name__ == "__main__":

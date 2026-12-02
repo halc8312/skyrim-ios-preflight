@@ -185,6 +185,8 @@ __attribute__((visibility("default"))) unsigned exercise_mod_hooks(unsigned expe
     skyrim_highheel_effect_phase(&effect_owner, 0x77000, 0x78000, 0x656ec5);
     skyrim_highheel_effect_phase(&effect_owner, 0x77000, 0x78000, 0x65710b);
     assert(seen == expected);
+    CPU edit_cpu={0};
+    if (skyrim_ece_nose_commit_notify(&edit_cpu,SkyrimEceCommitTick,0x86000,NULL)) seen|=1u<<19;
     return seen;
 }
 #endif
@@ -380,6 +382,10 @@ static bool heel_local_z(const struct CPU *cpu, uint32_t node, uint32_t parent,
     *out = LOCAL_ADJUSTED;
     return true;
 }
+static bool edit_tick(struct CPU *cpu,enum SkyrimEceCommitEvent e, uint32_t menu,SkyrimEceCommit *op) {
+    assert(cpu && menu==0x86000 && !op && e==SkyrimEceCommitTick);
+    return true;
+}
 static PcGuestModHooks full_table(uint32_t groups) {
     return (PcGuestModHooks){
         PC_GUEST_MOD_HOOKS_ABI, sizeof(PcGuestModHooks), groups, 0,
@@ -388,7 +394,7 @@ static PcGuestModHooks full_table(uint32_t groups) {
         {before_revert, after_load, form_deleted}, {skip_warm}, {slider_pending, slider_nose, slider_applied},
         {camera_observed}, {loading_observed}, {safety_bypass}, {save_begin, save_current, save_event},
         {camera_render_observed}, {ece_tri_begin, ece_tri_finish}, {fresh_notify}, {cull_notified}, {ece_nose_notified},
-        {heel_begin, heel_end, heel_linked}, {heel_scene}, {heel_plugins_ready, heel_effect_phase}, {heel_local_z}};
+        {heel_begin, heel_end, heel_linked}, {heel_scene}, {heel_plugins_ready, heel_effect_phase}, {heel_local_z}, edit_tick};
 }
 
 static unsigned expected_seen(uint32_t groups) {
@@ -406,6 +412,7 @@ static unsigned expected_seen(uint32_t groups) {
     if (groups & PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE) seen |= 1u << 14;
     if (groups & PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE) seen |= 1u << 15;
     if (groups & PC_GUEST_MOD_HOOK_HIGHHEEL_SCENE_OBSERVE) seen |= 1u << 16;
+    if (groups & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) seen |= 1u<<19;
     if (groups & PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM) seen |= 1u << 17;
     return seen;
 }
@@ -562,7 +569,7 @@ int main(int argc, char **argv) {
         PcGuestModHooks other = full_table(absent);
         assert(pc_guest_select_mod_hooks(absent, &other) != 0);
     }
-    const uint32_t unknown_group = 524288u;
+    const uint32_t unknown_group = 1048576u;
     PcGuestModHooks unknown = full_table(unknown_group);
     assert(pc_guest_select_mod_hooks(unknown_group, &unknown) != 0);
     PcGuestModHooks world_only = full_table(PC_GUEST_MOD_HOOK_FUZ_WORLD);
@@ -638,6 +645,12 @@ int main(int argc, char **argv) {
             wrong = table;
             wrong.highheel_effect.phase = NULL;
             assert(pc_guest_select_mod_hooks(choice, &wrong) != 0);
+        }
+        if (choice & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) {
+            wrong=table; wrong.ece_commit=NULL;
+            assert(pc_guest_select_mod_hooks(choice,&wrong)!=0);
+            wrong=table; wrong.groups |= PC_GUEST_MOD_HOOK_CHARGEN_SLIDER;
+            assert(!pc_guest_mod_hooks_table_valid(&wrong));
         }
         if (choice & PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM) {
             wrong = table;

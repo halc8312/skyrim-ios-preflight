@@ -34,9 +34,12 @@ typedef enum {
     VALID, NO_OWNER, NO_GEOMETRY, NO_STOCK, NO_LOOKUP, NO_SOURCE, STALE_SOURCE,
     UNKNOWN_MOUTH, PARTIAL_MOUTH, WRONG_COUNT, WRONG_TRI, NO_EXTRA, SHORT_EXTRA,
     ALIAS_EXTRA, STALE_GEOMETRY, NO_LOCK, READ_FAILED, DRIFT, OTHER_BASE, OTHER_FACE, OTHER_LIST, OTHER_COUNT,
-    OWNER_CHANGED, LATE_SUPPRESSED, REENTRY, NO_MOUTH_EXTRA,
+    OWNER_CHANGED, LATE_SUPPRESSED, NOT_WRITABLE, ALIASED_CPU, REENTRY, NO_MOUTH_EXTRA,
     POST_OWNER, POST_SUPPRESSED, POST_LIST, POST_SCALAR, POST_SLIDER, POST_BROWS, POST_MOUTH,
-    POST_LOCK, POST_SOURCE, END_INVALID, END_BUSY, RELEASE_FAILED, UNLOCK_FAILED
+    POST_LOCK, POST_SOURCE, END_INVALID, END_BUSY, RELEASE_FAILED, UNLOCK_FAILED,
+    POST_GEOMETRY, POST_READ, POST_DENIED, POST_OPTION, POST_PRESET, POST_OTHER_SLIDER,
+    POST_POSITIONS, POST_APPENDED, POST_DELTA, POST_INTERLEAVE, POST_REVERSED, NO_WRITER,
+    PARTIAL_BROWS, REMOVED_BROWS, PARTIAL_SCALAR, STORES_ONLY, ZERO_BITS, POST_RESTORE_READ
 } Fault;
 
 static const SkyrimEcePartInfo info[PARTS] = {
@@ -55,7 +58,7 @@ static EceGeometryLease *held;
 static Fault fault;
 static bool locked, active;
 static unsigned refs, locks, calls, visits, acquires;
-static uint8_t before[END - ACTOR];
+static uint8_t before[END - ACTOR], after_stock[END - ACTOR];
 
 static uint32_t at(unsigned i, unsigned off) { return START + i * STRIDE + off; }
 static uint32_t record(unsigned i, unsigned n) { return at(i, RECORDS) + n * 36; }
@@ -141,12 +144,12 @@ CPU *rt_current_cpu(void) { return running; }
 static bool read_memory(void *ctx, uint32_t addr, void *out, size_t n) {
     assert(ctx == &target);
     if (addr < 0x10000 || addr >= EXTENT || n > EXTENT - addr) return false;
-    if (locked) {
-        assert(addr >= START && addr < END && (addr - START) % STRIDE == XYZ);
-        if (fault == READ_FAILED && addr == at(BROWS, XYZ)) return false;
-    }
+    if (locked && addr == at(BROWS, XYZ) &&
+        (fault == READ_FAILED || (calls && (fault == POST_READ ||
+         (fault == POST_RESTORE_READ && value(MORPHS + 4) == -0.25f))))) return false;
     memcpy(out, MEM + addr, n);
-    if (fault == DRIFT && locked && locks == 2) ((uint8_t *)out)[n - 1] ^= 1;
+    if (fault == DRIFT && locked && locks == 2 && addr == at(BROWS, XYZ))
+        ((uint8_t *)out)[n - 1] ^= 1;
     if (addr == SAVES + 0x3F0 && ((fault == LATE_SUPPRESSED && locks >= 2) || (fault == POST_SUPPRESSED && calls)))
         *(uint8_t *)out |= 1;
     return true;
@@ -158,7 +161,15 @@ static bool current(void *ctx, EceNoseTarget *out) {
     if ((fault == OWNER_CHANGED && locks) || (fault == POST_OWNER && calls)) ++out->scope.menu_generation;
     return fault != NO_OWNER;
 }
-static const EceNoseOwnerOps ops = {read_memory, current};
+static bool writable(void *ctx, uint32_t address, size_t size) {
+    assert(ctx == &target && locked && active && refs == PARTS);
+    if ((address == MORPHS + 4 || address == DESC + 0x12C) && size == 4) return true;
+    if (address == at(HEAD, XYZ) && size == 12u * info[HEAD].vertices) return true;
+    assert(address == at(BROWS, XYZ) && size == 12u * info[BROWS].vertices);
+    return fault != NOT_WRITABLE && !(fault == POST_DENIED && calls);
+}
+
+static EceNoseOwnerOps ops = {read_memory, current, writable};
 
 bool ece_geometry_acquire(EceGeometryLease *g, CPU *cpu, uint32_t face, uint32_t list, uint32_t count,
                           EceNoseRead read, void *ctx) {
@@ -178,16 +189,18 @@ bool ece_geometry_acquire(EceGeometryLease *g, CPU *cpu, uint32_t face, uint32_t
         m->extra = at(i, EXTRA);
         m->extra_positions = at(i, XYZ);
         m->extra_capacity = m->extra_vertices = info[i].vertices;
+        if (i == BROWS && fault == POST_APPENDED) ++m->extra_capacity;
         if (i == BROWS && fault == SHORT_EXTRA) --m->extra_capacity;
         if (i == BROWS && fault == WRONG_TRI) m->linked_tri = at(HEAD, TRI);
         if (i == BROWS && fault == ALIAS_EXTRA) m->extra_positions = at(HEAD, XYZ) + 4;
+        if (i == BROWS && fault == ALIASED_CPU) m->positions = at(HEAD, XYZ) + 4;
     }
     return true;
 }
 
 bool ece_geometry_current(const EceGeometryLease *g) {
     assert(g == held && !locked);
-    return fault != STALE_GEOMETRY || !locks;
+    return !(fault == STALE_GEOMETRY && locks) && !(fault == POST_GEOMETRY && calls);
 }
 bool ece_geometry_lock(EceGeometryLease *g) {
     assert(active && refs == PARTS);
@@ -271,7 +284,14 @@ static void deform(unsigned i, uint32_t name, float weight) {
     assert(calls == 1 && !locked && refs == PARTS && i == order(visits % PARTS));
     ++visits;
     if (i == MOUTH) return;
+    if (fault == STORES_ONLY) return;
+    if (i == BROWS && fault == REMOVED_BROWS && visits > PARTS) return;
     for (int k = 0; k < info[i].vertices * 3; ++k) {
+        if (i == BROWS && (fault == PARTIAL_BROWS || fault == ZERO_BITS ||
+            fault == POST_DENIED || fault == POST_RESTORE_READ || fault == NO_WRITER)) {
+            /* Mix untouched, old-morph removal, and predicted components. */
+            if (k % 3 == 0 || (k % 3 == 1 && visits > PARTS)) continue;
+        }
         uint32_t pos = at(i, XYZ) + k * 4;
         float delta = name == UP ? (8 - k % 11) * 0.25f : (k % 7 - 5) * 0.5f;
         scalar(pos, value(pos) + weight * delta);
@@ -364,6 +384,24 @@ uint32_t rt_invoke(CPU *c, uint32_t fn, int argc, const uint32_t *argv) {
     if (fault == POST_SLIDER) scalar(DESC + 0x12C, 0);
     if (fault == POST_BROWS) scalar(at(BROWS, XYZ) + info[BROWS].vertices * 12 - 4, 123);
     if (fault == POST_MOUTH) scalar(at(MOUTH, XYZ), 123);
+    if (fault == POST_OPTION) scalar(MORPHS + 8, 0.5f);
+    if (fault == POST_PRESET) put(MORPHS + 22 * 4, 1);
+    if (fault == POST_OTHER_SLIDER) scalar(SLIDERS + 0x12C, 0.25f);
+    if (fault == POST_POSITIONS) put(at(HEAD, POSITIONS), 1);
+    if (fault == POST_APPENDED) put(at(BROWS, XYZ) + 12 * info[BROWS].vertices, 1);
+    if (fault == POST_DELTA) MEM[at(BROWS, PACKED)] ^= 1;
+    if (fault == POST_INTERLEAVE) {
+        scalar(at(HEAD, XYZ), 1.25f); /* Known old, followed by an unknown final component. */
+        put(at(BROWS, XYZ) + info[BROWS].vertices * 12 - 4, 0x7fc00001);
+    }
+    if (fault == POST_REVERSED) scalar(MORPHS + 4, -0.25f);
+    if (fault == PARTIAL_SCALAR) scalar(DESC + 0x12C, -0.25f);
+    memcpy(after_stock, MEM + ACTOR, sizeof after_stock);
+    for (unsigned j = 0; j < PARTS; ++j) {
+        /* Discount only the temporary independent TRI reference. */
+        uint32_t address = at(j, ENTRY) - ACTOR;
+        memcpy(after_stock + address, before + address, 4);
+    }
     c->r[0] = 0x12345;
     return c->r[0];
 }
@@ -381,7 +419,10 @@ static void finish(EceNoseRequest *r, EceNoseEditResult expected, unsigned write
     assert(!memcmp(saved.r, owner.r, sizeof owner.r));
     assert(!held && !locked && !refs && active == (fault == END_BUSY));
     assert(calls == writes);
-    if (!writes) assert(!memcmp(before, MEM + ACTOR, sizeof before));
+    if (!writes || expected == ECE_EDIT_RESTORED || fault == POST_RESTORE_READ)
+        assert(!memcmp(before, MEM + ACTOR, sizeof before));
+    else if (expected == ECE_EDIT_DISCARD_REQUIRED)
+        assert(!memcmp(after_stock, MEM + ACTOR, sizeof after_stock));
     else {
         /* Other NPC morphs and ordinary positions must remain untouched. */
         assert(!memcmp(before + (MORPHS - ACTOR), MEM + MORPHS, 4));
@@ -391,7 +432,9 @@ static void finish(EceNoseRequest *r, EceNoseEditResult expected, unsigned write
             assert(!memcmp(before + (a - ACTOR), MEM + a, info[i].vertices * 12u));
         }
     }
-    assert(ece_nose_edit_finish(r, true, &owner, &ops, &target) == ECE_EDIT_REFUSED && calls == writes);
+    EceNoseEditResult again = expected == ECE_EDIT_DISCARD_REQUIRED ? expected : ECE_EDIT_REFUSED;
+    assert(ece_nose_edit_must_discard() == (expected == ECE_EDIT_DISCARD_REQUIRED));
+    assert(ece_nose_edit_finish(r, true, &owner, &ops, &target) == again && calls == writes);
 }
 
 static void success(float old, const char *text, bool alternate, float x, unsigned steps, Fault issue) {
@@ -432,6 +475,7 @@ static void refusals(void) {
     REJECT(put(ACTOR + 0x24, RACE));
     REJECT(put(VTABLE + 0x184, 0));
     REJECT(put(BASE + 0xC, 8));
+    REJECT(put(BASE + 0x15C, 0x1B11128));
     REJECT(put(NPC_VTABLE + 0x28, 0));
     REJECT(put(SAVE_SERVICE, 0));
     REJECT(put(SAVES + 0x3E8, 0));
@@ -471,6 +515,8 @@ static void refusals(void) {
     STALE(target.list = ALTERNATE);
     STALE(put(LIST + 4, at(BROWS, PART)));
     STALE(previous(0.25f));
+    STALE(ops.writable = NULL);
+    ops.writable = writable;
     STALE(scalar(DESC, -0.5f));
 #undef STALE
 
@@ -521,37 +567,48 @@ static void partial_prediction(void) {
 }
 
 int main(int argc, char **argv) {
+    /* Each terminal outcome must survive future menu/profile selections.
+     * Start a fresh process per case instead of exposing a reset switch. */
+    if (argc == 2 && !strcmp(argv[1], "cases")) {
+        for (unsigned i = POST_OWNER; i <= POST_RESTORE_READ; ++i) printf("%u\n", i);
+        return 0;
+    }
     MEM = calloc(1, EXTENT);
     assert(MEM);
     EceNoseRequest r = {0};
     if (argc == 2) {
-        /* Permanent failure tests get fresh processes. An invalid visit
-         * that released every reference is tested separately below. */
-        setup(-0.25f, false);
+        Fault failure = (Fault)atoi(argv[1]);
+        assert(failure >= POST_OWNER && failure <= POST_RESTORE_READ);
+        setup(failure == ZERO_BITS ? -0.0f : -0.25f, failure == REMOVED_BROWS);
+        if (failure == ZERO_BITS) scalar(at(HEAD, XYZ), -0.0f);
+        if (failure == NO_WRITER) ops.writable = NULL;
         assert(prepare(&r, positive));
-        if (!strcmp(argv[1], "end")) fault = END_BUSY;
-        else if (!strcmp(argv[1], "unlock")) fault = UNLOCK_FAILED;
-        else { assert(!strcmp(argv[1], "release")); fault = RELEASE_FAILED; }
-        finish(&r, ECE_EDIT_CLEANUP_FAILED, fault == UNLOCK_FAILED ? 0 : 1);
+        fault = failure;
+        bool reversible = fault >= PARTIAL_BROWS && fault <= ZERO_BITS;
+        EceNoseRequest stale = r;
+        finish(&r, reversible ? ECE_EDIT_RESTORED : ECE_EDIT_DISCARD_REQUIRED, fault == UNLOCK_FAILED ? 0 : 1);
         fault = VALID;
+        assert(ece_nose_edit_finish(&stale, true, &owner, &ops, &target) ==
+               (reversible ? ECE_EDIT_REFUSED : ECE_EDIT_DISCARD_REQUIRED));
+        assert(!prepare(&r, negative));
+        ++target.scope.menu_generation;
+        ++target.scope.profile_generation;
         assert(!prepare(&r, negative));
     } else {
         assert(argc == 1);
         refusals();
         partial_prediction();
-        for (Fault f = POST_OWNER; f <= END_INVALID; ++f) {
-            setup(-0.25f, false);
-            assert(prepare(&r, positive));
-            fault = f;
-            finish(&r, ECE_EDIT_UNCONFIRMED, 1);
-            assert(value(at(HEAD, XYZ)) == 3.375f); /* No automatic reversal. */
-        }
         success(-0.25f, positive, false, 3.375f, 2, VALID);
         success(0.25f, negative, true, -1.125f, 2, VALID);
         success(0.25f, positive, true, 2.25f, 1, NO_MOUTH_EXTRA);
         success(-0.25f, negative, false, 0, 1, VALID);
         success(0.25f, zero, false, 0.75f, 1, VALID);
         success(-0.25f, zero, true, 1.875f, 1, VALID);
+        ops.writable = NULL;
+        success(-0.25f, positive, false, 3.375f, 2, VALID);
+        /* Even verified memory is insufficient on failed display/mark. */
+        assert(ece_nose_edit_discard() == ECE_EDIT_DISCARD_REQUIRED);
+        assert(ece_nose_edit_must_discard() && !prepare(&r, negative));
     }
     free(MEM);
     return 0;

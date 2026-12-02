@@ -191,6 +191,10 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_highheel_scene_host.c" "${highheel_sources}/highheel_height.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_highheel_scene_requests.c"
             "${ece_sources}/ece_nose_witness.c" "${ece_sources}/ece_head_geometry.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_request.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_menu.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_live.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_trial.c"
+            "${ece_sources}/ece_nose_edit.c" "${ece_sources}/ece_nose_preview.c"
+            "${ece_sources}/ece_tri_lease.c" "${ece_sources}/ece_tri_lease_stock.c" "${ece_sources}/ece_geometry_lease.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_save_host.c"
             "${SKYRIM_IOS_SAVE_WITNESS}/save_attempt.c" "${SKYRIM_IOS_SAVE_WITNESS}/runtime_save.c"
             "${save_publication}/save_publish.c" "${cosave_source}/observer/lifecycle.c")
@@ -198,7 +202,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
             "${SKYRIM_IOS_ROOT}/experiments/classic-control-events" "${camera_sources}" "${loading_menu_sources}"
             "${SKYRIM_IOS_SAVE_WITNESS}" "${save_publication}" "${ece_sources}" "${highheel_sources}" "${skyui_density_source}")
         target_include_directories(skyrim_ios_runtime PRIVATE "${SKYRIM_IOS_MOD_HOOK_SEAMS}")
-        target_compile_definitions(skyrim_ios_runtime PRIVATE SKYRIM_IOS_MOD_HOOKS=1 SKYRIM_CLASSIC_CAMERA_CULL_TRIAL=1
+        target_compile_definitions(skyrim_ios_runtime PRIVATE SKYRIM_IOS_MOD_HOOKS=1 SKYRIM_IOS_ECE_PRESET_EDIT=1 SKYRIM_CLASSIC_CAMERA_CULL_TRIAL=1
             SKYRIM_IOS_SKYUI_DENSITY=1)
         if(NOT SKYRIM_IOS_SKSE_DLL_PROBE)
             target_sources(skyrim_ios_runtime PRIVATE "${skse_vm_source}/probe_asset_file.c")

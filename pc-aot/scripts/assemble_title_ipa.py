@@ -13,12 +13,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # The optional MOD hook interface and the reviewed seam headers its tables use.
 MOD_HOOK_HEADERS = {
     "PcGuestModHooksABI.h": "ios/private-abi",
+    "PcGuestEceEdit.h": "ios/private-abi",
     "lift_menu_seam.h": "experiments/fuz-voice",
     "lift_world_seam.h": "experiments/fuz-voice",
     "lift_voice_seam.h": "experiments/fuz-voice",
     "voice_fallback.h": "experiments/fuz-voice",
 }
-MOD_HOOK_GROUPS_DEFINED = 524287  # All defined version 1 bits
+MOD_HOOK_GROUPS_DEFINED = 1048575  # All defined version 1 bits
 HIGHHEEL_TRANSFORM_DEPS = 65536 | 131072
 
 
@@ -59,6 +60,7 @@ def mod_hook_groups(record, key="mod_hook_groups"):
             or (value & 2 and not value & 1) or (value & 512 and not value & 128)
             or (value & 4096 and value & (64 | 4) != (64 | 4))
             or (value & 16384 and not value & 2048) or (value & 32768 and not value & 4)
+            or (value & 524288 and value & (16384 | 4) != (16384 | 4))
             or (value & 131072 and not value & 32768)
             or (value & 262144 and value & HIGHHEEL_TRANSFORM_DEPS != HIGHHEEL_TRANSFORM_DEPS)):
         raise ValueError("Invalid MOD hook groups marker")

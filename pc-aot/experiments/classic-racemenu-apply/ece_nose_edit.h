@@ -3,10 +3,9 @@
 #include "ece_head_geometry.h"
 #include "racemenu_apply.h"
 
-/* PC experiment. The owner must cover an entire synchronous menu update:
- * the selected profile, menu and player, stock FaceGen list (including
- * overrides), interned names and the scene graph. Never infer these
- * identities from the historical diagnostic flag. No live app entry. */
+/* Experimental. Use only in an isolated, disposable trial. The owner
+ * must cover the entire synchronous menu update, including the menu,
+ * player, stock FaceGen list and overrides, names and scene graph. */
 typedef struct {
     SkyrimRaceMenuScope scope;
     uint32_t face, list, count, index, down, up;
@@ -14,11 +13,19 @@ typedef struct {
 
 /* Only a profile/menu owner may publish this selection. 'current' must
  * report a new nonzero generation after recreation even at the same
- * addresses. It is called only outside data locks. read checks mapped
- * ranges and has no side effects. */
+ * addresses. It runs only outside data locks. read and writable are
+ * pure probes. Neither may call guest code, block, allocate or do I/O.
+ * Leave writable NULL in a live game. Stock may run in the isolated
+ * trial, but partial writes then require discard without raw recovery.
+ * Supplying writable attests exact mapped MEM ranges belonging exclusively to
+ * this trial and kept writable until unlock. Only the selected NPC and
+ * slider DWORDs and active FOD vertex ranges qualify. No renderer data.
+ * In that mode the owner must exclude concurrent readers/writers,
+ * including saves, throughout finish. Data locks cannot guarantee this. */
 typedef struct {
     EceNoseRead read;
     bool (*current)(void *context, EceNoseTarget *out);
+    bool (*writable)(void *context, uint32_t address, size_t size);
 } EceNoseOwnerOps;
 
 /* Identities only. Recheck against freshly supplied live references
@@ -27,21 +34,28 @@ typedef struct {
     EceNoseTarget target;
     const struct CPU *owner;
     uint32_t race, descriptor, morphs, parts[ECE_HEAD_PART_LIMIT];
+    uint32_t row, sliders, slider_count;
     uint32_t save_service, change_map, teb, thread_data;
     float minimum, maximum, previous, chosen;
-    bool pending;
+    bool pending, recovery;
 } EceNoseRequest;
 
 typedef enum {
     ECE_EDIT_REFUSED, ECE_EDIT_CANCELLED, ECE_EDIT_UNCHANGED, ECE_EDIT_VERIFIED,
-    ECE_EDIT_UNCONFIRMED, /* Stock ran but its results could not be verified. */
-    ECE_EDIT_CLEANUP_FAILED /* Scope blocked. Do not retry the adjustment. */
+    ECE_EDIT_RESTORED, /* Exact before state verified. No further edits. */
+    ECE_EDIT_DISCARD_REQUIRED /* No retry, inverse, save or publication of this trial. */
 } EceNoseEditResult;
 
 bool ece_nose_edit_prepare(EceNoseRequest *request, const EceNoseOwnerOps *ops, void *context,
                            const char *slot, size_t length);
 /* Both cancel and submit consume the request. Stock runs at most once.
  * VERIFIED covers the menu, NPC scalar and every checked base morph
- * vertex. It does not cover GFx refresh, MarkChanged, rendering or ESS. */
+ * vertex. It does not cover GFx refresh, MarkChanged, rendering or ESS.
+ * Call discard if any required follow-through cannot be verified. */
 EceNoseEditResult ece_nose_edit_finish(EceNoseRequest *request, bool confirm, struct CPU *cpu,
                                       const EceNoseOwnerOps *ops, void *context);
+
+/* Process-wide, sticky until restart. Affects this edit facility only.
+ * The host must keep failed trial data isolated from ordinary saves. */
+bool ece_nose_edit_must_discard(void);
+EceNoseEditResult ece_nose_edit_discard(void);

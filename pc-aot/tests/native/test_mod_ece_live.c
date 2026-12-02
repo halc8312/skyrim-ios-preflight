@@ -1,0 +1,344 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Real bridge, coordinator, editor, slot reader and preview. Only the
+ * guest objects, resource sources, locks and setter below are authored. */
+#include "mod_ece_live.h"
+#include "mod_ece_menu.h"
+#include "mod_ece_slot.h"
+#include "mod_ece_tri_host.h"
+#include "ece_geometry_lease.h"
+#include "ece_nose_edit.h"
+#include "ece_tri_lease_stock.h"
+#include "rt.h"
+
+#include <assert.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+enum {
+    ACTOR = 0x20000, BASE = 0x21000, RACE = 0x22000, MENU = 0x23000, MOVIE = 0x24000, ROOT = 0x25000,
+    ROW = 0x26000, SLIDER = 0x27000, MORPHS = 0x28000, FACE = 0x29000, LIST = 0x2A000,
+    LABEL = 0x2B000, DOWN = 0x2B010, UP = 0x2B020, SMILE = 0x2B030, PATH = 0x2B040,
+    TEB = 0x2C000, TLS = 0x2D000, SAVE = 0x2E000, CHANGES = 0x2F000, PART = 0x30000,
+    SHAPE = 0x30100, DATA = 0x30200, ENTRY = 0x30300, TRI = 0x30400, FOD = 0x30500,
+    ORDER = 0x30600, TABLE = 0x30700, RECORDS = 0x31000, PACKED = 0x34000, CPU_XYZ = 0x40000,
+    OUTPUT = 0x44000, VERTICES = 996, COUNT = 124, CHOSEN = 0x3F400000, LIMIT = 0x1C00000
+};
+
+uint8_t *MEM;
+static CPU cpu = {.fs_base = TEB};
+static const uint8_t profile[16] = {17};
+static const char *python, *test;
+static unsigned hashes, stock, lookups;
+static bool active, held, locked, tri_ref;
+static SkyrimEceCommit op;
+static uint32_t get(uint32_t a) { uint32_t n; memcpy(&n, MEM + a, 4); return n; }
+static void put(uint32_t a, uint32_t n) { memcpy(MEM + a, &n, 4); }
+static bool testing(const char *name) { return !strcmp(test, name); }
+
+static void scene(void) {
+    put(0x1B2E8E4, ACTOR); put(ACTOR, 0x10D201C); put(0x10D201C + 0x184, 0x731590);
+    put(ACTOR + 0x24, BASE); put(BASE, 0x10A5964); put(BASE + 0xC, 7);
+    MEM[BASE + 0x12] = 0x2B; MEM[BASE + 0x24] = 1;
+    put(ACTOR + 0x130, RACE); put(BASE + 0xC4, RACE); MEM[RACE + 0x12] = 0x0E; put(RACE + 0xC, 0x13746);
+    put(BASE + 0x15C, MORPHS); put(BASE + 0x14C, LIST); MEM[BASE + 0x150] = 1;
+    put(0x10A5964 + 0x28, 0x55B970); put(0x1B2E38C, SAVE); put(SAVE + 0x3E8, CHANGES);
+    put(TEB + 0x2C, TEB + 0x100); put(TEB + 0x100, TLS);
+    put(MENU, 0x10E7404); put(MENU + 8, MOVIE); put(MOVIE + 0x30, ROOT);
+    MEM[MENU + 0x10] = 0x40; put(MENU + 0xF4, 1); put(MENU + 0xCC, ROW); put(MENU + 0xD4, 1);
+    put(ROW, RACE); put(ROW + 4, SLIDER); put(ROW + 0xC, 1); MEM[ROW + 0x10] = 1;
+    put(0x1B18B94, LABEL); put(SLIDER + 0x18, LABEL); put(SLIDER + 0x14, 2); put(SLIDER + 0x120, 1);
+    put(SLIDER, 0xBF800000u); put(SLIDER + 4, 0x3F800000);
+    strcpy((char *)MEM + LABEL, "Nose Height");
+    strcpy((char *)MEM + DOWN, "NoseDown"); strcpy((char *)MEM + UP, "NoseUp");
+    strcpy((char *)MEM + SMILE, "Smile");
+    strcpy((char *)MEM + PATH, "actors/character/character assets/femaleheadchargen.tri");
+    put(0x12593B4, 2); put(0x12593B8, DOWN); put(0x12593BC, UP);
+    put(LIST, PART); put(PART + 0xC, 0x51623); MEM[PART + 0x12] = 0x0C;
+    put(PART + 0x3C, 1); put(PART + 0x7C, PATH); put(SHAPE + 0xB0, DATA); put(DATA + 8, VERTICES);
+    put(ENTRY, 1); put(ENTRY + 0x2C, TRI); put(TRI, 0x10BE9D4); put(TRI + 4, 1);
+    put(TRI + 8, TABLE); put(TRI + 0x44, ORDER); put(TRI + 0x48, COUNT);
+    put(TABLE, RECORDS); put(TABLE + 8, COUNT);
+    for (unsigned i = 0; i < COUNT; ++i) {
+        MEM[ORDER + i] = (uint8_t)i;
+        put(RECORDS + i * 36, SMILE);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32_t record = RECORDS + (12 + i) * 36, packed = PACKED + 0x2000 * i;
+        put(record, i ? UP : DOWN); put(record + 8, packed);
+        put(record + 12, 3 * VERTICES); put(record + 16, 3 * VERTICES);
+        put(record + 20, 0x3F800000); put(record + 24, VERTICES); put(record + 28, VERTICES);
+        put(packed, 1); /* First X changes by the weight. */
+    }
+}
+
+CPU *rt_current_cpu(void) { return &cpu; }
+uint32_t rt_invoke(CPU *c, uint32_t fn, int n, const uint32_t *args) {
+    assert(c == &cpu && !locked);
+    switch (fn) {
+    case 0x44D240: assert(!n && c->r[1] == ACTOR); return BASE;
+    case 0x731590: assert(!n && c->r[1] == ACTOR); return FACE;
+    case 0x5681C0: assert(!n && c->r[1] == BASE); return 0;
+    case 0x87F6E0:
+        assert(n == 2 && args[0] == CHOSEN && !args[1] && c->r[1] == MENU && !stock && held && tri_ref);
+        ++stock;
+        put(MORPHS + 4, CHOSEN); put(SLIDER + 0x12C, CHOSEN);
+        if (!testing("partial")) put(OUTPUT, CHOSEN);
+        return 0;
+    default: abort();
+    }
+}
+
+bool ece_geometry_acquire(EceGeometryLease *g, CPU *c, uint32_t face, uint32_t list, uint32_t count,
+                          EceNoseRead read, void *ctx) {
+    assert(!held && !active && c == &cpu && face == FACE && list == LIST && count == 1 && read && ctx == c);
+    g->model_count = g->layout.count = 1;
+    g->layout.parts[0] = (EceHeadPart){PART, SHAPE, DATA, PATH, VERTICES};
+    g->models[0] = (EceGeometryModel){.part = PART, .geometry = SHAPE, .linked_tri = TRI, .positions = CPU_XYZ,
+        .extra = FOD, .extra_positions = OUTPUT, .extra_vertices = VERTICES, .extra_capacity = VERTICES};
+    held = true;
+    return true;
+}
+bool ece_geometry_current(const EceGeometryLease *g) { assert(g && held && !locked); return true; }
+bool ece_geometry_lock(EceGeometryLease *g) { assert(ece_geometry_current(g)); locked = true; return true; }
+bool ece_geometry_unlock(EceGeometryLease *g) { assert(g && held && locked); locked = false; return true; }
+bool ece_geometry_release(EceGeometryLease *g) {
+    assert(held && !locked && !active);
+    held = false;
+    memset(g, 0, sizeof *g);
+    return true;
+}
+
+bool ece_tri_stock_active(void) { return active; }
+bool ece_tri_stock_begin(CPU *c, EceNoseRead read, void *ctx) {
+    (void)ctx;
+    assert(c == &cpu && !active && !locked && read);
+    active = true;
+    return true;
+}
+bool ece_tri_stock_current(CPU *c) { assert(c == &cpu && active && !locked); return true; }
+uint32_t ece_tri_stock_lookup(CPU *c, uint32_t path, uint16_t n) {
+    assert(ece_tri_stock_current(c) && !tri_ref && path == PATH && n == VERTICES);
+    tri_ref = true; ++lookups; put(ENTRY, 2);
+    return ENTRY;
+}
+bool ece_tri_stock_release(CPU *c, uint32_t entry) {
+    assert(ece_tri_stock_current(c) && tri_ref && entry == ENTRY);
+    tri_ref = false; put(ENTRY, 1);
+    return true;
+}
+bool ece_tri_stock_end(CPU *c) { assert(ece_tri_stock_current(c) && !tri_ref); active = false; return true; }
+uint64_t skyrim_ece_tri_part_source(const CPU *c, uint32_t path, uint32_t entry, uint32_t tri, SkyrimEcePartInfo *out) {
+    assert(c == &cpu && tri_ref && !locked && path == PATH && entry == ENTRY && tri == TRI);
+    *out = (SkyrimEcePartInfo){VERTICES, COUNT, 13, 12};
+    return testing("source") ? 0 : 71;
+}
+
+/* Invoke the test interpreter directly. Hash the bytes passed by the
+ * bridge; never substitute the selection's recorded digest. */
+static bool hash_bytes(const void *bytes, size_t n, uint8_t digest[32]) {
+    char ascii[256] = {0};
+    assert(!locked && !held && n && n < sizeof ascii && !memchr(bytes, 0, n));
+    memcpy(ascii, bytes, n);
+    int fd[2], status;
+    assert(pipe(fd) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        close(fd[0]);
+        if (dup2(fd[1], STDOUT_FILENO) < 0) _exit(1);
+        close(fd[1]);
+        execl(python, python, "-I", "-c", "import hashlib,sys; "
+              "sys.stdout.buffer.write(hashlib.sha256(sys.argv[1].encode('ascii')).digest())", ascii, (char *)NULL);
+        _exit(1);
+    }
+    close(fd[1]);
+    FILE *input = fdopen(fd[0], "rb");
+    assert(input && fread(digest, 1, 32, input) == 32 && !fclose(input));
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    ++hashes;
+    return true;
+}
+
+static bool notify(enum SkyrimEceCommitEvent event) {
+    CPU saved = cpu;
+    bool ok = skyrim_ece_live_notify(&cpu, event, MENU, &op);
+    assert(!held && !active && !tri_ref && !locked && !memcmp(&saved, &cpu, sizeof cpu));
+    return ok;
+}
+
+static bool read_memory(void *ctx, uint32_t address, void *out, size_t size) {
+    assert(!ctx);
+    if (address < 0x10000 || (uint64_t)address + size > LIMIT) return false;
+    memcpy(out, MEM + address, size);
+    return true;
+}
+
+static void menu_checks(void) {
+    SkyrimEceCommit expected = {.ticket = 17, .bits = CHOSEN};
+    assert(skyrim_ece_menu_descriptors(read_memory, NULL, MENU, &expected));
+    assert(expected.actor == ACTOR && expected.base == BASE && expected.movie == MOVIE &&
+           expected.table == SLIDER && expected.count == 1 && !expected.index &&
+           expected.ticket == 17 && expected.bits == CHOSEN);
+    memcpy(MEM + SLIDER + 0x134, MEM + SLIDER, 0x134);
+    const uint32_t bad[][2] = {
+        {BASE + 0x24, 0}, {RACE + 0xC, 0}, {MENU + 0xCC, 0xFFFFFFFC}, {MENU + 0xE4, 1},
+        {ROW + 4, LIMIT - 8}, {ROW + 0x10, 0}, {ROW + 0xC, 2}, {ROW + 0xC, 257}, {MOVIE + 0x30, 0},
+        {SLIDER + 0x18, 0}, {SLIDER + 0x120, 0}, {SLIDER + 0x12C, 0x7FC00000}
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        uint32_t address = bad[i][0], was = get(address);
+        SkyrimEceCommit copy = expected;
+        put(address, bad[i][1]);
+        assert(!skyrim_ece_menu_descriptors(read_memory, NULL, MENU, &copy));
+        assert(copy.ticket == expected.ticket && copy.table == expected.table && copy.count == expected.count);
+        put(address, was);
+    }
+}
+
+static bool marked(void) { return access("profile/.ece-edit-pending", F_OK) == 0; }
+static const char slot[] = "profile/Documents/My Games/Skyrim/CME_save/_1_commonTriRaces.slot";
+static void claim(const uint8_t digest[32]) {
+    SkyrimEceChoice choice = {.kind = SKYRIM_ECE_IMPORTED, .index = 1, .nose_height = 0.75f};
+    if (testing("bundled")) { choice.kind = SKYRIM_ECE_BUNDLED; choice.index = 0; }
+    if (testing("value")) choice.nose_height = 0.25f;
+    memcpy(choice.digest, digest, 32);
+    SkyrimEceView selected, before = skyrim_ece_request_snapshot();
+    assert(before.enabled && !before.menu_open && !before.quarantined);
+    assert(skyrim_ece_request_select(&before, SKYRIM_ECE_NEXT_OPEN, &choice, &selected));
+    assert(!skyrim_ece_request_confirm(&selected));
+    assert(!notify(SkyrimEceCommitTick)); /* Open, without implicitly confirming. */
+    selected = skyrim_ece_request_snapshot();
+    assert(selected.menu_open && selected.status == SKYRIM_ECE_SELECTED);
+    assert(skyrim_ece_request_confirm(&selected) && !skyrim_ece_request_confirm(&selected));
+    assert(notify(SkyrimEceCommitTick) && !notify(SkyrimEceCommitTick));
+    assert(op.ticket == selected.serial && op.table == SLIDER && !op.index && op.count == 1);
+    assert(!stock && !hashes && !lookups && !marked());
+}
+
+static void before_dispatch(void) {
+    if (testing("bytes")) {
+        /* Same parsed value, different bytes after confirmation. */
+        FILE *f = fopen(slot, "ab");
+        assert(f && fputc('\n', f) != EOF && !fclose(f));
+    }
+    if (testing("missing")) assert(!unlink(slot));
+    if (testing("cancel")) assert(skyrim_ece_request_cancel(op.ticket));
+    if (testing("pre_load")) skyrim_ece_live_retire(NULL, 0);
+    if (testing("pre_reset")) assert(!notify(SkyrimEceCommitReset));
+    if (testing("pre_root")) put(MOVIE + 0x30, ROOT + 4);
+    if (testing("pre_morphs")) put(BASE + 0x15C, MORPHS + 4);
+    if (testing("pre_bits")) op.bits ^= 1;
+    if (testing("ticket")) {
+        ++op.ticket;
+        assert(!notify(SkyrimEceCommitDispatch));
+        --op.ticket;
+        assert(skyrim_ece_request_cancel(op.ticket));
+    }
+    assert(!notify(SkyrimEceCommitDispatch));
+    assert(!notify(SkyrimEceCommitFailed));
+    SkyrimEceView v = skyrim_ece_request_snapshot();
+    assert(!stock && !marked() && !v.quarantined && !ece_nose_edit_must_discard());
+    if (testing("bytes") || testing("value")) assert(hashes == 1 && !lookups);
+    if (testing("unchanged")) assert(v.status == SKYRIM_ECE_UNCHANGED && hashes == 1);
+    else assert(v.status == SKYRIM_ECE_REFUSED || v.status == SKYRIM_ECE_DROPPED ||
+                v.status == SKYRIM_ECE_CANCELLED);
+}
+
+static void quarantine(void) {
+    (void)notify(SkyrimEceCommitFailed);
+    SkyrimEceView v = skyrim_ece_request_snapshot();
+    assert(v.quarantined && v.status != SKYRIM_ECE_APPLIED && marked() && ece_nose_edit_must_discard());
+    assert(!notify(SkyrimEceCommitDispatch) && !notify(SkyrimEceCommitTick));
+    skyrim_ece_live_retire(NULL, v.scope.profile_generation);
+    assert(skyrim_ece_request_snapshot().quarantined && stock == 1);
+}
+
+static void after_dispatch(void) {
+    bool dispatched = notify(SkyrimEceCommitDispatch);
+    assert(hashes == 1 && lookups == 2 && stock == 1 && marked());
+    assert(get(MORPHS + 4) == CHOSEN && get(SLIDER + 0x12C) == CHOSEN);
+    if (testing("partial")) {
+        /* Recognizable incomplete write. Without an exclusive owner the
+         * real editor leaves even the two known scalar stores alone. */
+        assert(!dispatched && !get(OUTPUT));
+        quarantine();
+        return;
+    }
+    assert(dispatched && get(OUTPUT) == CHOSEN && !get(CPU_XYZ));
+    assert(skyrim_ece_request_snapshot().status == SKYRIM_ECE_GEOMETRY_VERIFIED);
+    if (testing("post_load")) skyrim_ece_live_retire(NULL, 0);
+    if (testing("post_reset")) assert(!notify(SkyrimEceCommitReset));
+    if (testing("post_root")) put(MOVIE + 0x30, ROOT + 4);
+    if (testing("post_bits")) op.bits ^= 1;
+    if (testing("post_npc")) put(MORPHS + 4, 0);
+    if (testing("post_shown")) put(SLIDER + 0x12C, 0);
+    if (testing("post_pointer")) {
+        put(MORPHS + 8, CHOSEN);
+        put(BASE + 0x15C, MORPHS + 4); /* Same scalar, different storage. */
+    }
+    if (!strncmp(test, "post_", 5)) { assert(!notify(SkyrimEceCommitCurrent)); quarantine(); return; }
+    if (testing("duplicate")) { assert(!notify(SkyrimEceCommitDispatch) && hashes == 1); quarantine(); return; }
+    assert(notify(SkyrimEceCommitCurrent) && notify(SkyrimEceCommitUI));
+    if (testing("double_ui")) { assert(!notify(SkyrimEceCommitUI)); quarantine(); return; }
+    if (testing("no_mark")) { assert(!notify(SkyrimEceCommitActor)); quarantine(); return; }
+    assert(notify(SkyrimEceCommitMark) && notify(SkyrimEceCommitActor));
+    if (testing("marker")) {
+        assert(!rename("profile/.ece-edit-pending", "profile/old-marker"));
+        int new_fd = open("profile/.ece-edit-pending", O_WRONLY | O_CREAT | O_EXCL, 0600);
+        assert(new_fd >= 0 && !close(new_fd));
+        assert(!notify(SkyrimEceCommitEnd));
+        quarantine();
+        return;
+    }
+    assert(notify(SkyrimEceCommitEnd) && !marked());
+    assert(skyrim_ece_request_snapshot().status == SKYRIM_ECE_APPLIED);
+    assert(!notify(SkyrimEceCommitEnd) && !notify(SkyrimEceCommitDispatch) && !notify(SkyrimEceCommitTick));
+    assert(stock == 1 && hashes == 1 && !ece_nose_edit_must_discard());
+    assert(!notify(SkyrimEceCommitReset) && !skyrim_ece_request_snapshot().menu_open);
+    assert(!skyrim_ece_request_snapshot().quarantined);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 5);
+    python = argv[1]; test = argv[2];
+    uint8_t digest[32];
+    assert(strlen(argv[3]) == 64);
+    for (unsigned i = 0; i < 32; ++i) assert(sscanf(argv[3] + 2*i, "%2hhx", &digest[i]) == 1);
+
+    /* Ordinary launch, before any directory, menu or CPU is bound. */
+    assert(!notify(SkyrimEceCommitTick) && !skyrim_ece_live_enable());
+    skyrim_ece_live_retire(NULL, 0);
+    assert(!skyrim_ece_request_snapshot().enabled);
+    int p = open("profile", O_DIRECTORY | O_RDONLY), d = open("Data", O_DIRECTORY | O_RDONLY);
+    assert(p >= 0 && d >= 0 && !skyrim_ece_live_configure(profile, p, d, NULL));
+    if (testing("existing")) {
+        assert(!skyrim_ece_live_configure(profile, p, d, hash_bytes) && !skyrim_ece_live_enable());
+        assert(marked() && !stock);
+        close(p); close(d);
+        return 0;
+    }
+    assert(skyrim_ece_live_configure(profile, p, d, hash_bytes));
+    close(p); close(d); /* The bridge must have duplicated the descriptors. */
+    assert(!notify(SkyrimEceCommitTick) && !skyrim_ece_request_snapshot().enabled);
+    assert(skyrim_ece_live_enable() && !skyrim_ece_live_enable());
+    MEM = calloc(1, LIMIT);
+    assert(MEM);
+    scene();
+    menu_checks();
+    if (testing("other_profile")) {
+        const uint8_t other[16] = {1};
+        assert(skyrim_ece_request_bind(other) && !notify(SkyrimEceCommitTick));
+        assert(!skyrim_ece_request_snapshot().menu_open && !hashes && !stock);
+    } else {
+        if (testing("unchanged")) { put(SLIDER + 0x12C, CHOSEN); put(MORPHS + 4, CHOSEN); }
+        claim(digest);
+        if (!strcmp(argv[4], "before")) before_dispatch();
+        else after_dispatch();
+    }
+    free(MEM);
+    return 0;
+}

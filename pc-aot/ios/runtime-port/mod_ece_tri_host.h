@@ -7,6 +7,7 @@
 
 struct CPU;
 
+void skyrim_ece_tri_enable_verified_trial(void);
 void skyrim_ece_tri_allow_input(const char *sha256, bool detailed);
 bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest);
 void skyrim_ece_tri_retire(void);

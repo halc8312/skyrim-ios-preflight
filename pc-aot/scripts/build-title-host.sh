@@ -40,7 +40,7 @@ case "$ENB" in
   *) echo 'SKYRIM_IOS_ENB must be 0 or 1' >&2; exit 2 ;;
 esac
 # The MOD hook interface and the reviewed seam headers it reuses.
-MOD_HOOK_HEADERS=(ios/private-abi/PcGuestModHooksABI.h experiments/fuz-voice/lift_menu_seam.h
+MOD_HOOK_HEADERS=(ios/private-abi/PcGuestEceEdit.h ios/private-abi/PcGuestModHooksABI.h experiments/fuz-voice/lift_menu_seam.h
   experiments/fuz-voice/lift_world_seam.h experiments/fuz-voice/lift_voice_seam.h experiments/fuz-voice/voice_fallback.h)
 python3 scripts/check-public-tree.py
 mkdir -p local/title-host
