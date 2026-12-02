@@ -496,7 +496,7 @@ if __name__ == "__main__":
     for arg in ("work","sdl","archive"):
         p.add_argument(arg,type=lambda s:Path(s).resolve())
     sub.add_parser("device")
-    for action in ("verify", "verify-dll", "verify-enb"):
+    for action in ("verify", "verify-dll", "verify-enb", "verify-ece"):
         v=sub.add_parser(action)
         for arg in ("container","assets","summary"):
             v.add_argument(arg,type=Path)
@@ -509,5 +509,12 @@ if __name__ == "__main__":
         verify(opts.container,opts.assets,opts.summary)
     elif opts.action=="verify-dll":
         verify_dll(opts.container,opts.assets,opts.summary)
+    elif opts.action=="verify-ece":
+        base = verify_original(opts.container, opts.assets, opts.summary)
+        source = opts.assets / "FacePresets"
+        stored = base / "Profile/Documents/My Games/Skyrim/CME_save"
+        assert {p.name for p in source.iterdir()} == {p.name for p in stored.iterdir()}
+        saves = stored.parent / "Saves"
+        assert {p.name for p in saves.iterdir()} == {"Authored Save.ess", "Authored Save.skse"}
     else:
         verify_enb(opts.container,opts.assets,opts.summary)

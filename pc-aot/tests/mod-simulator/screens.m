@@ -478,6 +478,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCUIElement *ece = self.app.cells[@"mod-ece-preview"];
     XCTAssertTrue([ece waitForExistenceWithTimeout:8]);
     XCTAssertEqual(ece.switches.count, 0u);
+    if (arabic) [self capture:@"ece-feature-arabic"];
     [ece tap];
     // The signed amount must remain left-to-right even in an Arabic label.
     NSString *nose = arabic ? @"الخانة 1 · ارتفاع الأنف \u200e-0.250000" : @"スロット1 · 鼻の高さ -0.250000";
@@ -488,6 +489,21 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self capture:arabic ? @"ece-slot-preview-arabic" : @"ece-slot-preview"];
     [self goBackFrom:@"Enhanced Character Edit"];
     [self goBackFrom:features];
+}
+
+- (void)testECEPresets {
+    [self.app launch];
+    XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:10]);
+    [[self findRow:@"App language"] tap];
+    [self.app.buttons[@"العربية"] tap];
+    [[self findRow:@"إدارة التعديلات"] tap];
+    [self checkECEPresetsInArabic:YES];
+    [self goBackFrom:@"التعديلات"];
+    [[self findRow:@"لغة التطبيق"] tap];
+    [self.app.buttons[@"日本語"] tap];
+    [[self findRow:@"MODの管理"] tap];
+    [self checkECEPresetsInArabic:NO];
+    [self goBackFrom:@"MOD"];
 }
 #endif
 
