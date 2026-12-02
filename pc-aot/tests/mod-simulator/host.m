@@ -306,8 +306,23 @@ static void copyFixture(NSURL *source, NSURL *destination) {
     if (fixtureListMenu) return;
     UINavigationController *navigation = (UINavigationController *)self.window.rootViewController;
     UITableViewController *settings = (UITableViewController *)navigation.viewControllers.firstObject;
-    if (settings.viewIfLoaded.window && ![settings.tableView.accessibilityIdentifier isEqual:@"mod-translation-bridge-checked"])
+    if (settings.viewIfLoaded.window && ![settings.tableView.accessibilityIdentifier isEqual:@"mod-translation-bridge-checked"]) {
+        // Start the focused ECE test at the language section. Language
+        // selection and all subsequent navigation still use real UI taps.
+        if ([NSProcessInfo.processInfo.arguments containsObject:@"-InspectBundledECE"]) {
+            UITableView *table = settings.tableView;
+            [table layoutIfNeeded];
+            for (NSInteger section = 0; section < table.numberOfSections; ++section) {
+                if ([[settings tableView:table titleForHeaderInSection:section] hasPrefix:@"Language /"] &&
+                    [table numberOfRowsInSection:section] > 0) {
+                    [table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:section]
+                                 atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+                    break;
+                }
+            }
+        }
         checkTranslationBridge(settings);
+    }
 }
 @end
 

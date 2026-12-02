@@ -75,6 +75,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     for (XCUIElement *candidate in self.app.navigationBars.allElementsBoundByIndex.reverseObjectEnumerator)
         if (canHit(candidate)) { nav = candidate; break; }
     CGFloat previousY = CGFLOAT_MAX;
+    NSUInteger stalled = 0;
     for (NSUInteger i = 0; i < 40; ++i) {
         CGRect bounds = elementFrame(table), cellFrame = elementFrame(row);
         if (CGRectIsNull(bounds) || CGRectIsNull(cellFrame)) {
@@ -91,15 +92,20 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
             [NSThread sleepForTimeInterval:.15];
             continue;
         }
-        if (bottom <= top || ABS(y - previousY) < 1) break;
+        if (bottom <= top) break;
+        // An overloaded simulator may miss the first drag. Bound retries
+        // and change the gesture lane before declaring the row unreachable.
+        stalled = ABS(y - previousY) < 1 ? stalled + 1 : 0;
+        if (stalled > 2) break;
         previousY = y;
         CGFloat middle = (top + bottom) / 2;
         CGFloat limit = (bottom - top) * .65;
         CGFloat drag = MIN(MAX(y - middle, -limit), limit);
         CGFloat from = (middle + drag / 2 - CGRectGetMinY(bounds)) / CGRectGetHeight(bounds);
         CGFloat to = (middle - drag / 2 - CGRectGetMinY(bounds)) / CGRectGetHeight(bounds);
-        XCUICoordinate *start = [table coordinateWithNormalizedOffset:CGVectorMake(.5, from)];
-        XCUICoordinate *end = [table coordinateWithNormalizedOffset:CGVectorMake(.5, to)];
+        CGFloat lane = stalled == 1 ? .3 : stalled == 2 ? .7 : .5;
+        XCUICoordinate *start = [table coordinateWithNormalizedOffset:CGVectorMake(lane, from)];
+        XCUICoordinate *end = [table coordinateWithNormalizedOffset:CGVectorMake(lane, to)];
         [start pressForDuration:.08 thenDragToCoordinate:end withVelocity:420 thenHoldForDuration:.2];
     }
     XCTFail(@"Could not bring the row %@ onscreen. %@", label, table.debugDescription);
