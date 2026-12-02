@@ -220,15 +220,29 @@ class WorkflowTests(unittest.TestCase):
         except ImportError:
             self.skipTest("optional existing PyYAML unavailable; no dependency downloaded")
         config = yaml.safe_load((ROOT / "codemagic.yaml").read_text())
-        self.assertEqual(set(config["workflows"]), {"probe-unsigned", "probe-ad-hoc"})
-        for workflow in config["workflows"].values():
-            self.assertNotIn("triggering", workflow)
-            self.assertNotIn("publishing", workflow)
-            self.assertNotIn("cache", workflow)
-            self.assertEqual(workflow["environment"]["xcode"], "26.6")
-            self.assertEqual(workflow["instance_type"], "mac_mini_m2")
-            self.assertEqual(workflow["artifacts"], ["local/ci/*/artifacts/*"])
-        self.assertNotIn("ios_signing", config["workflows"]["probe-unsigned"]["environment"])
+        metal_checks = ["local/metal-compile-mac/*/checks.log",
+                        "local/metal-compile-mac/*/metal-compile-checks.zip"]
+        artifacts = {
+            "probe-unsigned": ["local/ci/*/artifacts/*"],
+            "probe-ad-hoc": ["local/ci/*/artifacts/*"],
+            "pc2011-metal-compile-checks": metal_checks,
+            "pc2011-metal-legacy-checks": metal_checks,
+            "pc2011-host-wait-checks": ["local/host-wait-checks/*/*.log"],
+            "pc2011-metal-phone-probe": [
+                "local/metal-probe-ios-checks/*/MetalProbe-unsigned.ipa",
+                "local/metal-probe-ios-checks/*/metal-probe-ios-checks.zip"],
+        }
+        self.assertEqual(set(config["workflows"]), set(artifacts))
+        for name, workflow in config["workflows"].items():
+            with self.subTest(workflow=name):
+                self.assertNotIn("triggering", workflow)
+                self.assertNotIn("publishing", workflow)
+                self.assertNotIn("cache", workflow)
+                self.assertEqual(workflow["environment"]["xcode"], "26.6")
+                self.assertEqual(workflow["instance_type"], "mac_mini_m2")
+                self.assertEqual(workflow["artifacts"], artifacts[name])
+                if name != "probe-ad-hoc":
+                    self.assertNotIn("ios_signing", workflow["environment"])
 
 
 if __name__ == "__main__":
