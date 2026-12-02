@@ -43,6 +43,28 @@ int __wrap_closedir(DIR *dir) {
     if (fault && !result) { errno = EIO; return -1; }
     return result;
 }
+
+/* Simulate a different volume or a race at the final named-object check.
+ * The input fixtures themselves are never touched. */
+int __real_fstatat(int dir, const char *name, struct stat *st, int flags);
+int __wrap_fstatat(int dir, const char *name, struct stat *st, int flags) {
+    int status = __real_fstatat(dir, name, st, flags);
+    if (!status && fault_operation && !strcmp(name, fault_path)) {
+        if (!strcmp(fault_operation, "volume")) st->st_dev ^= 1;
+        else if (S_ISDIR(st->st_mode) || ++files_seen == 2) {
+            if (!strcmp(fault_operation, "replace")) st->st_ino ^= 1;
+            if (!strcmp(fault_operation, "change")) st->st_ctim.tv_nsec ^= 1;
+        }
+    }
+    return status;
+}
+
+ssize_t __real_read(int fd, void *buf, size_t size);
+ssize_t __wrap_read(int fd, void *buf, size_t size) {
+    if (fault_operation && !strcmp(fault_operation, "short-slot"))
+        return files_seen++ ? 0 : __real_read(fd, buf, 1);
+    return __real_read(fd, buf, size);
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -105,6 +127,27 @@ int main(int argc, char **argv) {
         int status = profile < 0 ? errno : skyrim_mod_publish_ece_slot(profile, argv[2], argv[3], &slot);
         if (profile >= 0) close(profile);
         printf("ece-slot %d %u\n", status, slot);
+        return 0;
+    }
+    if (!strcmp(argv[1], "ece-list") && argc == 3) {
+        int profile = open(argv[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        uint64_t mask = UINT64_MAX;
+        int status = skyrim_mod_list_ece_slots(profile, &mask);
+        if (profile >= 0 && close(profile)) return 2;
+        printf("%d %llu\n", status, (unsigned long long)mask);
+        return 0;
+    }
+    if (!strcmp(argv[1], "ece-read") && argc == 4) {
+        int profile = open(argv[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        unsigned slot = (unsigned)strtoul(argv[3], NULL, 10);
+        uint8_t dummy = 0, *bytes = &dummy;
+        size_t size = 42;
+        int status = skyrim_mod_read_ece_slot(profile, slot, &bytes, &size);
+        if (profile >= 0 && close(profile)) return 2;
+        if (status ? (bytes || size) : (!bytes || !size)) return 2;
+        printf("%d\n", status);
+        if (!status && fwrite(bytes, 1, size, stdout) != size) return 2;
+        free(bytes);
         return 0;
     }
     if (!strcmp(argv[1], "matches") && argc == 5) {

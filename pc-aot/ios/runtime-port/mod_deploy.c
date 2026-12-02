@@ -6,6 +6,7 @@
 #define _DEFAULT_SOURCE
 #include "mod_deploy.h"
 #include "mod_archive.h"
+#include "mod_ece_slot.h"
 #include "mod_plugins.h"
 #include <dirent.h>
 #include <errno.h>
@@ -200,8 +201,56 @@ static unsigned ece_slot_number(const char *name) {
     return number <= 40 && !strcasecmp(suffix, "_commonTriRaces.slot") ? number : 0;
 }
 
-static int ece_find_name(int dir, const char *name, char found[NAME_MAX + 1]) {
-    found[0] = 0;
+static const char *const ece_folders[] = {"Documents", "My Games", "Skyrim", "CME_save"};
+enum { ECE_DEPTH = sizeof ece_folders / sizeof ece_folders[0], ECE_SCAN_LIMIT = 4096,
+       ECE_NAME_SIZE = sizeof "_40_commonTriRaces.slot" };
+
+static int ece_filename(unsigned number, char filename[ECE_NAME_SIZE]) {
+    if (!number || number > 40) return EINVAL;
+    snprintf(filename, ECE_NAME_SIZE, "_%u_commonTriRaces.slot", number);
+    return 0;
+}
+
+/* Retain each directory during a read so we can verify the named path from
+ * the open profile after reading. Publication uses its original create walk. */
+typedef struct {
+    int fd[ECE_DEPTH + 1];
+    struct stat before[ECE_DEPTH + 1];
+    char child[ECE_DEPTH][NAME_MAX + 1];
+    size_t count;
+} EceReadPath;
+
+static int ece_unchanged(const struct stat *a, const struct stat *b) {
+#ifdef __APPLE__
+    struct timespec am = a->st_mtimespec, bm = b->st_mtimespec, ac = a->st_ctimespec, bc = b->st_ctimespec;
+#else
+    struct timespec am = a->st_mtim, bm = b->st_mtim, ac = a->st_ctim, bc = b->st_ctim;
+#endif
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_mode == b->st_mode &&
+           a->st_size == b->st_size && a->st_nlink == b->st_nlink &&
+           am.tv_sec == bm.tv_sec && am.tv_nsec == bm.tv_nsec &&
+           ac.tv_sec == bc.tv_sec && ac.tv_nsec == bc.tv_nsec;
+}
+
+static int ece_finish_read(EceReadPath *path, int error) {
+    while (path->count) {
+        size_t i = --path->count;
+        if (!error) {
+            struct stat after;
+            int status = i ? fstatat(path->fd[i - 1], path->child[i - 1], &after, AT_SYMLINK_NOFOLLOW)
+                           : fstat(path->fd[0], &after);
+            if (status) error = errno;
+            else if (!ece_unchanged(&path->before[i], &after)) error = ESTALE;
+        }
+        if (close(path->fd[i]) && !error) error = errno;
+    }
+    return error;
+}
+
+/* Scan for one unambiguous name or collect slot numbers. Never report a
+ * partial inventory, even if all 40 numbers have already been seen. */
+static int ece_scan(int dir, const char *name, char *found, uint64_t *slots, int bounded) {
+    if (found) found[0] = 0;
     int fd = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return errno;
     DIR *scan = fdopendir(fd);
@@ -211,10 +260,18 @@ static int ece_find_name(int dir, const char *name, char found[NAME_MAX + 1]) {
         return error;
     }
     int error = 0;
+    unsigned seen = 0;
     for (;;) {
         errno = 0;
         struct dirent *entry = readdir(scan);
         if (!entry) { error = errno; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        if (bounded && ++seen > ECE_SCAN_LIMIT) { error = EOVERFLOW; break; }
+        if (slots) {
+            unsigned slot = ece_slot_number(entry->d_name);
+            if (slot) *slots |= UINT64_C(1) << (slot - 1);
+            continue;
+        }
         if (strcasecmp(entry->d_name, name)) continue;
         if (found[0]) { error = EEXIST; break; }
         memcpy(found, entry->d_name, strlen(name) + 1);
@@ -223,26 +280,34 @@ static int ece_find_name(int dir, const char *name, char found[NAME_MAX + 1]) {
     return error;
 }
 
-static int ece_open_slot_directory(int profile) {
+static int ece_open_slot_directory(int profile, EceReadPath *read_path) {
     const int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
-    static const char *const folders[] = {"Documents", "My Games", "Skyrim", "CME_save"};
     int current = openat(profile, ".", flags);
     if (current < 0) return -1;
-    for (size_t i = 0; i < sizeof folders / sizeof folders[0]; ++i) {
-        const char *name = folders[i];
+    for (size_t i = 0; i <= ECE_DEPTH; ++i) {
+        if (read_path) {
+            read_path->fd[read_path->count++] = current; /* ece_finish_read owns it, even on failure. */
+            struct stat *st = &read_path->before[i];
+            if (fstat(current, st)) return -1;
+            if (st->st_dev != read_path->before[0].st_dev) { errno = EXDEV; return -1; }
+        }
+        if (i == ECE_DEPTH) break;
+        const char *name = ece_folders[i];
         char found[NAME_MAX + 1];
-        int error = ece_find_name(current, name, found);
+        int error = ece_scan(current, name, found, NULL, read_path != NULL);
         int next = -1;
         if (error == EEXIST) error = EINVAL; /* Ambiguous folder, not an occupied slot. */
         if (!error) {
             if (found[0]) name = found;
+            else if (read_path) error = ENOENT;
             else if (mkdirat(current, name, 0700) && errno != EEXIST) error = errno;
         }
         if (!error) {
+            if (read_path) memcpy(read_path->child[i], name, strlen(name) + 1);
             next = openat(current, name, flags);
             if (next < 0) error = errno;
         }
-        close(current);
+        if (!read_path) close(current);
         if (error) { errno = error; return -1; }
         current = next;
     }
@@ -253,21 +318,88 @@ int skyrim_mod_publish_ece_slot(int profile, const char *staged, const char *nam
     if (!slot) return EINVAL;
     const unsigned number = ece_slot_number(name);
     *slot = number;
-    if (!number || profile < 0 || !staged || !*staged) return EINVAL;
+    char filename[ECE_NAME_SIZE];
+    if (profile < 0 || !staged || !*staged || ece_filename(number, filename)) return EINVAL;
 
     struct stat source;
     if (lstat(staged, &source)) return errno;
     if (!S_ISREG(source.st_mode) || source.st_nlink != 1 || source.st_size <= 0) return EINVAL;
-    char filename[sizeof "_40_commonTriRaces.slot"];
-    snprintf(filename, sizeof filename, "_%u_commonTriRaces.slot", number);
-    int dir = ece_open_slot_directory(profile);
+    int dir = ece_open_slot_directory(profile, NULL);
     if (dir < 0) return errno;
     char found[NAME_MAX + 1];
-    int error = ece_find_name(dir, filename, found);
+    int error = ece_scan(dir, filename, found, NULL, 0);
     if (!error && found[0]) error = EEXIST;
     // The app-owned Inbox file is complete, on the same volume, and removed by the caller.
     if (!error && linkat(AT_FDCWD, staged, dir, filename, 0)) error = errno;
     close(dir);
+    return error;
+}
+
+int skyrim_mod_list_ece_slots(int profile, uint64_t *slots) {
+    if (!slots) return EINVAL;
+    *slots = 0;
+    if (profile < 0) return EINVAL;
+    EceReadPath path = {0};
+    uint64_t mask = 0;
+    int dir = ece_open_slot_directory(profile, &path);
+    int error = dir < 0 ? errno : ece_scan(dir, NULL, NULL, &mask, 1);
+    error = ece_finish_read(&path, error);
+    if (!error) *slots = mask;
+    return error;
+}
+
+static int ece_read_file(int dir, dev_t device, const char *filename, uint8_t **data, size_t *length) {
+    char found[NAME_MAX + 1];
+    int error = ece_scan(dir, filename, found, NULL, 1);
+    if (error) return error == EEXIST ? EINVAL : error;
+    if (!found[0]) return ENOENT;
+
+    struct stat before, check;
+    if (fstatat(dir, found, &before, AT_SYMLINK_NOFOLLOW)) return errno;
+    if (before.st_dev != device) return EXDEV;
+    if (!S_ISREG(before.st_mode) || before.st_nlink != 1 || before.st_size <= 0) return EINVAL;
+    if (before.st_size > SKYRIM_ECE_SLOT_LIMIT) return EFBIG;
+    int fd = openat(dir, found, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return errno;
+    if (fstat(fd, &check)) error = errno;
+    else if (!ece_unchanged(&before, &check)) error = ESTALE;
+    else {
+        *length = (size_t)before.st_size;
+        *data = malloc(*length);
+        if (!*data) error = ENOMEM;
+    }
+    for (size_t pos = 0; !error && pos < *length;) {
+        ssize_t n = read(fd, *data + pos, *length - pos);
+        if (n > 0) pos += (size_t)n;
+        else if (!n) error = EIO;
+        else if (errno != EINTR) error = errno;
+    }
+    if (!error) {
+        uint8_t extra;
+        ssize_t n;
+        do { n = read(fd, &extra, 1); } while (n < 0 && errno == EINTR);
+        if (n < 0) error = errno;
+        else if (n) error = ESTALE;
+        else if (fstatat(dir, found, &check, AT_SYMLINK_NOFOLLOW)) error = errno;
+        else if (!ece_unchanged(&before, &check)) error = ESTALE;
+    }
+    if (close(fd) && !error) error = errno;
+    return error;
+}
+
+int skyrim_mod_read_ece_slot(int profile, unsigned slot, uint8_t **bytes, size_t *size) {
+    if (bytes) *bytes = NULL;
+    if (size) *size = 0;
+    char filename[ECE_NAME_SIZE];
+    if (!bytes || !size || profile < 0 || ece_filename(slot, filename)) return EINVAL;
+    EceReadPath path = {0};
+    uint8_t *data = NULL;
+    size_t length = 0;
+    int dir = ece_open_slot_directory(profile, &path);
+    int error = dir < 0 ? errno : ece_read_file(dir, path.before[0].st_dev, filename, &data, &length);
+    error = ece_finish_read(&path, error);
+    if (error) free(data);
+    else { *bytes = data; *size = length; }
     return error;
 }
 

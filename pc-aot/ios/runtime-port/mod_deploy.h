@@ -49,6 +49,13 @@ int skyrim_mod_stage_racemenu_preset(const char *source, const char *name, const
  * after the attempt. The original file chosen by the user is never linked.
  * slot receives the valid filename's number, or 0 for an unrecognized name. */
 int skyrim_mod_publish_ece_slot(int profile, const char *staged, const char *name, unsigned *slot);
+/* Read-only lookups relative to an open profile directory. Return 0 or an
+ * errno code, including ENOENT for missing folders, EOVERFLOW for too many
+ * entries. Listing reports names only (slot 1 is bit 0), not their safety. */
+int skyrim_mod_list_ece_slots(int profile, uint64_t *slots);
+/* Read the unique regular file for slot 1..40, up to SKYRIM_ECE_SLOT_LIMIT.
+ * Caller frees the raw bytes. On failure, outputs are NULL and zero. */
+int skyrim_mod_read_ece_slot(int profile, unsigned slot, uint8_t **bytes, size_t *size);
 #ifdef __cplusplus
 }
 #endif

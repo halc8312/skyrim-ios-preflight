@@ -28,7 +28,7 @@ class ModArchiveTests(unittest.TestCase):
         cls.bin = cls.dir / "driver"
         flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror"]
         if sys.platform.startswith("linux"):
-            flags += ["-DTEST_DEPLOY_DIR_ERRORS", "-Wl,--wrap=readdir,--wrap=closedir"]
+            flags += ["-DTEST_DEPLOY_DIR_ERRORS", "-Wl,--wrap=readdir,--wrap=closedir,--wrap=fstatat,--wrap=read"]
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
         probe = subprocess.run([cc, "-x", "c", "-", "-lz", "-o", os.devnull], input="#include <zlib.h>\nint main(void){return 0;}",
@@ -434,6 +434,15 @@ class ModArchiveTests(unittest.TestCase):
         self.assertEqual(list((game / "Data").iterdir()), [])
         self.assertEqual(source.read_bytes(), payload)
 
+    def ece_read(self, profile, slot, env=None):
+        result = subprocess.run([str(self.bin), "ece-read", str(profile), str(slot)], timeout=15,
+                                env=env, check=True, capture_output=True)
+        status, data = result.stdout.split(b"\n", 1)
+        return int(status), data
+
+    def ece_list(self, profile, env=None):
+        return tuple(map(int, self.run_driver("ece-list", profile, env=env).split()))
+
     def test_ece_slot_import_is_private_and_uses_only_the_numbered_slot(self):
         """Verify storage for a compatible ECE runtime without invoking the DLL or game."""
         source = self.dir / "authored_original.slot"
@@ -463,8 +472,10 @@ class ModArchiveTests(unittest.TestCase):
         cme = active / saves / "cme_Save"
         cme.mkdir(parents=True)
         self.assertEqual(self.run_driver("ece-slot", staged, "_1_COMMONTRIRACES.SLOT", active), "ece-slot 0 1\n")
+        self.assertEqual(self.ece_read(active, 1), (errno.EINVAL, b""))  # Inbox link still exists.
         staged.unlink()
         target = cme / "_1_commonTriRaces.slot"
+        self.assertEqual(self.ece_read(active, 1), (0, source.read_bytes()))
         self.assertEqual(target.read_bytes(), source.read_bytes())
         self.assertEqual(list(other.iterdir()), [])
         target.write_bytes(b"independent profile data")
@@ -479,6 +490,8 @@ class ModArchiveTests(unittest.TestCase):
         self.assertEqual(self.run_driver("ece-slot", staged, "_1_commonTriRaces.slot", other), "ece-slot 0 1\n")
         staged.unlink()
         self.assertEqual((other / saves / "CME_save" / target.name).read_bytes(), b"different profile slot")
+        self.assertEqual(self.ece_read(active, 1), (0, b"independent profile data"))
+        self.assertEqual(self.ece_read(other, 1), (0, b"different profile slot"))
 
         outside = self.dir / "ece-outside"
         outside.mkdir()
@@ -502,6 +515,110 @@ class ModArchiveTests(unittest.TestCase):
         self.assertEqual(occupied.read_bytes(), b"older case spelling")
         self.assertEqual(sum(p.name.lower() == end.lower() for p in occupied.parent.iterdir()), 1)
 
+    def test_ece_list_and_read_case_matched_paths_without_creating_files(self):
+        profile = self.dir / "ece-lookup"
+        folder = profile
+        folder.mkdir()
+        for part in ("docuMENTS", "my GAMEs", "SKYRIM", "cMe_Save"):
+            self.assertEqual(self.ece_list(profile), (errno.ENOENT, 0))
+            self.assertEqual(self.ece_read(profile, 9), (errno.ENOENT, b""))
+            self.assertEqual(list(folder.iterdir()), [])
+            folder = folder / part
+            folder.mkdir()
+        self.assertEqual(self.ece_list(profile), (0, 0))
+        for name in ("old.slot", "_0_commonTriRaces.slot", "_09_commonTriRaces.slot", "_41_commonTriRaces.slot",
+                     "_9_customRace.slot", "_9_commonTriRaces.slot.bak", "_9_commonTriRaces.jslot"):
+            (folder / name).write_bytes(b"unrelated")
+        self.assertEqual(self.ece_list(profile), (0, 0))
+        self.assertEqual(self.ece_read(profile, 9), (errno.ENOENT, b""))
+        for slot in (0, 41, 2**32 - 1):
+            self.assertEqual(self.ece_read(profile, slot), (errno.EINVAL, b""))
+        for slot in (1, 10, 40):
+            path = folder / f"_{slot}_COMMONTRIRACES.SLOT"
+            payload = bytes([slot, 255, 0, 10])
+            path.write_bytes(payload)
+            before = path.stat()
+            self.assertEqual(self.ece_read(profile, slot), (0, payload))
+            self.assertEqual(path.read_bytes(), payload)
+            self.assertEqual(path.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(self.ece_list(profile), (0, 1 | 1 << 9 | 1 << 39))
+
+    def test_ece_read_rejects_unsafe_entries_and_out_of_bounds_lengths(self):
+        profile = self.dir / "ece-safety"
+        folder = profile / "Documents/My Games/Skyrim/CME_save"
+        folder.mkdir(parents=True)
+        outside = self.dir / "original.slot"
+        outside.write_bytes(b"original")
+        def target(slot):
+            return folder / f"_{slot}_commonTriRaces.slot"
+        target(1).symlink_to(outside)
+        os.link(outside, target(2))
+        target(3).mkdir()
+        os.mkfifo(target(4))
+        target(5).touch()
+        limit = bytes(range(256)) * 4096
+        target(6).write_bytes(limit)
+        target(7).write_bytes(limit + b"!")
+        self.assertEqual(self.ece_list(profile), (0, 127))  # Presence alone does not authorize a read.
+        for slot in range(1, 6):
+            self.assertEqual(self.ece_read(profile, slot), (errno.EINVAL, b""))
+        self.assertEqual(self.ece_read(profile, 6), (0, limit))
+        self.assertEqual(self.ece_read(profile, 7), (errno.EFBIG, b""))
+        self.assertEqual(outside.read_bytes(), b"original")
+        linked = self.dir / "ece-parent-link"
+        linked.mkdir()
+        (linked / "Documents").symlink_to(profile / "Documents", target_is_directory=True)
+        self.assertNotEqual(self.ece_read(linked, 6)[0], 0)
+        status, mask = self.ece_list(linked)
+        self.assertNotEqual(status, 0)
+        self.assertEqual(mask, 0)
+
+    def test_ece_duplicate_names_and_parents_are_ambiguous(self):
+        profile = self.dir / "ece-alias"
+        folder = profile / "Documents/My Games/Skyrim/CME_save"
+        folder.mkdir(parents=True)
+        if (profile / "documents").exists():
+            self.skipTest("Different case spellings require a case-sensitive filesystem")
+        (folder / "_13_commonTriRaces.slot").write_bytes(b"first")
+        (folder / "_13_COMMONTRIRACES.SLOT").write_bytes(b"second")
+        self.assertEqual(self.ece_list(profile), (0, 1 << 12))
+        self.assertEqual(self.ece_read(profile, 13), (errno.EINVAL, b""))
+        (profile / "documents").mkdir()
+        self.assertEqual(self.ece_list(profile), (errno.EINVAL, 0))
+        self.assertEqual(self.ece_read(profile, 1), (errno.EINVAL, b""))
+
+    def test_ece_scans_are_bounded_and_never_return_partial_results(self):
+        profile = self.dir / "ece-limit"
+        folder = profile / "Documents/My Games/Skyrim/CME_save"
+        folder.mkdir(parents=True)
+        (folder / "_1_commonTriRaces.slot").write_bytes(b"one")
+        for index in range(4095):
+            (folder / str(index)).touch()
+        self.assertEqual(self.ece_list(profile), (0, 1))
+        self.assertEqual(self.ece_read(profile, 1), (0, b"one"))
+        (folder / "overflow").touch()
+        self.assertEqual(self.ece_list(profile), (errno.EOVERFLOW, 0))
+        self.assertEqual(self.ece_read(profile, 1), (errno.EOVERFLOW, b""))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "fault injection uses GNU ld --wrap")
+    def test_ece_read_discards_incomplete_or_changed_snapshots(self):
+        profile = self.dir / "ece-interrupted"
+        folder = profile / "Documents/My Games/Skyrim/CME_save"
+        folder.mkdir(parents=True)
+        path = folder / "_1_commonTriRaces.slot"
+        path.write_bytes(b"original")
+        (folder / "extra").touch()
+        cases = [(str(folder), "read", errno.EIO, True), (str(folder), "close", errno.EIO, True),
+                 ("Documents", "replace", errno.ESTALE, True), ("CME_save", "change", errno.ESTALE, True),
+                 (path.name, "replace", errno.ESTALE, False), (path.name, "change", errno.ESTALE, False),
+                 (path.name, "volume", errno.EXDEV, False), (str(path), "short-slot", errno.EIO, False)]
+        for name, operation, error, check_list in cases:
+            with self.subTest(name=name, operation=operation):
+                env = dict(os.environ, TEST_DEPLOY_DIR_PATH=name, TEST_DEPLOY_DIR_OPERATION=operation)
+                self.assertEqual(self.ece_read(profile, 1, env), (error, b""))
+                if check_list:
+                    self.assertEqual(self.ece_list(profile, env), (error, 0))
+        self.assertEqual(path.read_bytes(), b"original")
 
     def check_skydream_chargen_winner(self, ece):
         with tempfile.TemporaryDirectory(prefix="mod-chargen-view-") as tmp:
