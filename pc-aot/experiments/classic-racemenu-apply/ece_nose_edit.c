@@ -15,6 +15,7 @@ enum {
     PLAYER = 0x1B2E8E4, PLAYER_TABLE = 0x10D201C, GET_FACE = 0x731590,
     MENU_TABLE = 0x10E7404, NORD = 0x13746, HEAD = 0x51623,
     NAME = 0x1B18B94, SET_SLIDER = 0x87F6E0, GET_BASE = 0x44D240,
+    NPC_TABLE = 0x10A5964, MARK_NPC = 0x55B970, SAVE_SERVICE = 0x1B2E38C, TLS_INDEX = 0x1BBEB54,
     HAS_OVERRIDE = 0x5681C0, OVERRIDE_LIST = 0x568280, OVERRIDE_COUNT = 0x5682F0,
     ROW_STRIDE = 20, SLIDER_STRIDE = 0x134, MAX_TOTAL_VERTICES = 4096
 };
@@ -50,6 +51,23 @@ static bool equals(const Edit *e, uint32_t addr, unsigned off, uint32_t expected
 static bool byte(const Edit *e, uint32_t addr, unsigned off, uint8_t mask, uint8_t expected) {
     uint8_t b;
     return field(e, addr, off, &b, 1) && (b & mask) == expected;
+}
+
+/* For static player base 7, the stock MarkChanged virtual method delegates
+ * to f_451000 and f_678A80. The menu refreshes the actor even on refusal.
+ * Reject known suppression or stale owner addresses before touching the
+ * face. A later stock mark must still be observed for this same update. */
+static bool change_ready(const Edit *e, EceNoseRequest *r) {
+    uint32_t base = r->target.scope.base, slots, index, flags, readable;
+    r->teb = e->cpu->fs_base;
+    return equals(e, base, 0, NPC_TABLE) && equals(e, NPC_TABLE, 0x28, MARK_NPC) &&
+           word(e, base, 8, &flags) && !(flags & 0x4000u) &&
+           word(e, SAVE_SERVICE, 0, &r->save_service) &&
+           byte(e, r->save_service, 0x3F0, 1, 0) && word(e, r->save_service, 0x3E8, &r->change_map) &&
+           word(e, r->change_map, 0x18, &readable) &&
+           word(e, r->teb, 0x2C, &slots) && word(e, TLS_INDEX, 0, &index) &&
+           (uint64_t)slots + (uint64_t)index * 4 + 4 <= GUEST_VA_END &&
+           word(e, slots, index * 4, &r->thread_data) && byte(e, r->thread_data, 0x334, 1, 0);
 }
 
 /* Always dereference the owner's fresh selection. No saved guest pointer
@@ -88,7 +106,7 @@ static bool capture(const Edit *e, EceNoseRequest *r) {
         !(r->minimum >= -1 && r->maximum <= 1 && r->minimum < r->maximum) ||
         shown < r->minimum || shown > r->maximum ||
         !field(e, t->list, 0, r->parts, 4 * t->count)) return false;
-    return !update.interrupted;
+    return change_ready(e, r) && !update.interrupted;
 }
 
 static bool matches(const Edit *e, float expected) {
@@ -102,6 +120,8 @@ static bool matches(const Edit *e, float expected) {
            a->face == b->face && a->list == b->list && a->count == b->count && a->index == b->index &&
            a->down == b->down && a->up == b->up && old->race == now.race &&
            old->descriptor == now.descriptor && old->morphs == now.morphs &&
+           old->save_service == now.save_service && old->change_map == now.change_map &&
+           old->teb == now.teb && old->thread_data == now.thread_data &&
            old->minimum == now.minimum && old->maximum == now.maximum &&
            !memcmp(old->parts, now.parts, 4 * b->count) && !memcmp(&now.previous, &expected, 4);
 }
@@ -154,9 +174,9 @@ static bool enter(void) {
 
 bool ece_nose_edit_prepare(EceNoseRequest *request, const EceNoseOwnerOps *ops, void *context,
                            const char *slot, size_t length) {
-    const CPU *cpu = rt_current_cpu();
+    CPU *cpu = rt_current_cpu();
     if (!request || request->pending || !cpu || !ops || !ops->read || !ops->current || !enter()) return false;
-    Edit e = {.ops = *ops, .context = context};
+    Edit e = {.cpu = cpu, .ops = *ops, .context = context};
     EceNoseRequest r = {0};
     const bool ok = skyrim_ece_slot_stock_nose_height(slot, length, &r.chosen) == SKYRIM_ECE_SLOT_OK &&
                     capture(&e, &r) && r.chosen >= r.minimum && r.chosen <= r.maximum &&
@@ -260,7 +280,8 @@ static bool adjust(Edit *e, const EceTriLeaseSet *set, unsigned head, const size
      * An accessory may legitimately have no moving vertex. */
     if (!memcmp(expected + offset[head], before + offset[head], set->leases[head].part.vertices * 12u) ||
         !current(e, r->previous) || !ece_tri_lease_recheck(set) ||
-        !snapshot(e, offset, actual) || memcmp(before, actual, bytes) || update.interrupted) return false;
+        !snapshot(e, offset, actual) || memcmp(before, actual, bytes) ||
+        !matches(e, r->previous) || !ece_tri_stock_current(e->cpu) || update.interrupted) return false;
 
     /* Only stock changes the character. Do not run its resource and
      * manager lookups underneath any of our write locks. A subsequent

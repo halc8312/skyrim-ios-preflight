@@ -28,13 +28,18 @@ enum {
     DELTAS = 0x40000, POSITIONS = 0x50000, MESH_POSITIONS = 0x60000,
     SCRATCH = 0x70000, RUN_BYTES = 0x70200, STACK = 0x80000,
     DOWN = 0x10A53D4, UP = 0x10A53CC, EXTRA_KEY = 0x1B1DF24, MAX = ECE_NOSE_MAX_VERTICES,
-    GET_FACE = 1, BY_NAME, CAST, GET_PATH, INCREMENT, DECREMENT
+    TEB = 0x90000, TLS_SLOTS = 0x91000, THREAD_DATA = 0x92000, SAVES = 0x93000, CHANGES = 0x94000,
+    MARK_NPC = 0x55B970, NPC_VTABLE = 0x10A5964, SAVE_SERVICE = 0x1B2E38C,
+    GET_FACE = 1, BY_NAME, CAST, GET_PATH, INCREMENT, DECREMENT, NO_EXTRA_SCENE
 };
 
 uint8_t *MEM;
 static CPU cpu;
 static unsigned vertices, num_records, calls, lock_count;
 static bool compressed, too_short;
+static uint32_t recorded_flags;
+static unsigned marks, refreshes;
+static bool mark_accepted;
 static float original_tri[3 * MAX];
 typedef struct {
     uint32_t record;
@@ -60,6 +65,16 @@ void rt_call_ic(CPU *c, uint32_t target, const FnEntry **cache) {
     (void)cache;
     const uint32_t arg = M32(c->r[4] + 4);
     switch (target) {
+        case MARK_NPC:
+            assert(c->r[1] == BASE && M32(c->r[4]) == 0x87EE0B && arg == 0x800 && !marks);
+            ++marks;
+            f_55B970(c);
+            mark_accepted = (uint8_t)c->r[0] != 0;
+            return;
+        case NO_EXTRA_SCENE:
+            assert(c->r[1] == ACTOR + 0x20 && !M32(arg));
+            c->r[0] = 0; c->r[4] += 4;
+            break;
         case GET_FACE: assert(c->r[1] == ACTOR); c->r[0] = FACE; break;
         case BY_NAME: assert(c->r[1] == FACE && arg == PART + 0x94); c->r[0] = GEOM; c->r[4] += 4; break;
         case CAST: assert(c->r[1] == GEOM); c->r[0] = GEOM; break;
@@ -137,7 +152,43 @@ void f_AC1070(CPU *c) {
 #define UNEXPECTED(fn) void fn(CPU *c) { (void)c; abort(); }
 UNEXPECTED(f_568280) UNEXPECTED(f_5682F0) UNEXPECTED(f_5A7120) UNEXPECTED(f_5A6FF0)
 UNEXPECTED(f_5A0660) UNEXPECTED(f_A487B0)
-float saved_nose_height(uint32_t npc);
+UNEXPECTED(f_44D270) UNEXPECTED(f_4C0CB0) UNEXPECTED(f_87EB90)
+float saved_nose_height(uint32_t npc, uint32_t flags);
+
+/* Observe the handoff to the change map and the subsequent actor update.
+ * The real menu finish, NPC virtual method and save-service checks run. */
+void f_676FA0(CPU *c) {
+    assert(c->r[1] == CHANGES && M32(c->r[4] + 4) == 7 && !recorded_flags);
+    recorded_flags = M32(c->r[4] + 8);
+    c->r[4] += 12;
+}
+void f_730EE0(CPU *c) {
+    assert(marks == 1 && c->r[1] == ACTOR && M32(c->r[4] + 4) == 1);
+    ++refreshes;
+    c->r[4] += 8;
+}
+
+static uint32_t finish_face_update(void) {
+    M32(BASE) = NPC_VTABLE; M32(NPC_VTABLE + 0x28) = MARK_NPC; M32(BASE + 0xC) = 7;
+    M32(ACTOR + 0x20) = VTABLE; M32(VTABLE + 8) = NO_EXTRA_SCENE;
+    M32(TEB + 0x2C) = TLS_SLOTS; M32(0x1BBEB54) = 3; M32(TLS_SLOTS + 12) = THREAD_DATA;
+    M32(SAVES + 0x3E8) = CHANGES;
+    for (unsigned mode = 0; mode < 5; ++mode) {
+        M32(SAVE_SERVICE) = mode == 0 ? 0 : SAVES;
+        M8(THREAD_DATA + 0x334) = mode == 1;
+        M8(SAVES + 0x3F0) = mode == 2;
+        M32(BASE + 8) = mode == 3 ? 0x4000 : 0;
+        marks = refreshes = recorded_flags = 0;
+        mark_accepted = false;
+        cpu = (CPU){0};
+        cpu.fs_base = TEB; cpu.r[1] = MENU; cpu.r[4] = STACK;
+        M32(STACK) = 0x8859BB;
+        f_87EDF0(&cpu);
+        assert(cpu.r[4] == STACK + 4 && marks == 1 && refreshes == 1);
+        assert(mark_accepted == (mode == 4) && recorded_flags == (mode == 4 ? 0x800u : 0u));
+    }
+    return recorded_flags;
+}
 
 static void load_morph(Morph *m, uint32_t record, uint32_t raw) {
     m->record = record;
@@ -260,7 +311,7 @@ static void check_slot(const char *path) {
      * movement cannot mask a mismatch. This is not the full load path. */
     float changed[3 * MAX];
     memcpy(changed, MEM + POSITIONS, size());
-    float restored = saved_nose_height(BASE);
+    float restored = saved_nose_height(BASE, finish_face_update());
     assert(!memcmp(&restored, &value, sizeof value));
     memcpy(MEM + POSITIONS, initial, size());
     memcpy(expected, initial, size());

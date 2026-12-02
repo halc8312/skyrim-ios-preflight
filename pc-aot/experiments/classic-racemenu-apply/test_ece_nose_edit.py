@@ -16,12 +16,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PORT = ROOT / "ios" / "runtime-port"
 
-# Only the r[] fields and the two call signatures are used by the public
+# Only r[], fs_base and the two call signatures are used by the public
 # test. The opt-in build uses the original runtime headers instead.
 RUNTIME = """#pragma once
 #include <stdint.h>
 #define GUEST_VA_END 0xE0000000u
-typedef struct CPU { uint32_t r[8]; } CPU;
+typedef struct CPU { uint32_t r[8], fs_base; } CPU;
 CPU *rt_current_cpu(void);
 uint32_t rt_invoke(CPU *, uint32_t, int, const uint32_t *);
 """

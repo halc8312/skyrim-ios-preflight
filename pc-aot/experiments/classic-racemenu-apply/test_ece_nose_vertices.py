@@ -20,6 +20,10 @@ from test_mod_ece_part import ASSETS, PARTS
 
 UNITS = {
     **BASE,
+    "exe_09.c": ("316b04f74d5c93286c8e602565e6807f2880602846dfa6a5e5642c4a7590bc2e", ("43B790",)),
+    "exe_12.c": ("c3043212335f627e2674517e7610619355eef51fd376297c4e2563413f1dbb34", ("451000",)),
+    "exe_55.c": ("7c6f3a9e0937884e5f6950b11baa533e2aab0b4703188fdbb93f31e98678c172", ("55B970",)),
+    "exe_101.c": ("8ec90cddea6c81f16123a5f9fbc7ae7f9059295712fac1383565ce2abdeb697b", ("678A80", "678B10")),
     "exe_259.c": ("842247dde6c84c461377e75ba002b3b7dc1779bd33524489176820c9477b02f0", ("A4BC20", "A4C220")),
     "exe_260.c": ("9d9ae9b0e211456c682c9bcc78f4ae7d5a95a6f9f4f9940157cab79e21e03c73", ("A50950", "A50AC0")),
     "exe_276.c": ("8aa6fb0986cb60f615cdecf9dd49545f400da8091c5449fbb51c6010caf0b116", ("AB45F0",)),
@@ -27,6 +31,7 @@ UNITS = {
 }
 for unit, more in (("exe_67.c", ("5A4070", "5A5B70", "5A6C80")),
                    ("exe_68.c", ("5A7170", "5A73A0", "5A75F0")),
+                   ("exe_185.c", ("87EDF0",)),
                    ("exe_285.c", ("AEDE90", "AEDF80", "AEF400"))):
     pin, addresses = UNITS[unit]
     UNITS[unit] = pin, addresses + more

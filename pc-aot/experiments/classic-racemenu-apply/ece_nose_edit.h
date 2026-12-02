@@ -27,6 +27,7 @@ typedef struct {
     EceNoseTarget target;
     const struct CPU *owner;
     uint32_t race, descriptor, morphs, parts[ECE_HEAD_PART_LIMIT];
+    uint32_t save_service, change_map, teb, thread_data;
     float minimum, maximum, previous, chosen;
     bool pending;
 } EceNoseRequest;

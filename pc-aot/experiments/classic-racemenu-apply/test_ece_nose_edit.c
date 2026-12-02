@@ -22,6 +22,8 @@ enum {
     MORPHS = 0x27000, LIST = 0x28000, ALTERNATE = 0x29000, MANAGER = 0x2A000,
     DOWN = 0x2B000, UP = 0x2B020, OTHER = 0x2B040, HEIGHT = 0x2B060,
     DOWN_LITERAL = 0x2B080, UP_LITERAL = 0x2B090,
+    TEB = 0x2C000, TLS_SLOTS = 0x2C100, THREAD_DATA = 0x2C200, SAVES = 0x2D000, CHANGES = 0x2E000,
+    SAVE_SERVICE = 0x1B2E38C, TLS_INDEX = 0x1BBEB54, NPC_VTABLE = 0x10A5964, EXTENT = 0x1C00000,
     START = 0x30000, STRIDE = 0x10000, PART = 0, SHAPE = 0x100, DATA = 0x200,
     PATH = 0x300, ENTRY = 0x400, TRI = 0x500, TABLE = 0x600, ORDER = 0x700,
     EXTRA = 0x800, RECORDS = 0x1000, PACKED = 0x3000, POSITIONS = 0x8000, XYZ = 0xC000,
@@ -31,8 +33,9 @@ enum {
 typedef enum {
     VALID, NO_OWNER, NO_GEOMETRY, NO_STOCK, NO_LOOKUP, NO_SOURCE, STALE_SOURCE,
     UNKNOWN_MOUTH, PARTIAL_MOUTH, WRONG_COUNT, WRONG_TRI, NO_EXTRA, SHORT_EXTRA,
-    ALIAS_EXTRA, STALE_GEOMETRY, NO_LOCK, READ_FAILED, DRIFT, OTHER_BASE, OTHER_FACE, OTHER_LIST, OTHER_COUNT, OWNER_CHANGED, REENTRY,
-    NO_MOUTH_EXTRA, POST_OWNER, POST_LIST, POST_SCALAR, POST_SLIDER, POST_BROWS, POST_MOUTH,
+    ALIAS_EXTRA, STALE_GEOMETRY, NO_LOCK, READ_FAILED, DRIFT, OTHER_BASE, OTHER_FACE, OTHER_LIST, OTHER_COUNT,
+    OWNER_CHANGED, LATE_SUPPRESSED, REENTRY, NO_MOUTH_EXTRA,
+    POST_OWNER, POST_SUPPRESSED, POST_LIST, POST_SCALAR, POST_SLIDER, POST_BROWS, POST_MOUTH,
     POST_LOCK, POST_SOURCE, END_INVALID, END_BUSY, RELEASE_FAILED, UNLOCK_FAILED
 } Fault;
 
@@ -84,7 +87,7 @@ static void setup(float old, bool alternate) {
     assert(!held && !locked && !active && !refs);
     fault = VALID;
     acquires = calls = locks = visits = 0;
-    owner = (CPU){.r = {1, 2, 3, 4, STACK, 6, 7, 8}};
+    owner = (CPU){.r = {1, 2, 3, 4, STACK, 6, 7, 8}, .fs_base = TEB};
     running = &owner;
     target = (EceNoseTarget){{17, 23, MENU, ACTOR, BASE}, FACE, alternate ? ALTERNATE : LIST,
                              PARTS, INDEX, DOWN, UP};
@@ -92,6 +95,9 @@ static void setup(float old, bool alternate) {
     put(PLAYER, ACTOR); put(ACTOR, VTABLE); put(VTABLE + 0x184, GET_FACE);
     put(ACTOR + 0x24, BASE); put(ACTOR + 0x130, RACE);
     put(BASE + 0xC, 7); MEM[BASE + 0x12] = 0x2B; MEM[BASE + 0x24] = 1;
+    put(BASE, NPC_VTABLE); put(NPC_VTABLE + 0x28, 0x55B970);
+    put(SAVE_SERVICE, SAVES); put(SAVES + 0x3E8, CHANGES);
+    put(TEB + 0x2C, TLS_SLOTS); put(TLS_INDEX, 3); put(TLS_SLOTS + 12, THREAD_DATA);
     put(BASE + 0xC4, RACE); put(BASE + 0x15C, MORPHS);
     put(BASE + 0x14C, LIST); MEM[BASE + 0x150] = PARTS;
     put(RACE + 0xC, 0x13746); MEM[RACE + 0x12] = 0x0E;
@@ -134,13 +140,15 @@ static void setup(float old, bool alternate) {
 CPU *rt_current_cpu(void) { return running; }
 static bool read_memory(void *ctx, uint32_t addr, void *out, size_t n) {
     assert(ctx == &target);
-    if (addr < 0x10000 || addr > PLAYER + 4 || n > PLAYER + 4 - addr) return false;
+    if (addr < 0x10000 || addr >= EXTENT || n > EXTENT - addr) return false;
     if (locked) {
         assert(addr >= START && addr < END && (addr - START) % STRIDE == XYZ);
         if (fault == READ_FAILED && addr == at(BROWS, XYZ)) return false;
     }
     memcpy(out, MEM + addr, n);
     if (fault == DRIFT && locked && locks == 2) ((uint8_t *)out)[n - 1] ^= 1;
+    if (addr == SAVES + 0x3F0 && ((fault == LATE_SUPPRESSED && locks >= 2) || (fault == POST_SUPPRESSED && calls)))
+        *(uint8_t *)out |= 1;
     return true;
 }
 
@@ -424,6 +432,14 @@ static void refusals(void) {
     REJECT(put(ACTOR + 0x24, RACE));
     REJECT(put(VTABLE + 0x184, 0));
     REJECT(put(BASE + 0xC, 8));
+    REJECT(put(NPC_VTABLE + 0x28, 0));
+    REJECT(put(SAVE_SERVICE, 0));
+    REJECT(put(SAVES + 0x3E8, 0));
+    REJECT(put(TLS_INDEX, 0x40000003));
+    REJECT(owner.fs_base = 0);
+    REJECT(MEM[THREAD_DATA + 0x334] = 1);
+    REJECT(MEM[SAVES + 0x3F0] = 1);
+    REJECT(put(BASE + 8, 0x4000));
     REJECT(MEM[BASE + 0x24] = 0);
     REJECT(put(RACE + 0xC, 0x13740));
     REJECT(put(MENU, VTABLE));
@@ -447,6 +463,10 @@ static void refusals(void) {
     STALE(running = &stranger);
     STALE(++target.scope.profile_generation);
     STALE(++target.scope.menu_generation);
+    STALE(put(SAVES + 0x3E8, CHANGES + 0x100));
+    STALE(put(TLS_SLOTS + 12, THREAD_DATA + 0x400));
+    STALE(MEM[THREAD_DATA + 0x334] = 1);
+    STALE(MEM[SAVES + 0x3F0] = 1);
     STALE(target.face += 8);
     STALE(target.list = ALTERNATE);
     STALE(put(LIST + 4, at(BROWS, PART)));
@@ -501,7 +521,7 @@ static void partial_prediction(void) {
 }
 
 int main(int argc, char **argv) {
-    MEM = calloc(1, PLAYER + 4);
+    MEM = calloc(1, EXTENT);
     assert(MEM);
     EceNoseRequest r = {0};
     if (argc == 2) {

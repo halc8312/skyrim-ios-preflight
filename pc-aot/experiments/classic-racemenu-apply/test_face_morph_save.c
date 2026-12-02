@@ -78,21 +78,22 @@ static void read_morphs(uint32_t flag) {
 }
 
 #ifdef ECE_TEST_MORPH_TRANSFER
-/* Read the NPC updated by the actual slider. The fixture supplies the
- * change flag, never a replacement nose value or a second setter. */
-float saved_nose_height(uint32_t npc) {
+/* Transfer the NPC updated by the actual slider with the flags received
+ * at the change-map boundary. Do not restage the value via a second setter. */
+float saved_nose_height(uint32_t npc, uint32_t flags) {
     uint8_t expected[MORPH_BYTES];
     uint32_t source = M32(npc + MORPH_OFFSET);
     assert(npc >= 0x20000 && source >= 0x20000 && source != DEFAULT_MORPHS);
     memcpy(expected, MEM + source, sizeof expected);
     write_morphs(npc, 0);
     assert(!written);
-    write_morphs(npc, FACE_CHANGED);
+    assert(flags == FACE_CHANGED);
+    write_morphs(npc, flags);
     assert(written == WIRE_BYTES && stream[0] == 1);
     M32(TARGET + MORPH_OFFSET) = DEFAULT_MORPHS;
     memset(MEM + TARGET_MORPHS, 0xA5, MORPH_BYTES);
     allocation = TARGET_MORPHS;
-    read_morphs(FACE_CHANGED);
+    read_morphs(flags);
     assert(!allocation && consumed == written && M32(TARGET + MORPH_OFFSET) == TARGET_MORPHS);
     assert(!memcmp(expected, MEM + TARGET_MORPHS, sizeof expected));
     assert(!memcmp(expected, MEM + source, sizeof expected));
