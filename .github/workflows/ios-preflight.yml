@@ -289,6 +289,32 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Check the ECE experiment with iPhoneOS headers and public fixtures
+        if: ${{ inputs.ece_screens }}
+        working-directory: pc-aot
+        run: |
+          set -euo pipefail
+          python3 scripts/check-public-tree.py
+          export SKYRIM_SKYDREAM_SOURCE="$RUNNER_TEMP/ece-skydream"
+          commit="$(python3 -c 'import json; print(next(s["revision"] for s in json.load(open("source-lock.json"))["sources"] if s["name"] == "skydream"))')"
+          git init -q "$SKYRIM_SKYDREAM_SOURCE"
+          git -C "$SKYRIM_SKYDREAM_SOURCE" remote add origin https://github.com/meizfl/skydream.git
+          git -C "$SKYRIM_SKYDREAM_SOURCE" sparse-checkout set runtime
+          git -C "$SKYRIM_SKYDREAM_SOURCE" fetch --depth 1 --filter=blob:none origin "$commit"
+          git -C "$SKYRIM_SKYDREAM_SOURCE" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$SKYRIM_SKYDREAM_SOURCE" rev-parse HEAD)" = "$commit"
+          core=experiments/classic-racemenu-apply
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          for src in ios/runtime-port/mod_ece_{profile,slot,tri_host}.c \
+              "$core"/ece_{head_geometry,nose_witness,geometry_lease,tri_lease,tri_lease_stock,nose_preview,nose_edit}.c; do
+            echo "Checking $src"
+            xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+              -std=gnu11 -O2 -Wall -Wextra -Werror -I "$core" -I ios/runtime-port -I ios/private-abi \
+              -I experiments/fuz-voice -isystem "$SKYRIM_SKYDREAM_SOURCE/runtime" \
+              -c "$src" -o "$RUNNER_TEMP/$(basename "$src" .c).o"
+          done
+          CC=clang PYTHONPATH="tests:$core" python3 -B -m unittest -v \
+            test_mod_ece_part test_mod_ece_profile test_ece_tri_lease test_ece_nose_edit
       - name: Prepare the pinned simulator dependencies
         working-directory: pc-aot
         run: |
