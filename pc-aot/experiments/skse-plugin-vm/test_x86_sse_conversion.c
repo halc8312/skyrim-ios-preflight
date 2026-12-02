@@ -15,9 +15,9 @@
 #include "x86_call.h"
 #endif
 
-typedef enum { WIDEN, NARROW, NARROW_PAIR, WIDEN_PAIR } Conversion;
+typedef enum { WIDEN, NARROW, NARROW_PAIR, WIDEN_PAIR, ADD_SINGLE } SseOp;
 
-static const char *const mnemonics[] = {"CVTSS2SD", "CVTSD2SS", "CVTPD2PS", "CVTPS2PD"};
+static const char *const mnemonics[] = {"CVTSS2SD", "CVTSD2SS", "CVTPD2PS", "CVTPS2PD", "ADDSS"};
 static const uint32_t initial[] = {0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff};
 
 static const uint32_t singles[] = {
@@ -44,14 +44,17 @@ static const uint64_t doubles[] = {
 };
 
 #ifdef SKSE_NATIVE_SSE_REFERENCE
-static void convert(Conversion operation, bool memory, const uint64_t input[2], uint8_t output[16]) {
+static void convert(SseOp operation, bool memory, const uint64_t input[2], uint8_t output[16]) {
+    uint32_t before[4];
+    memcpy(before, initial, sizeof before);
+    if (operation == ADD_SINGLE) before[0] = (uint32_t)input[1];
     /* Default MXCSR masks exceptions and disables DAZ/FTZ, with round-to-nearest-even. */
     unsigned old = _mm_getcsr();
     _mm_setcsr(0x1f80);
 #define RUN_SSE(op, preload, source) \
     __asm__ volatile("movdqu (%[initial]), %%xmm0\n\t" preload \
                      #op " " source ", %%xmm0\n\t" "movdqu %%xmm0, (%[output])" \
-                     : : [initial] "r"(initial), [input] "r"(input), [output] "r"(output) \
+                     : : [initial] "r"(before), [input] "r"(input), [output] "r"(output) \
                      : "xmm0", "xmm1", "memory")
 #define CONVERT_MODE(op) do { \
     if (memory) RUN_SSE(op, "", "(%[input])"); \
@@ -62,6 +65,7 @@ static void convert(Conversion operation, bool memory, const uint64_t input[2], 
     case NARROW: CONVERT_MODE(cvtsd2ss); break;
     case NARROW_PAIR: CONVERT_MODE(cvtpd2ps); break;
     case WIDEN_PAIR: CONVERT_MODE(cvtps2pd); break;
+    case ADD_SINGLE: CONVERT_MODE(addss); break;
     }
 #undef CONVERT_MODE
 #undef RUN_SSE
@@ -82,21 +86,23 @@ static void instruction(uint8_t *bytes, size_t *used, uint8_t prefix, uint8_t op
     }
 }
 
-static SkseX86Result interpreted(Conversion operation, bool memory, const uint64_t input[2], bool truncated) {
-    static const uint8_t prefixes[] = {0xf3, 0xf2, 0x66, 0};
-    static const uint32_t widths[] = {4, 8, 16, 8};
+static SkseX86Result interpreted(SseOp operation, bool memory, const uint64_t input[2], bool truncated) {
+    static const uint8_t prefixes[] = {0xf3, 0xf2, 0x66, 0, 0xf3};
+    static const uint32_t widths[] = {4, 8, 16, 8, 4};
     uint8_t image_bytes[DATA_OFFSET + 16] = {0};
     size_t used = 0;
     instruction(image_bytes, &used, 0xf3, 0x6f, 0x05, SCRATCH); // MOVDQU xmm0, [initial]
     const unsigned source = operation == WIDEN_PAIR ? 0 : 1; // CVTPS2PD xmm0, xmm0 aliases both input lanes.
     if (!memory)
         instruction(image_bytes, &used, 0xf3, 0x6f, 0x05 + 8 * source, SCRATCH + 16);
-    instruction(image_bytes, &used, prefixes[operation], 0x5a, memory ? 0x05 : 0xc0 + source, IMAGE + DATA_OFFSET);
+    instruction(image_bytes, &used, prefixes[operation], operation == ADD_SINGLE ? 0x58 : 0x5a,
+                memory ? 0x05 : 0xc0 + source, IMAGE + DATA_OFFSET);
     instruction(image_bytes, &used, 0xf3, 0x7f, 0x05, SCRATCH + OUTPUT_OFFSET); // MOVDQU [output], xmm0
     image_bytes[used++] = 0xc3; // RET
 
     memset(scratch, 0, sizeof scratch);
     memcpy(scratch, initial, sizeof initial);
+    if (operation == ADD_SINGLE) memcpy(scratch, &input[1], 4);
     memcpy(scratch + 16, input, 16);
     memset(scratch + OUTPUT_OFFSET, 0xa5, 16);
     memcpy(image_bytes + DATA_OFFSET, input, sizeof image_bytes - DATA_OFFSET);
@@ -110,7 +116,7 @@ static SkseX86Result interpreted(Conversion operation, bool memory, const uint64
                          (SkseX86Services){0}, SKSE_X86_CDECL);
 }
 
-static void convert(Conversion operation, bool memory, const uint64_t input[2], uint8_t output[16]) {
+static void convert(SseOp operation, bool memory, const uint64_t input[2], uint8_t output[16]) {
     SkseX86Result result = interpreted(operation, memory, input, false);
     if (result.status != SKSE_X86_OK) {
         fprintf(stderr, "%s %s inputs %016" PRIx64 " %016" PRIx64 ": status %u at %08" PRIx32 "\n",
@@ -178,7 +184,7 @@ static void check_boundaries(void) {
     check_comiss();
     check_mulss();
     const uint64_t input[] = {UINT64_C(0x3ff0000030000000), UINT64_C(0xb690000000000000)};
-    for (Conversion operation = WIDEN; operation <= WIDEN_PAIR; ++operation) {
+    for (SseOp operation = WIDEN; operation <= ADD_SINGLE; ++operation) {
         SkseX86Result result = interpreted(operation, true, input, true);
         assert(result.status == SKSE_X86_MEMORY_FAULT && result.fault_address == IMAGE + DATA_OFFSET);
         for (unsigned i = 0; i < 16; ++i) assert(scratch[OUTPUT_OFFSET + i] == 0xa5);
@@ -200,10 +206,13 @@ static void check_boundaries(void) {
     convert(WIDEN_PAIR, false, pair, out);
     memcpy(lanes, out, sizeof lanes);
     assert(lanes[0] == 0 && lanes[1] == 0x3ff00000 && lanes[2] == 0 && lanes[3] == 0x80000000);
+    const uint64_t unsupported[][2] = {{0x7f800000, 0}, {0, 0xffc00000}};
+    for (size_t i = 0; i < sizeof unsupported / sizeof unsupported[0]; ++i)
+        assert(interpreted(ADD_SINGLE, false, unsupported[i], false).status == SKSE_X86_UNSUPPORTED_INSTRUCTION);
 }
 #endif
 
-static void sample(Conversion operation, const uint64_t input[2]) {
+static void sample(SseOp operation, const uint64_t input[2]) {
     static const uint8_t packed_upper[8] = {0};
     for (unsigned memory = 0; memory <= 1; ++memory) {
         uint8_t out[16];
@@ -220,10 +229,38 @@ static void sample(Conversion operation, const uint64_t input[2]) {
     }
 }
 
+static void check_addss(void) {
+    const uint32_t cases[][3] = {
+        {0x80000000, 0x80000000, 0x80000000}, {0, 0x80000000, 0}, {0x3f800000, 0xbf800000, 0},
+        {0x00800000, 0x807fffff, 1}, {1, 0x007fffff, 0x00800000},
+        {0x3f800000, 0x33800000, 0x3f800000}, {0x3f800001, 0x33800000, 0x3f800002}, // ties to even
+        {0x3f800000, 0xb3000000, 0x3f800000}, {0x3f800000, 0xb3000001, 0x3f7fffff}, // spacing below 1
+        {0x3f800000, 0xb2ffffff, 0x3f800000}, {0x7f7fffff, 0x7f7fffff, 0x7f800000},
+        {0xff7fffff, 0xff7fffff, 0xff800000}
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        const uint64_t pair[] = {cases[i][0], cases[i][1]};
+        uint32_t out[4];
+        convert(ADD_SINGLE, true, pair, (uint8_t *)out);
+        assert(out[0] == cases[i][2]);
+        sample(ADD_SINGLE, pair);
+    }
+    uint32_t seed = 0x719e450b;
+    for (unsigned i = 0; i < 1024; ++i) {
+        uint64_t pair[2];
+        for (unsigned j = 0; j < 2; ++j) {
+            seed = seed * 1664525u + 1013904223u;
+            pair[j] = (seed & 0x7f800000u) == 0x7f800000u ? seed ^ 0x00800000u : seed;
+        }
+        sample(ADD_SINGLE, pair);
+    }
+}
+
 int main(void) {
 #ifndef SKSE_NATIVE_SSE_REFERENCE
     check_boundaries();
 #endif
+    check_addss();
     const size_t single_count = sizeof singles / sizeof singles[0];
     for (size_t i = 0; i < single_count; ++i) {
         _Alignas(16) const uint64_t input[2] = {

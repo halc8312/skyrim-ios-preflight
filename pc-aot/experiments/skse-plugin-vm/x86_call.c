@@ -2086,7 +2086,7 @@ typedef enum {
     VECTOR_LOAD, VECTOR_STORE, VECTOR_FROM_GPR, VECTOR_TO_GPR,
     VECTOR_AND, VECTOR_OR, VECTOR_XOR, VECTOR_EQUAL, VECTOR_SIGN_BITS, VECTOR_SHUFFLE, VECTOR_UNPACK_LOW,
     VECTOR_WIDEN_FLOAT, VECTOR_NARROW_FLOAT, VECTOR_WIDEN_PAIR, VECTOR_NARROW_PAIR,
-    VECTOR_COMPARE_FLOAT, VECTOR_MULTIPLY_FLOAT
+    VECTOR_COMPARE_FLOAT, VECTOR_ADD_FLOAT, VECTOR_MULTIPLY_FLOAT
 } VectorOp;
 
 /* Scalar IEEE-754 conversions with the guest's default rounding mode.
@@ -2128,6 +2128,24 @@ static uint32_t narrow_float(uint64_t bits) {
     if (remainder > half || (remainder == half && (rounded & 1))) ++rounded;
     const uint32_t bias = exponent > 897 ? (exponent - 897) << 23 : 0;
     return sign | (bias + rounded);
+}
+
+/* Above an exponent gap of 25, the smaller magnitude is below half
+ * even the spacing just below a power of two. Otherwise the sum needs
+ * at most 50 significant bits. The integer Extended sum is then exact,
+ * so only the conversion to binary32 rounds. Keep x87 flags untouched. */
+static bool add_finite_float(uint32_t a, uint32_t b, uint32_t *out) {
+    const Extended x = ext_from_binary(a, 4), y = ext_from_binary(b, 4);
+    const int gap = x.exponent - y.exponent;
+    if (x.mantissa && y.mantissa && (gap > 25 || gap < -25)) {
+        *out = gap > 0 ? a : b;
+        return true;
+    }
+    uint16_t status = 0;
+    Extended sum;
+    if (!ext_add(x, y, &sum, &status)) return false;
+    *out = (uint32_t)ext_to_binary(sum, 4, &status);
+    return true;
 }
 
 /* Exact finite binary32 product, with a single round-to-nearest-even.
@@ -2319,9 +2337,10 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
         operation = VECTOR_COMPARE_FLOAT;
         width = 4;
         break;
+    case 0x58: // ADDSS xmm, xmm/m32
     case 0x59: // MULSS xmm, xmm/m32
         if (prefix != REPEAT) return false;
-        operation = VECTOR_MULTIPLY_FLOAT;
+        operation = opcode == 0x58 ? VECTOR_ADD_FLOAT : VECTOR_MULTIPLY_FLOAT;
         width = 4;
         break;
     case 0x5a:
@@ -2455,11 +2474,14 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
     } else if (operation == VECTOR_LOAD) {
         memmove(xmm, other, width);
         if (zero_upper || (!memory_only && !rm.is_register && width < 16)) memset(xmm + width, 0, 16 - width);
-    } else if (operation == VECTOR_MULTIPLY_FLOAT) {
+    } else if (operation == VECTOR_ADD_FLOAT || operation == VECTOR_MULTIPLY_FLOAT) {
         const uint32_t a = little_endian(xmm, 4), b = little_endian(other, 4);
+        uint32_t sum;
         if ((a & 0x7f800000u) == 0x7f800000u || (b & 0x7f800000u) == 0x7f800000u)
             fail(vm, SKSE_X86_UNSUPPORTED_INSTRUCTION);
-        else write_bits(xmm, 4, multiply_finite_float(a, b));
+        else if (operation == VECTOR_MULTIPLY_FLOAT) write_bits(xmm, 4, multiply_finite_float(a, b));
+        else if (add_finite_float(a, b, &sum)) write_bits(xmm, 4, sum);
+        else fail(vm, SKSE_X86_UNSUPPORTED_INSTRUCTION);
     } else if (operation == VECTOR_COMPARE_FLOAT) {
         /* Default masked SSE exceptions. Order the binary32 encodings
          * without host floating-point operations or flushing subnormals. */
