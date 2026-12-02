@@ -17,7 +17,7 @@
 
 extern uint8_t *MEM;
 extern struct CPU *rt_current_cpu(void);
-static bool same_file(const struct stat *actual);
+static bool same_file(const struct stat *actual, const struct stat *expected_file);
 
 enum {
     FIRST_MAPPED = 0x10000, LOOSE_STREAM = 0x110CD68,
@@ -28,8 +28,13 @@ enum {
 };
 
 static bool allowed;
-static int winner = -1;
-static struct stat identity;
+typedef struct {
+    int fd;
+    struct stat identity;
+    SkyrimEcePartInfo info;
+} EceFile;
+static EceFile files[SKYRIM_ECE_PART_COUNT];
+static bool configured;
 static atomic_uint reported;
 /* Configuration/retirement bracket the guest threads. Only the historical
  * boolean crosses to the UI, never a guest address or resource reference. */
@@ -37,7 +42,7 @@ static uint64_t launch;
 static atomic_bool nose_observed;
 static atomic_uint nose_attempts;
 static pthread_mutex_t tri_cache_lock = PTHREAD_MUTEX_INITIALIZER;
-typedef struct { uint32_t entry, tri; uint64_t serial; } EceCachedTri;
+typedef struct { uint32_t entry, tri; uint64_t serial; SkyrimEcePart part; } EceCachedTri;
 static EceCachedTri tri_cache[TRI_CACHE_LIMIT];
 static uint64_t next_serial;
 static _Thread_local EceCachedTri selected_tri;
@@ -47,6 +52,8 @@ static _Thread_local bool nose_attempt;
 typedef struct {
     const struct CPU *owner;
     uint64_t ticket;
+    SkyrimEcePart part;
+    bool witness;
 } EceParseProof;
 static _Thread_local EceParseProof parsed_tri;
 static _Thread_local struct {
@@ -54,7 +61,8 @@ static _Thread_local struct {
     uint64_t next, ticket;
     uint32_t stream;
     unsigned source;
-    bool nose;
+    SkyrimEcePart part;
+    bool nose, witness;
 } current;
 _Thread_local bool skyrim_ece_tri_read_pending;
 
@@ -63,31 +71,46 @@ bool skyrim_ece_nose_app_observed(void) {
 }
 
 void skyrim_ece_tri_allow_input(const char *sha256, bool detailed) {
-    if (winner >= 0) skyrim_ece_tri_retire();
+    if (configured) skyrim_ece_tri_retire();
     allowed = detailed && sha256 &&
         !strcmp(sha256, "d97eb0cc0ceef0923d2234d42b382c0d033853356528b271bc043542b1f5e605");
 }
 
 bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest) {
-    if (!allowed || winner >= 0 || launch == UINT64_MAX) return false;
-    int fd = -1;
-    if (skyrim_ece_profile_open_female_nord(data, digest, &fd, &identity) != SKYRIM_ECE_PROFILE_MATCH)
+    if (!allowed || configured || launch == UINT64_MAX) return false;
+    EceFile *head = &files[SKYRIM_ECE_PART_HEAD];
+    if (skyrim_ece_profile_open_female_nord(data, digest, &head->fd, &head->identity) != SKYRIM_ECE_PROFILE_MATCH)
         return false;
     struct stat after;
-    if (fstat(fd, &after) || !same_file(&after)) {
-        close(fd);
+    if (fstat(head->fd, &after) || !same_file(&after, &head->identity)) {
+        close(head->fd);
+        head->fd = -1;
         return false;
+    }
+    head->info = skyrim_ece_profile_head_info;
+    /* At most five small files, once in an explicitly enabled ECE launch.
+     * No directory enumeration or hashing inside a guest call. An absent
+     * scar must not disqualify the parts of a face that has no such scar. */
+    for (SkyrimEcePart part = SKYRIM_ECE_PART_EYES; part < SKYRIM_ECE_PART_COUNT; ++part) {
+        EceFile *file = &files[part];
+        if (skyrim_ece_profile_open_part(data, digest, part, &file->fd, &file->identity,
+                                          &file->info) != SKYRIM_ECE_PROFILE_MATCH)
+            file->fd = -1;
     }
     ++launch;
     atomic_store_explicit(&nose_attempts, 0, memory_order_relaxed);
-    winner = fd;
+    configured = true;
     return true;
 }
 
 void skyrim_ece_tri_retire(void) {
     atomic_store_explicit(&nose_observed, false, memory_order_relaxed);
-    if (winner >= 0) close(winner);
-    winner = -1;
+    if (!configured) return;
+    configured = false;
+    for (SkyrimEcePart p = SKYRIM_ECE_PART_HEAD; p < SKYRIM_ECE_PART_COUNT; ++p) {
+        if (files[p].fd >= 0) close(files[p].fd);
+        files[p].fd = -1;
+    }
     pthread_mutex_lock(&tri_cache_lock);
     memset(tri_cache, 0, sizeof tri_cache);
     pthread_mutex_unlock(&tri_cache_lock);
@@ -106,17 +129,14 @@ static void enter_launch(void) {
     observer_launch = launch;
 }
 
-static bool configured_path(uint32_t name, bool relative) {
-    static const char expected[] = "meshes/actors/character/character assets/femaleheadchargen.tri";
-    if (name < FIRST_MAPPED || name > UINT32_MAX - (sizeof expected - 1)) return false;
-    const size_t prefix = relative ? sizeof "meshes/" - 1 : 0;
-    for (size_t i = prefix; i < sizeof expected; ++i) {
-        unsigned char c = MEM[name + i - prefix];
-        if (c == '\\') c = '/';
-        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + ('a' - 'A'));
-        if (c != (unsigned char)expected[i]) return false;
-    }
-    return true;
+static SkyrimEcePart configured_path(uint32_t name, bool allow_relative) {
+    if (name < FIRST_MAPPED || name > UINT32_MAX - SKYRIM_ECE_PART_PATH_LIMIT)
+        return SKYRIM_ECE_PART_UNKNOWN;
+    const char *s = (const char *)MEM + name;
+    const bool relative = s[0] == 'A' || s[0] == 'a';
+    if (relative && !allow_relative) return SKYRIM_ECE_PART_UNKNOWN;
+    const SkyrimEcePart part = skyrim_ece_profile_part(s, strnlen(s, SKYRIM_ECE_PART_PATH_LIMIT), relative);
+    return part && files[part].fd >= 0 ? part : SKYRIM_ECE_PART_UNKNOWN;
 }
 
 static uint32_t word(uint32_t address) {
@@ -148,6 +168,7 @@ static bool proof_matches(const struct CPU *cpu, uint64_t ticket) {
 
 static bool record_entry(const struct CPU *cpu, uint64_t ticket, uint32_t entry) {
     if (!proof_matches(cpu, ticket)) return false;
+    const SkyrimEcePart part = parsed_tri.part;
     parsed_tri = (EceParseProof){0};
     const uint32_t tri = entry_tri(entry);
     if (!tri) return false;
@@ -160,40 +181,56 @@ static bool record_entry(const struct CPU *cpu, uint64_t ticket, uint32_t entry)
         }
         if (slot == TRI_CACHE_LIMIT && !tri_cache[i].entry) slot = i;
     }
-    if (slot < TRI_CACHE_LIMIT) {
-        tri_cache[slot] = next_serial < UINT64_MAX ?
-            (EceCachedTri){entry, tri, ++next_serial} : (EceCachedTri){0};
-    }
+    const bool recorded = slot < TRI_CACHE_LIMIT && next_serial < UINT64_MAX;
+    if (slot < TRI_CACHE_LIMIT)
+        tri_cache[slot] = recorded ? (EceCachedTri){entry, tri, ++next_serial, part} : (EceCachedTri){0};
     pthread_mutex_unlock(&tri_cache_lock);
-    return true;
+    return recorded;
 }
 
-static bool winner_unchanged(void) {
+static bool winner_unchanged(SkyrimEcePart part) {
+    if (!configured || part == SKYRIM_ECE_PART_UNKNOWN) return false;
     const int saved_errno = errno;
     struct stat stat;
-    const bool same = winner >= 0 && !fstat(winner, &stat) && same_file(&stat);
+    const bool same = files[part].fd >= 0 && !fstat(files[part].fd, &stat) &&
+                      same_file(&stat, &files[part].identity);
     errno = saved_errno;
     return same;
 }
 
-static EceCachedTri verified_cached_tri(uint32_t entry, uint64_t expected_serial) {
+static EceCachedTri verified_cached_tri(uint32_t entry, uint64_t expected_serial, SkyrimEcePart part) {
     EceCachedTri result = {0};
     if (!entry) return result;
     pthread_mutex_lock(&tri_cache_lock);
     for (size_t i = 0; i < TRI_CACHE_LIMIT; ++i) {
-        if (tri_cache[i].entry == entry && (!expected_serial || tri_cache[i].serial == expected_serial) &&
+        if (tri_cache[i].entry == entry && tri_cache[i].part == part &&
+            (!expected_serial || tri_cache[i].serial == expected_serial) &&
             tri_cache[i].tri == entry_tri(entry)) {
             result = tri_cache[i];
             break;
         }
     }
     pthread_mutex_unlock(&tri_cache_lock);
-    return result.serial && winner_unchanged() ? result : (EceCachedTri){0};
+    return result.serial && winner_unchanged(part) ? result : (EceCachedTri){0};
+}
+
+uint64_t skyrim_ece_tri_part_source(const struct CPU *cpu, uint32_t path, uint32_t entry,
+                                    uint32_t tri, SkyrimEcePartInfo *info) {
+    if (!info) return 0;
+    *info = (SkyrimEcePartInfo){0, 0, SKYRIM_ECE_MORPH_UNKNOWN, SKYRIM_ECE_MORPH_UNKNOWN};
+    if (!MEM || !configured || !cpu || rt_current_cpu() != cpu || !tri) return 0;
+    const SkyrimEcePart part = configured_path(path, true);
+    if (!part) return 0;
+    const EceCachedTri cached = verified_cached_tri(entry, 0, part);
+    if (!cached.serial || cached.tri != tri) return 0;
+    *info = files[part].info;
+    return cached.serial;
 }
 
 static uint64_t begin_read(const struct CPU *cpu, uint32_t path, uint32_t stream, bool nose) {
-    if (winner < 0 || !MEM || !cpu || cpu != rt_current_cpu() ||
-        (!configured_path(path, false) && !(nose && configured_path(path, true)))) return 0;
+    if (!configured || !MEM || !cpu || cpu != rt_current_cpu()) return 0;
+    const SkyrimEcePart part = configured_path(path, nose);
+    if (!part || (!nose && part != SKYRIM_ECE_PART_HEAD)) return 0;
     enter_launch();
     if (current.ticket) {
         if (nose) return 0;
@@ -208,6 +245,8 @@ static uint64_t begin_read(const struct CPU *cpu, uint32_t path, uint32_t stream
     }
     current.owner = cpu;
     current.nose = nose;
+    current.part = part;
+    current.witness = false;
     current.ticket = ++current.next;
     if (!current.ticket) current.ticket = ++current.next;
     current.stream = stream;
@@ -224,34 +263,34 @@ uint64_t skyrim_ece_tri_app_begin(const struct CPU *cpu, uint32_t path, uint32_t
     return begin_read(cpu, path, stream, false);
 }
 
-static bool same_file(const struct stat *actual) {
+static bool same_file(const struct stat *actual, const struct stat *expected_file) {
 #ifdef __APPLE__
-    const struct timespec mtime = actual->st_mtimespec, expected = identity.st_mtimespec;
-    const struct timespec ctime = actual->st_ctimespec, expected_change = identity.st_ctimespec;
+    const struct timespec mtime = actual->st_mtimespec, expected = expected_file->st_mtimespec;
+    const struct timespec ctime = actual->st_ctimespec, expected_change = expected_file->st_ctimespec;
 #else
-    const struct timespec mtime = actual->st_mtim, expected = identity.st_mtim;
-    const struct timespec ctime = actual->st_ctim, expected_change = identity.st_ctim;
+    const struct timespec mtime = actual->st_mtim, expected = expected_file->st_mtim;
+    const struct timespec ctime = actual->st_ctim, expected_change = expected_file->st_ctim;
 #endif
-    return S_ISREG(actual->st_mode) && actual->st_dev == identity.st_dev && actual->st_ino == identity.st_ino &&
-           actual->st_size == identity.st_size && mtime.tv_sec == expected.tv_sec && mtime.tv_nsec == expected.tv_nsec &&
+    return S_ISREG(actual->st_mode) && actual->st_dev == expected_file->st_dev && actual->st_ino == expected_file->st_ino &&
+           actual->st_size == expected_file->st_size && mtime.tv_sec == expected.tv_sec && mtime.tv_nsec == expected.tv_nsec &&
            ctime.tv_sec == expected_change.tv_sec && ctime.tv_nsec == expected_change.tv_nsec;
 }
 
 void skyrim_ece_tri_app_read(const struct CPU *cpu, uint32_t caller, uint32_t handle, int fd, ssize_t bytes) {
-    if (winner < 0 || observer_launch != launch || !skyrim_ece_tri_read_pending ||
+    if (!configured || observer_launch != launch || !skyrim_ece_tri_read_pending ||
         current.owner != cpu || cpu != rt_current_cpu() ||
         caller != LOOSE_READ_RETURN || bytes <= 0 || fd < 0 ||
         word(current.stream) != LOOSE_STREAM || word(current.stream + LOOSE_BACKING_STREAM) ||
         handle != word(current.stream + LOOSE_FILE_HANDLE)) return;
     const int saved_errno = errno;
     struct stat actual;
-    current.source = fstat(fd, &actual) == 0 && same_file(&actual) ? LOOSE : UNKNOWN;
+    current.source = fstat(fd, &actual) == 0 && same_file(&actual, &files[current.part].identity) ? LOOSE : UNKNOWN;
     skyrim_ece_tri_read_pending = false;
     errno = saved_errno;
 }
 
 static bool finish_read(const struct CPU *cpu, uint64_t ticket, bool nose, unsigned *source) {
-    if (winner < 0 || observer_launch != launch || !ticket || current.ticket != ticket || current.nose != nose ||
+    if (!configured || observer_launch != launch || !ticket || current.ticket != ticket || current.nose != nose ||
         cpu != current.owner || cpu != rt_current_cpu()) return false;
     *source = current.source;
     current.ticket = 0;
@@ -292,14 +331,14 @@ static uint64_t begin_nose_read(void *memory, const struct CPU *cpu, uint32_t pa
 static bool finish_nose_read(void *memory, const struct CPU *cpu, uint64_t receipt) {
     unsigned source;
     return memory == MEM && finish_read(cpu, receipt, true, &source) &&
-           source == LOOSE && winner_unchanged();
+           source == LOOSE && winner_unchanged(current.part);
 }
 
 static void report_nose(void *memory, EceNoseWitnessReport result) {
     if (memory != MEM || !nose_attempt) return;
     /* Deduplicated log lines may come from different calls. Publish only
      * this completed call's selector check, independent of those logs. */
-    if (result.observed_head && winner_unchanged())
+    if (result.observed_head && winner_unchanged(SKYRIM_ECE_PART_HEAD))
         atomic_store_explicit(&nose_observed, true, memory_order_relaxed);
     if (result.layout_checked) {
         const unsigned bit = 1u << (unsigned)result.layout_complete;
@@ -339,23 +378,29 @@ static bool claim_nose_attempt(void) {
 
 uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNotice site, uint32_t first,
                                     uint32_t second, uint32_t third, uint32_t fourth, uint64_t ticket) {
-    if (!MEM || winner < 0 || !cpu || rt_current_cpu() != cpu) return 0;
+    if (!MEM || !configured || !cpu || rt_current_cpu() != cpu) return 0;
     enter_launch();
     /* The stock loader can populate the cache before any preview exists. */
     if (site == SkyrimEceNoseParse) {
-        const uint64_t source = cpu == nose_owner ? ece_nose_parse(cpu, first, second) :
-                                begin_read(cpu, first, second, true);
+        uint64_t source = 0;
+        if (cpu == nose_owner && configured_path(first, true) == SKYRIM_ECE_PART_HEAD) {
+            source = ece_nose_parse(cpu, first, second);
+            if (source) current.witness = true;
+        }
+        if (!source) source = begin_read(cpu, first, second, true);
         if (source) parsed_tri = (EceParseProof){0};
         return source;
     }
     if (site == SkyrimEceNoseParsed) {
-        const bool verified = cpu == nose_owner ? ece_nose_parsed(cpu, ticket, first != 0) :
+        const bool witness = current.witness && cpu == nose_owner;
+        const bool verified = witness ? ece_nose_parsed(cpu, ticket, first != 0) :
                               finish_nose_read(MEM, cpu, ticket) && first != 0;
-        if (verified) parsed_tri = (EceParseProof){cpu, ticket};
+        if (verified) parsed_tri = (EceParseProof){cpu, ticket, current.part, witness};
         return verified;
     }
     if (site == SkyrimEceNoseConstructed) {
-        if (record_entry(cpu, ticket, first) && cpu == nose_owner) ece_nose_constructed(true, first);
+        const bool witness = parsed_tri.witness && parsed_tri.part == SKYRIM_ECE_PART_HEAD;
+        if (record_entry(cpu, ticket, first) && witness && cpu == nose_owner) ece_nose_constructed(true, first);
         return 0;
     }
     if (site == SkyrimEceNoseParseDone) {
@@ -407,7 +452,7 @@ uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNo
         break;
     case SkyrimEceNoseLookup: return ece_nose_lookup(first);
     case SkyrimEceNoseLookupEnd: {
-        selected_tri = verified_cached_tri(first, 0);
+        selected_tri = verified_cached_tri(first, 0, SKYRIM_ECE_PART_HEAD);
         if (selected_tri.serial) ece_nose_cached(first, selected_tri.tri);
         ece_nose_lookup_end(true, first);
         return selected_tri.serial != 0;
@@ -416,7 +461,7 @@ uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNo
     case SkyrimEceNoseMorphRecord: {
         /* The stock selector still owns the entry. Reuse of both guest
          * addresses after retirement cannot reuse a constructor serial. */
-        const EceCachedTri live = verified_cached_tri(selected_tri.entry, selected_tri.serial);
+        const EceCachedTri live = verified_cached_tri(selected_tri.entry, selected_tri.serial, SKYRIM_ECE_PART_HEAD);
         ece_nose_stock_record(first, second != 0, live.entry, live.tri);
         selected_tri = (EceCachedTri){0};
         break;

@@ -125,6 +125,9 @@ class EceProfileTests(unittest.TestCase):
             data = root / "Data"
             shutil.copytree(self.data, data)
             shutil.copyfile(data / FACE, data / "other.tri")
+            with (data / FACE.with_name("EyesFemaleCharGen.tri")).open("wb") as eye:
+                eye.write(bytes.fromhex("1647decdc667dd725bf75af0561be570591181afc843203a96c6a2de66e815d7"))
+                eye.truncate(48571)
             digest = bytes.fromhex("01e4816a1ea6c5bcb6a4c3bf62c9cdca6574600ddc441b95341b4942df3bdf03")
             (data / "Effect.pex").write_bytes(digest + b"\0" * (5875 - len(digest)))
             (data / "OtherEffect.pex").write_bytes(b"\0" * 5875)

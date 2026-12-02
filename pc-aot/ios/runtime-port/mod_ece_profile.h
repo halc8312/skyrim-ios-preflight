@@ -32,6 +32,41 @@ SkyrimEceProfileStatus skyrim_ece_profile_check_female_nord(int data_fd, SkyrimE
 SkyrimEceProfileStatus skyrim_ece_profile_open_female_nord(int data_fd, SkyrimEceProfileDigest digest,
                                                             int *face_fd, struct stat *identity);
 
+typedef enum {
+    SKYRIM_ECE_PART_UNKNOWN,
+    SKYRIM_ECE_PART_HEAD,
+    SKYRIM_ECE_PART_EYES,
+    SKYRIM_ECE_PART_MOUTH,
+    SKYRIM_ECE_PART_BROWS,
+    SKYRIM_ECE_PART_MASK_LEFT,
+    SKYRIM_ECE_PART_MASK_RIGHT,
+    SKYRIM_ECE_PART_COUNT
+} SkyrimEcePart;
+enum { SKYRIM_ECE_PART_PATH_LIMIT = 128, SKYRIM_ECE_MORPH_UNKNOWN = -2, SKYRIM_ECE_MORPH_ABSENT = -1 };
+
+typedef struct {
+    uint16_t vertices, records;
+    int16_t nose_up, nose_down; /* Zero-based ordinary TRI record indices. */
+} SkyrimEcePartInfo;
+
+/* Applicable only to a head already verified by either open routine. */
+extern const SkyrimEcePartInfo skyrim_ece_profile_head_info;
+
+/* Exact request bytes, excluding the NUL. Relative paths start at actors/,
+ * Data-relative paths at meshes/. Only ASCII case and slash direction vary.
+ * A recognized path alone says nothing about the file or active guest. */
+SkyrimEcePart skyrim_ece_profile_part(const char *path, size_t length, bool relative);
+
+/* Check just this loose CharGen TRI in the stable deployed view. MATCH
+ * returns the verified fd at offset zero (caller closes it), its identity,
+ * and metadata verified against the complete 1.59 table. ABSENT means the
+ * digest-pinned file contains no such morph. Failure returns fd = -1, zero
+ * identity/counts and UNKNOWN indices. Guest selection/parse proof remains
+ * separate, as does the existing female Nord profile compatibility check. */
+SkyrimEceProfileStatus skyrim_ece_profile_open_part(int data_fd, SkyrimEceProfileDigest digest,
+                                                   SkyrimEcePart part, int *fd, struct stat *identity,
+                                                   SkyrimEcePartInfo *info);
+
 #ifdef __cplusplus
 }
 #endif

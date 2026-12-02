@@ -16,6 +16,12 @@ void skyrim_ece_tri_retire(void);
  * other head part and must never authorize a change to the character. */
 bool skyrim_ece_nose_app_observed(void);
 
+/* Synchronous only. The caller already holds the engine's live reference
+ * to this entry and the corresponding part. A nonzero serial identifies
+ * one construction from a verified loose file, never permission to edit. */
+uint64_t skyrim_ece_tri_part_source(const struct CPU *cpu, uint32_t path, uint32_t entry,
+                                    uint32_t tri, SkyrimEcePartInfo *info);
+
 uint64_t skyrim_ece_tri_app_begin(const struct CPU *cpu, uint32_t path, uint32_t stream);
 void skyrim_ece_tri_app_finish(const struct CPU *cpu, uint64_t ticket, uint8_t parsed);
 uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNotice site, uint32_t first,

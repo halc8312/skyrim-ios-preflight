@@ -241,6 +241,41 @@ static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
             assert(!skyrim_ece_nose_app_observed() && skyrim_ece_tri_configure(data, replay));
         }
     }
+    /* Exact per-part proof survives the parser, not retirement, an
+     * unobserved construction, cross-part reuse or a changed winner. */
+    enum { EYES_PATH = 0x38100, EYES_ENTRY = 0x38300, EYES_TRI = 0x38400 };
+    const char *eye_file = "Data/meshes/actors/character/character assets/EyesFemaleCharGen.tri";
+    strcpy(GSTR(NAME), eye_file);
+    strcpy(GSTR(EYES_PATH), eye_file + sizeof("Data/meshes/") - 1);
+    const uint32_t args[] = {NAME, 0x80000000u, 1, 0, 3, 0, 0};
+    const uint32_t eyes = invoke(cpu, shim_CreateFileA, 7, args);
+    assert(eyes != UINT32_MAX);
+    M32(EYES_ENTRY + 0x2C) = EYES_TRI;
+    M32(EYES_TRI) = 0x10BE9D4;
+    SkyrimEcePartInfo info;
+    const uint64_t head = skyrim_ece_tri_part_source(cpu, RELATIVE_PATH, ENTRY, TRI, &info);
+    assert(head && info.vertices == 996 && info.nose_down == 12 && info.nose_up == 13);
+    assert(!skyrim_ece_tri_part_source(cpu, EYES_PATH, ENTRY, TRI, &info));
+    assert(!skyrim_ece_tri_part_source(cpu, EYES_PATH, EYES_ENTRY, EYES_TRI, &info));
+    assert(info.nose_down == SKYRIM_ECE_MORPH_UNKNOWN);
+    assert(NOSE(Menu, 0xA5CE2B, MENU, 0, 0, 0));
+    cache_nose_tri(cpu, EYES_PATH, EYES_ENTRY, eyes, false);
+    NOSE(MenuEnd, 0, 0, 0, 0, 0);
+    const uint64_t first = skyrim_ece_tri_part_source(cpu, EYES_PATH, EYES_ENTRY, EYES_TRI, &info);
+    assert(first > head && info.records == 38 && info.vertices == 176 &&
+           info.nose_up == SKYRIM_ECE_MORPH_ABSENT && info.nose_down == SKYRIM_ECE_MORPH_ABSENT);
+    assert(!skyrim_ece_tri_part_source(cpu, RELATIVE_PATH, EYES_ENTRY, EYES_TRI, &info));
+    assert(!skyrim_ece_tri_part_source(cpu, EYES_PATH, EYES_ENTRY, TRI, &info));
+    NOSE(Retiring, EYES_ENTRY, 0, 0, 0, 0);
+    cache_nose_tri(cpu, EYES_PATH, EYES_ENTRY, eyes, true);
+    assert(!skyrim_ece_tri_part_source(cpu, EYES_PATH, EYES_ENTRY, EYES_TRI, &info));
+    cache_nose_tri(cpu, EYES_PATH, EYES_ENTRY, eyes, false);
+    assert(skyrim_ece_tri_part_source(cpu, EYES_PATH, EYES_ENTRY, EYES_TRI, &info) > first);
+    assert(invoke(cpu, shim_CloseHandle, 1, &eyes) == 1);
+    assert(truncate(eye_file, 1) == 0); /* Only the authored temporary marker. */
+    assert(!skyrim_ece_tri_part_source(cpu, EYES_PATH, EYES_ENTRY, EYES_TRI, &info));
+    assert(info.nose_up == SKYRIM_ECE_MORPH_UNKNOWN);
+    assert(skyrim_ece_tri_part_source(cpu, RELATIVE_PATH, ENTRY, TRI, &info) == head);
     close(data);
 #undef NOSE
 }

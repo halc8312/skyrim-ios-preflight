@@ -20,9 +20,40 @@ typedef struct {
     const char *sha256;
 } FileIdentity;
 
-/* The unchanged 00 Main files from the reviewed ECE 1.59 LE release. */
-static const FileIdentity female_head = {
-    "FemaleHeadCharGen.tri", 803424, "39f940fcf6f2b3cb3f9ffefca09e5bc82ea676ec12251e4e61cf1abd5df09475"
+static const char *const character_assets[] = {"Meshes", "actors", "character", "character assets"};
+enum { ASSET_DEPTH = sizeof character_assets / sizeof character_assets[0] };
+
+typedef struct {
+    const char *folder;
+    FileIdentity file;
+    SkyrimEcePartInfo info;
+} PartIdentity;
+
+#define ECE_HEAD_INFO {996, 124, 13, 12}
+const SkyrimEcePartInfo skyrim_ece_profile_head_info = ECE_HEAD_INFO;
+
+/* ECE 1.59 LE, 00 Main. The private-input test walks each entire ordinary
+ * morph table, including the two files that have neither stock nose name.
+ * These ordinals and negative results apply only to the exact file digest. */
+static const PartIdentity parts[SKYRIM_ECE_PART_COUNT] = {
+    [SKYRIM_ECE_PART_HEAD] = {NULL,
+        {"FemaleHeadCharGen.tri", 803424, "39f940fcf6f2b3cb3f9ffefca09e5bc82ea676ec12251e4e61cf1abd5df09475"},
+        ECE_HEAD_INFO},
+    [SKYRIM_ECE_PART_EYES] = {NULL,
+        {"EyesFemaleCharGen.tri", 48571, "1647decdc667dd725bf75af0561be570591181afc843203a96c6a2de66e815d7"},
+        {176, 38, SKYRIM_ECE_MORPH_ABSENT, SKYRIM_ECE_MORPH_ABSENT}},
+    [SKYRIM_ECE_PART_MOUTH] = {"Mouth",
+        {"MouthHumanFCharGen.tri", 30723, "6d651ab2a21dd9356a81f58ab1d82157b5a09547d9bc591e7343f8065ebe16eb"},
+        {141, 27, SKYRIM_ECE_MORPH_ABSENT, SKYRIM_ECE_MORPH_ABSENT}},
+    [SKYRIM_ECE_PART_BROWS] = {"FaceParts",
+        {"FemaleHeadBrowsCharGen.tri", 61621, "f626014f74aa20230f5c083e03c76ea9aec2bbd63ea2983b320d0473b39969f1"},
+        {102, 89, 13, 12}},
+    [SKYRIM_ECE_PART_MASK_LEFT] = {"FaceParts",
+        {"FemaleHeadMaskLeftSideCharGen.tri", 122512, "d76f25391c9fb7896dc3860288ef74b934a20ea344a71f62e97c7a4b9878062a"},
+        {150, 124, 13, 12}},
+    [SKYRIM_ECE_PART_MASK_RIGHT] = {"FaceParts",
+        {"FemaleHeadMaskRightSideCharGen.tri", 123324, "550a2ed70c4582bddc3613c2c121bed518fa9a812517a09126417be5aed24508"},
+        {151, 124, 13, 12}},
 };
 static const FileIdentity races = {
     "CME_VanillaRaces.ini", 2832, "694fb7b161e4df9857b3139e27c6376c0444a00c3fd42f4d202a9467927c3723"
@@ -63,7 +94,7 @@ static SkyrimEceProfileStatus open_child(int parent, const char *name, int flags
         result = SKYRIM_ECE_PROFILE_MATCH;
     }
     if (errno) result = SKYRIM_ECE_PROFILE_UNREADABLE;
-    closedir(entries);
+    if (closedir(entries)) result = SKYRIM_ECE_PROFILE_UNREADABLE;
     if (result != SKYRIM_ECE_PROFILE_MATCH) return result;
     *child = openat(parent, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | flags);
     return *child < 0 ? SKYRIM_ECE_PROFILE_UNREADABLE : SKYRIM_ECE_PROFILE_MATCH;
@@ -135,13 +166,12 @@ static SkyrimEceProfileStatus check_file(int directory, const FileIdentity *file
 
 static SkyrimEceProfileStatus check_profile(int data, SkyrimEceProfileDigest digest,
                                             int *face_fd, struct stat *identity) {
-    static const char *const character_assets[] = {"Meshes", "actors", "character", "character assets"};
     static const char *const cme_path[] = {"Meshes", "CharacterMakingExtender"};
     if (data < 0 || !digest) return SKYRIM_ECE_PROFILE_UNREADABLE;
     int directory;
-    SkyrimEceProfileStatus result = open_directory(data, character_assets, 4, &directory);
+    SkyrimEceProfileStatus result = open_directory(data, character_assets, ASSET_DEPTH, &directory);
     if (result != SKYRIM_ECE_PROFILE_MATCH) return result;
-    result = check_file(directory, &female_head, digest, face_fd, identity);
+    result = check_file(directory, &parts[SKYRIM_ECE_PART_HEAD].file, digest, face_fd, identity);
     close(directory);
     if (result != SKYRIM_ECE_PROFILE_MATCH) return result;
 
@@ -173,5 +203,93 @@ SkyrimEceProfileStatus skyrim_ece_profile_open_female_nord(int data, SkyrimEcePr
         retained = -1;
     }
     *face_fd = retained;
+    return result;
+}
+
+static char lower_ascii(char c) {
+    return c >= 'A' && c <= 'Z' ? (char)(c + ('a' - 'A')) : c;
+}
+
+static bool part_component(const char *path, size_t length, size_t *offset, const char *name, bool folder) {
+    size_t i = *offset;
+    for (; *name; ++name, ++i)
+        if (i == length || lower_ascii(path[i]) != lower_ascii(*name)) return false;
+    if (!folder) return i == length;
+    if (i == length || (path[i] != '/' && path[i] != '\\')) return false;
+    *offset = i + 1;
+    return true;
+}
+
+SkyrimEcePart skyrim_ece_profile_part(const char *path, size_t length, bool relative) {
+    if (!path || !length || length >= SKYRIM_ECE_PART_PATH_LIMIT) return SKYRIM_ECE_PART_UNKNOWN;
+    size_t prefix = 0;
+    for (size_t i = relative ? 1 : 0; i < ASSET_DEPTH; ++i)
+        if (!part_component(path, length, &prefix, character_assets[i], true)) return SKYRIM_ECE_PART_UNKNOWN;
+    for (unsigned id = SKYRIM_ECE_PART_HEAD; id < SKYRIM_ECE_PART_COUNT; ++id) {
+        size_t pos = prefix;
+        if (parts[id].folder && !part_component(path, length, &pos, parts[id].folder, true)) continue;
+        if (part_component(path, length, &pos, parts[id].file.name, false)) return (SkyrimEcePart)id;
+    }
+    return SKYRIM_ECE_PART_UNKNOWN;
+}
+
+static bool part_unchanged(int fd, const struct stat *before) {
+    struct stat after;
+    if (fstat(fd, &after) || after.st_dev != before->st_dev || after.st_ino != before->st_ino ||
+        after.st_mode != before->st_mode || after.st_nlink != before->st_nlink || after.st_size != before->st_size)
+        return false;
+#ifdef __APPLE__
+    struct timespec m = before->st_mtimespec, c = before->st_ctimespec, am = after.st_mtimespec, ac = after.st_ctimespec;
+#else
+    struct timespec m = before->st_mtim, c = before->st_ctim, am = after.st_mtim, ac = after.st_ctim;
+#endif
+    return m.tv_sec == am.tv_sec && m.tv_nsec == am.tv_nsec && c.tv_sec == ac.tv_sec && c.tv_nsec == ac.tv_nsec;
+}
+
+SkyrimEceProfileStatus skyrim_ece_profile_open_part(int data, SkyrimEceProfileDigest digest, SkyrimEcePart part,
+                                                   int *fd, struct stat *identity, SkyrimEcePartInfo *info) {
+    if (fd) *fd = -1;
+    if (identity) memset(identity, 0, sizeof *identity);
+    if (info) *info = (SkyrimEcePartInfo){0, 0, SKYRIM_ECE_MORPH_UNKNOWN, SKYRIM_ECE_MORPH_UNKNOWN};
+    if (data < 0 || !digest || !fd || !identity || !info) return SKYRIM_ECE_PROFILE_UNREADABLE;
+    if (part <= SKYRIM_ECE_PART_UNKNOWN || part >= SKYRIM_ECE_PART_COUNT) return SKYRIM_ECE_PROFILE_NONDEFAULT;
+    const PartIdentity *pin = &parts[part];
+    /* The deployed view must stay stable. Retain parents from before each
+     * scan to detect replacement or a new case alias during hashing. */
+    int dirs[ASSET_DEPTH + 2] = {data}, retained = -1;
+    struct stat parents[ASSET_DEPTH + 2], file;
+    const size_t depth = ASSET_DEPTH + (pin->folder != NULL);
+    size_t i = 0;
+    SkyrimEceProfileStatus result;
+    for (;;) {
+        if (fstat(dirs[i], &parents[i]) || !S_ISDIR(parents[i].st_mode) ||
+            parents[i].st_dev != parents[0].st_dev) {
+            result = SKYRIM_ECE_PROFILE_UNREADABLE;
+            break;
+        }
+        if (i == depth) {
+            result = check_file(dirs[i], &pin->file, digest, &retained, &file);
+            break;
+        }
+        const char *folder = i < ASSET_DEPTH ? character_assets[i] : pin->folder;
+        result = open_child(dirs[i], folder, O_DIRECTORY, &dirs[i + 1]);
+        if (result != SKYRIM_ECE_PROFILE_MATCH) break;
+        ++i;
+    }
+    for (;;) {
+        if (result == SKYRIM_ECE_PROFILE_MATCH && !part_unchanged(dirs[i], &parents[i]))
+            result = SKYRIM_ECE_PROFILE_UNREADABLE;
+        if (i == 0) break;
+        if (close(dirs[i--])) result = SKYRIM_ECE_PROFILE_UNREADABLE;
+    }
+    if (result == SKYRIM_ECE_PROFILE_MATCH &&
+        (file.st_dev != parents[0].st_dev || file.st_nlink != 1 || !part_unchanged(retained, &file) ||
+         lseek(retained, 0, SEEK_SET) != 0))
+        result = SKYRIM_ECE_PROFILE_UNREADABLE;
+    if (result == SKYRIM_ECE_PROFILE_MATCH) {
+        *fd = retained;
+        *identity = file;
+        *info = pin->info;
+    } else if (retained >= 0) close(retained);
     return result;
 }
