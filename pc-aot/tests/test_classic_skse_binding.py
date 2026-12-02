@@ -128,15 +128,16 @@ class NativeCallbacks(unittest.TestCase):
             trial_host, ordinary_host = stage / "trial-host", stage / "ordinary-host"
             subprocess.run([*host_flags, classic_mode, bridge, *loader_flags, "-o", trial_host], check=True)
             subprocess.run([*host_flags, *loader_flags, "-o", ordinary_host], check=True)
-            for mode in ("off", "on", "fail-first", "fail-second", "worker"):
+            for mode in ("off", "on", "dll", "fail-first", "fail-second", "worker"):
                 with self.subTest(mode=mode):
                     result = subprocess.run([trial_host, paired, plain, malformed, mode], check=True,
                                             capture_output=True, text=True)
                     hooks = [line for line in result.stderr.splitlines() if line.startswith("IOS_CLASSIC_HOOK ")]
                     on_startup = int(mode != "worker")
-                    self.assertEqual(hooks, [] if mode == "off" else [
+                    points = {"off": (), "dll": (1,)}.get(mode, (1, 2))
+                    self.assertEqual(hooks, [
                         f"IOS_CLASSIC_HOOK point={hook} order={hook} startup_thread={on_startup}"
-                        for hook in (1, 2)
+                        for hook in points
                     ])
             subprocess.run([ordinary_host, plain, "accepted"], check=True)
             subprocess.run([ordinary_host, paired, "wrong"], check=True)

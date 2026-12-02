@@ -274,6 +274,21 @@ def adapt_skyui_density(name, text):
         "                {\n" + invoke + "\n                }"), name)
 
 
+def adapt_dll_only(text):
+    name = "skse_compat.c"
+    enabled = "int skse_skyui_enabled(void) {\n"
+    text = replace_once(text, enabled,
+                        "#ifdef SKYRIM_IOS_CLASSIC_SKSE\nextern int pc_guest_classic_dll_only;\n#endif\n"
+                        + enabled + "#ifdef SKYRIM_IOS_CLASSIC_SKSE\n"
+                        "    if (pc_guest_classic_dll_only) return 0;\n#endif\n", name)
+    # Keep the complete native table visible to the provider collision checks.
+    # Only the registration loop skips built-ins. VM generation and separately
+    # prepared providers still use the original registration path.
+    anchor = "    if(skse_skyui_enabled()) LOG("
+    return replace_once(text, anchor, "#ifdef SKYRIM_IOS_CLASSIC_SKSE\n"
+                        "    if (pc_guest_classic_dll_only) count = 0;\n#endif\n" + anchor, name)
+
+
 def prepare(source, runtime, save_observe=False, load_observe=False):
     if load_observe and not save_observe:
         raise ValueError("Fresh load preparation requires save observation")
@@ -297,14 +312,15 @@ def prepare(source, runtime, save_observe=False, load_observe=False):
         epoch = adapt_vm_epoch(values) if name == "skse_compat.c" else values
         events = adapt_mod_event(name, epoch)
         controls = adapt_controls(name, events)
-        new = adapt_skyui_density(name, controls)
+        density = adapt_skyui_density(name, controls)
+        new = adapt_dll_only(density) if name == "skse_compat.c" else density
         target = runtime / name
         if target.is_symlink() or target.samefile(source / name):
             raise ValueError(f"{name}: expected an independent staged copy")
         old = target.read_text(encoding="utf-8")
         if old != new:
             stages = [original, previous, adapted, before_input_queries, input_queries, release_logged, int0, values,
-                      epoch, events, controls]
+                      epoch, events, controls, density]
             if name == "skse_compat.c":
                 # Earlier stages that already carry the VM generation call.
                 for stage in stages[2:7]:

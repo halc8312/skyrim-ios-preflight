@@ -1,4 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+"LE DLL trial" = "تجربة مكتبات DLL لإصدار LE";
+"Tries simple Papyrus functions in enabled mods after restart. Tap for this session’s results." = "يجرّب وظائف Papyrus البسيطة في المودات المفعّلة بعد إعادة التشغيل. اضغط لعرض نتائج الجلسة الحالية.";
+"Restart the app to apply the DLL setting." = "أعد تشغيل التطبيق لتطبيق إعداد DLL.";
+"Could not save the DLL setting." = "تعذّر حفظ إعداد DLL.";
+"Running profile · %@. Up to four DLLs with matching loose scripts can participate. Registration alone does not confirm that a mod works." = "الملف الشخصي الجاري · %@. يمكن تجربة أربع مكتبات DLL كحد أقصى مع نصوص برمجية مطابقة غير مؤرشفة. التسجيل وحده لا يؤكد عمل المود.";
+"Unsupported DLL dependency" = "تبعية DLL غير مدعومة";
+"Unsupported game engine access" = "وصول غير مدعوم إلى محرك اللعبة";
+"Registration failed" = "فشل التسجيل";
+"Unsupported function signature" = "توقيع وظيفة غير مدعوم";
+"Waiting for registration" = "بانتظار التسجيل";
+"Submitted for registration" = "أُرسل طلب التسجيل";
+"Skipped · Trial limit" = "تم التخطي · حد التجربة";
+"Skipped · Unsupported DLL" = "تم التخطي · مكتبة DLL غير مدعومة";
+"Skipped · No matching script functions" = "تم التخطي · لا توجد وظائف برمجية مطابقة";
+"Skipped · Conflicting provider" = "تم التخطي · تعارض بين المزوّدين";
+"Skipped · Safe mode or launch checks failed." = "تم التخطي · الوضع الآمن مفعّل أو فشلت فحوصات بدء التشغيل.";
+"No DLLs in SKSE/Plugins of enabled mods." = "لا توجد مكتبات DLL في SKSE/Plugins للمودات المفعّلة.";
+"Skipped · Reserved for separate support" = "تم التخطي · مخصّصة لدعم منفصل";
+"\nFunctions %u · Skipped %u · Calls %u · Errors %u" = "\nالوظائف %u · المتخطاة %u · الاستدعاءات %u · الأخطاء %u";
 "SkyUI list layout" = "تخطيط قائمة SkyUI";
 "SkyUI default" = "الإعداد الافتراضي لـ SkyUI";
 "Compact" = "مضغوط";

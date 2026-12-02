@@ -1396,8 +1396,11 @@ void skse_plugin_session_close(SksePluginSession *session, SkseTrialResult *repo
     free(session);
 }
 
-#if defined(SKYRIM_CLASSIC_SETTINGS_BACKEND) || defined(SKYRIM_TEST_CLASSIC_REGISTRY)
+#if defined(SKYRIM_CLASSIC_SETTINGS_BACKEND) || defined(SKYRIM_TEST_CLASSIC_REGISTRY) || defined(SKYRIM_CLASSIC_RESIDENT_BACKEND)
 #include "classic_capture.c.in"
+#endif
+#if defined(SKYRIM_CLASSIC_SETTINGS_BACKEND) || defined(SKYRIM_CLASSIC_RESIDENT_BACKEND)
+#include "classic_resident.c.in"
 #endif
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
 #include "classic_settings.c.in"

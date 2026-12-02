@@ -82,16 +82,70 @@ class ClassicInt0StagingTests(unittest.TestCase):
         self.assertEqual(result.stderr.splitlines(), ["IOS_CLASSIC_VM registered=1 primitive_passed=0",
                                                       "IOS_CLASSIC_RELEASE value=48"])
 
+    @unittest.skipUnless(os.name == "posix", "needs a POSIX C compiler for the staged engine fixture")
+    def test_generic_dlls_share_gameplay_dispatch(self):
+        from test_classic_pex import function, raw_string, words
+
+        def declaration(script, result, *args):
+            strings = ("", script, "Apply", result, *args, *(f"arg{i}" for i in range(len(args))))
+            params = [(4 + len(args) + i, 4 + i) for i in range(len(args))]
+            body = words(0, 0) + bytes(4) + words(0, 0, 0, 1, 0, 1) + function(2, 3, params)
+            return (bytes.fromhex("fa57c0de03020001") + bytes(8) + raw_string(script + ".psc") +
+                    words(0, 0, len(strings)) + b"".join(map(raw_string, strings)) +
+                    bytes(1) + words(0, 1, 1) + (len(body) + 4).to_bytes(4, "big") + body)
+
+        host_cc = shutil.which(os.environ.get("CC", "cc"))
+        if not host_cc:
+            self.skipTest("C compiler required")
+        coff_cc, linker, code_path = coff_tools()
+        root = self.stage.parent
+        native = ROOT / "tests/native"
+        for name, defines in [("first", ["-DFIXTURE_COUNTER"]), ("second", []),
+                              ("third", ["-DFIXTURE_ECHO"]), ("fourth", ["-DFIXTURE_INVERT"])]:
+            obj, dll = root / f"{name}.obj", root / f"{name}.dll"
+            subprocess.run([coff_cc, "--target=i686-pc-windows-msvc", "-ffreestanding",
+                            "-fno-stack-protector", "-Wall", "-Wextra", "-Werror", "-O2", *defines,
+                            "-c", code_path(native / "classic_scalar_dll.c"), "-o", code_path(obj)],
+                           check=True, timeout=60)
+            subprocess.run([linker, "/dll", "/nodefaultlib", "/machine:x86", "/noentry",
+                            f"/out:{code_path(dll)}", code_path(obj)], check=True, timeout=60)
+        (root / "Counter.pex").write_bytes(declaration("Counter", "Int", "Int"))
+        (root / "Mirror.pex").write_bytes(declaration("Mirror", "Float", "Float", "Bool"))
+        (root / "Echo.pex").write_bytes(declaration("Echo", "String", "String"))
+        (root / "Invert.pex").write_bytes(declaration("Invert", "Bool", "Bool"))
+        (root / "wrong-type.pex").write_bytes(declaration("Counter", "Int", "Float"))
+        archive = os.environ.get("SKYRIM_TEST_OWNED_PAPYRUS_ZIP")
+        if archive:
+            with zipfile.ZipFile(archive) as mod:
+                (root / "StorageUtil.dll").write_bytes(mod.read("SKSE/Plugins/StorageUtil.dll"))
+        classic.prepare(self.vendor, self.stage)
+        (self.stage / "x86.h").write_text('#include "rt.h"\nextern uint8_t *MEM;\n', encoding="utf-8")
+        binary = root / "dll-gameplay"
+        compile_interpreter(host_cc, binary, native / "test_classic_dll.c",
+                            [*self.scenario_flags(), *self.sanitizer_flags(), PROBE_DEFINE,
+                             "-pthread", "-DSKYRIM_CLASSIC_RESIDENT_BACKEND=1", "-I", str(VM),
+                             VM / "classic_pex.c", VM / "classic_scalar.c", VM / "test_classic_resident.c",
+                             PORT / "classic_vm_epoch.c", PORT / "classic_dll.c"])
+        for args in ([], ["dll-only"]):
+            subprocess.run([binary, *args], check=True, cwd=root, timeout=20,
+                           env={**os.environ, "LB_SKSE_SELFTEST": "0", "LB_SKSE_SKYUI_PROBE": "0"})
+
     def test_stage_preserves_vendor_and_upgrades_the_release_logging_overlay(self):
+        from unittest.mock import patch
+
         originals = [(self.vendor / "runtime" / name).read_bytes() for name in self.files]
-        self.assertEqual(classic.prepare(self.vendor, self.stage), len(self.files))
         target = self.stage / "skse_compat.c"
+        with patch.object(classic, "adapt_dll_only", lambda text: text):
+            self.assertEqual(classic.prepare(self.vendor, self.stage), len(self.files))
+        previous = target.read_text(encoding="utf-8")
+        self.assertEqual(classic.prepare(self.vendor, self.stage), 1)
         source = target.read_text(encoding="utf-8")
+        self.assertIn("if (pc_guest_classic_dll_only) count = 0;", source)
         self.assertLess(source.index("gfree(name);gfree(cls);"), source.index("int0_publish(c, registry, has);"))
         self.assertIn('fprintf(stderr, "IOS_CLASSIC_RELEASE value=%u', source)
         self.assertIn('fprintf(stderr, "IOS_CLASSIC_VM registered=%u', source)
         self.assertEqual(classic.prepare(self.vendor, self.stage), 0)
-        int0_only = source.replace('#include "classic_papyrus_values.c.in"\n', "").replace(
+        int0_only = previous.replace('#include "classic_papyrus_values.c.in"\n', "").replace(
             "    classic_values_publish(c, registry, has);\n", "")
         target.write_text(int0_only, encoding="utf-8")
         self.assertEqual(classic.prepare(self.vendor, self.stage), 1)

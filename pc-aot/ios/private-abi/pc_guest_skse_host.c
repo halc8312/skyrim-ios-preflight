@@ -50,6 +50,7 @@ static const PcGuestSkseCallbacks *originals;
 static const PcGuestSkseCallbacks *selected;
 static int selection_final;
 int pc_guest_classic_skse_active;
+int pc_guest_classic_dll_only;
 
 /* The v1 guest copies its table once, before the profile's plugin list has
  * been published. Keep these entry points stable across the startup choice. */
@@ -98,6 +99,17 @@ int pc_guest_select_classic_skse(int enabled) {
     selected = enabled ? &extended : originals;
     pc_guest_classic_skse_active = enabled;
     selection_final = 1;
+    return 0;
+}
+
+int pc_guest_select_classic_dll_only(void) {
+    static PcGuestSkseCallbacks papyrus_only;
+    if (pc_guest_select_classic_skse(0)) return -1;
+    startup_thread = pthread_self();
+    papyrus_only = *originals;
+    papyrus_only.register_papyrus = register_papyrus_extended;
+    pc_guest_classic_dll_only = 1;
+    selected = &papyrus_only;
     return 0;
 }
 

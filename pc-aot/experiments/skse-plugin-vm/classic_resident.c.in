@@ -1,0 +1,207 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Included in plugin_trial.c. Each DLL has its own guest address space. */
+#include "classic_resident.h"
+
+struct SkseClassicResident {
+    SksePluginSession session;
+    SkseClassicCatalog catalog;
+    SkseClassicDeclaration rows[SKSE_CLASSIC_CATALOG_MAX_ROWS];
+    uint64_t epoch, sequence, pending;
+    bool retired, used;
+    char basename[SKSE_PE_MAX_IMPORT_NAME];
+    size_t size;
+    uint8_t source[];
+};
+
+const char *skse_classic_resident_status_name(SkseResidentStatus status) {
+    switch (status) {
+    case SKSE_RESIDENT_OK: return "OK";
+    case SKSE_RESIDENT_ARGUMENT: return "Invalid arguments, epoch or ticket";
+    case SKSE_RESIDENT_MEMORY: return "Allocation failed";
+    case SKSE_RESIDENT_STARTUP: return "DLL initialization or required interface unavailable";
+    case SKSE_RESIDENT_REGISTRATION: return "Expected one successful Classic registration callback";
+    case SKSE_RESIDENT_SIGNATURE: return "Unsupported or changed Classic declaration";
+    case SKSE_RESIDENT_RETIRED: return "DLL session retired";
+    case SKSE_RESIDENT_EXECUTION: return "Interpreted call failed";
+    case SKSE_RESIDENT_RESULT: return "Invalid Classic scalar result";
+    case SKSE_RESIDENT_PENDING: return "Earlier result is still pending";
+    }
+    return "Unknown DLL session status";
+}
+
+const SkseClassicCatalog *skse_classic_resident_catalog(const SkseClassicResident *r) {
+    return r && !r->retired ? &r->catalog : NULL;
+}
+
+bool skse_classic_resident_supported(const SkseClassicDeclaration *row) {
+    if (!row || row->owner || row->is_static != 1 || row->flags > 1 || row->result < 2 || row->result > 5 ||
+        row->count > SKSE_CLASSIC_CATALOG_MAX_ARGS) return false;
+    for (size_t i = 0; i < row->count; ++i)
+        if (row->arguments[i] < 2 || row->arguments[i] > 5) return false;
+    return true;
+}
+
+static SkseResidentStatus resident_start(SkseClassicResident *r, uint32_t uptime_ms,
+                                         SkseClassicCatalog *catalog, SkseX86Result *trace) {
+    SksePluginSession *s = &r->session;
+    const SkseTrialOptions options = {
+        .skse_version = 0x01070030, .runtime_version = 0x09200000, .release = 48,
+        .plugin_handle = 1, .expose_release = 1, .expose_handle = 1
+    };
+    /* Local epoch 1 identifies the single registry in this private VM.
+     * The external generation and tickets are independently checked in full. */
+    const SkseTrialRuntime runtime = {.uptime_ms = uptime_ms, .static_tls = 1, .papyrus_probe_epoch = 1};
+    const SkseTrialDependency primary = {r->basename, r->source, r->size};
+    s->resident = true;
+    s->files.read_only = true;
+    initialize_session(s, primary, options, &runtime, NULL, 0, NO_CATALOG);
+    s->result.papyrus_startup_registrations = (unsigned)s->papyrus.count;
+    if (s->papyrus.count) s->result.first_papyrus_callback = s->papyrus.callbacks[0].address;
+    s->result.unavailable_interface = s->core.unavailable_id;
+    if (s->result.status != SKSE_TRIAL_COMPLETED || s->core.unavailable_id)
+        return SKSE_RESIDENT_STARTUP;
+    /* Query/Load are over. No other Classic interface or plugin handle
+     * queries are permitted while registering or running natives. */
+    s->entries[1].kind = SKSE_X86_UNAVAILABLE;
+    for (size_t i = 0; i < s->vm.services.count; ++i)
+        if (s->entries[i].kind == SKSE_X86_QUERY_CLASSIC) s->entries[i].kind = SKSE_X86_UNAVAILABLE;
+    if (!capture_classic_registry(s, catalog, trace)) return SKSE_RESIDENT_REGISTRATION;
+    return SKSE_RESIDENT_OK;
+}
+
+/* There are no external effects to finalize. Dispose of the isolated VM
+ * without running more guest instructions on a fault, reset or shutdown. */
+static void resident_unload(SkseClassicResident *r) {
+    r->session.detach_primary = false;
+    destroy_session_state(&r->session);
+    memset(&r->session, 0, sizeof r->session);
+}
+
+void skse_classic_resident_close(SkseClassicResident *r) {
+    if (!r) return;
+    resident_unload(r);
+    free(r);
+}
+
+SkseResidentStatus skse_classic_resident_open(const uint8_t *dll, size_t size, const char *basename,
+    uint64_t epoch, uint32_t uptime_ms, SkseClassicResident **out, SkseTrialResult *report, SkseX86Result *trace) {
+    if (report) *report = (SkseTrialResult){.status = SKSE_TRIAL_IMAGE_REFUSED, .image_status = SKSE_PE_BAD_ARGUMENT};
+    if (trace) *trace = (SkseX86Result){.status = SKSE_X86_BAD_ARGUMENT};
+    if (!out) return SKSE_RESIDENT_ARGUMENT;
+    *out = NULL;
+    if (!dll || !size || !epoch || !skse_dependency_local_name_valid(basename)) return SKSE_RESIDENT_ARGUMENT;
+    if (size > SKSE_RESIDENT_MAX_FILE) {
+        if (report) report->image_status = SKSE_PE_SIZE_LIMIT;
+        return SKSE_RESIDENT_STARTUP;
+    }
+    SkseClassicResident *r = calloc(1, sizeof *r + size);
+    SksePeReport *pe = malloc(sizeof *pe);
+    if (!r || !pe) {
+        if (report) report->status = SKSE_TRIAL_NO_MEMORY;
+        free(pe);
+        free(r);
+        return SKSE_RESIDENT_MEMORY;
+    }
+    memcpy(r->source, dll, size);
+    memcpy(r->basename, basename, strlen(basename) + 1);
+    r->size = size;
+    r->epoch = epoch;
+    /* The manifest can reject imports or TLS after parsing the headers.
+     * The strict mapper below makes the binding and layout decisions. */
+    SksePeStatus image_status = skse_pe_inspect(r->source, size, pe);
+    if (pe->image_size > SKSE_RESIDENT_MAX_IMAGE) image_status = SKSE_PE_SIZE_LIMIT;
+    else if (pe->image_size) image_status = SKSE_PE_OK;
+    free(pe);
+    if (image_status != SKSE_PE_OK) {
+        if (report) report->image_status = image_status;
+        free(r);
+        return SKSE_RESIDENT_STARTUP;
+    }
+    r->catalog = (SkseClassicCatalog){.rows = r->rows, .limit = SKSE_CLASSIC_CATALOG_MAX_ROWS};
+    SkseResidentStatus status = resident_start(r, uptime_ms, &r->catalog, trace);
+    if (report) *report = r->session.result;
+    if (status == SKSE_RESIDENT_OK) *out = r;
+    else skse_classic_resident_close(r);
+    return status;
+}
+
+static bool resident_same_catalog(const SkseClassicCatalog *a, const SkseClassicCatalog *b) {
+    if (a->count != b->count) return false;
+    for (size_t i = 0; i < a->count; ++i) {
+        const SkseClassicDeclaration *x = a->rows + i, *y = b->rows + i;
+        if (strcmp(x->class_name, y->class_name) || strcmp(x->name, y->name) || x->entry != y->entry ||
+            x->run != y->run || x->is_static != y->is_static || x->flags != y->flags ||
+            x->result != y->result || x->count != y->count ||
+            memcmp(x->arguments, y->arguments, x->count * sizeof x->arguments[0])) return false;
+    }
+    return true;
+}
+
+SkseResidentStatus skse_classic_resident_reset(SkseClassicResident *r, uint64_t epoch, uint32_t uptime_ms) {
+    if (!r || epoch < r->epoch) return SKSE_RESIDENT_ARGUMENT;
+    if (r->retired) return SKSE_RESIDENT_RETIRED;
+    if (r->pending) return SKSE_RESIDENT_PENDING;
+    if (epoch == r->epoch) return SKSE_RESIDENT_OK;
+    if (r->used) {
+        r->retired = true;
+        resident_unload(r);
+        SkseClassicCatalog next = {.limit = SKSE_CLASSIC_CATALOG_MAX_ROWS};
+        next.rows = calloc(next.limit, sizeof *next.rows);
+        if (!next.rows) return SKSE_RESIDENT_MEMORY;
+        SkseResidentStatus status = resident_start(r, uptime_ms, &next, NULL);
+        if (status == SKSE_RESIDENT_OK && !resident_same_catalog(&r->catalog, &next))
+            status = SKSE_RESIDENT_SIGNATURE;
+        if (status == SKSE_RESIDENT_OK) {
+            memcpy(r->rows, next.rows, next.count * sizeof *next.rows);
+            r->catalog = next;
+            r->catalog.rows = r->rows;
+        }
+        free(next.rows);
+        if (status != SKSE_RESIDENT_OK) return status;
+        r->retired = r->used = false;
+    }
+    r->epoch = epoch;
+    return SKSE_RESIDENT_OK;
+}
+
+SkseResidentStatus skse_classic_resident_invoke(SkseClassicResident *r, uint64_t epoch, size_t row,
+    const SkseClassicScalar *args, size_t count, uint32_t uptime_ms, SkseClassicScalarResult *out,
+    uint64_t *ticket, SkseX86Result *trace) {
+    if (trace) *trace = (SkseX86Result){.status = SKSE_X86_BAD_ARGUMENT};
+    if (!r || r->epoch != epoch || !out || !ticket || row >= r->catalog.count)
+        return SKSE_RESIDENT_ARGUMENT;
+    if (r->retired || r->sequence == UINT64_MAX) return SKSE_RESIDENT_RETIRED;
+    if (r->pending) return SKSE_RESIDENT_PENDING;
+    if (!skse_classic_resident_supported(r->rows + row)) return SKSE_RESIDENT_SIGNATURE;
+    SksePluginSession *s = &r->session;
+    const SkseClassicScalarScope scope = {
+        .catalog = &r->catalog, .images = s->vm.images, .image_count = s->vm.count, .scratch = s->vm.scratch,
+        .services = &s->vm.services, .epoch = r->catalog.epoch, .stack_id = PAPYRUS_FIXTURE_STACK_ID,
+        .arguments_base = 0x1400c000, .text_base = 0x1400a000
+    };
+    session_begin_work(s, SKSE_RESIDENT_CALL_WORK, uptime_ms);
+    const SkseClassicScalarStatus status = skse_classic_scalar_call(&scope, r->rows + row, args, count,
+        SKSE_RESIDENT_CALL_WORK, false, out, trace);
+    if (status == SKSE_SCALAR_ARGUMENT) return SKSE_RESIDENT_ARGUMENT;
+    if (status != SKSE_SCALAR_OK) {
+        r->retired = true;
+        if (status == SKSE_SCALAR_MEMORY) return SKSE_RESIDENT_MEMORY;
+        return status == SKSE_SCALAR_RESULT ? SKSE_RESIDENT_RESULT : SKSE_RESIDENT_EXECUTION;
+    }
+    r->used = true;
+    *ticket = r->pending = ++r->sequence;
+    return SKSE_RESIDENT_OK;
+}
+
+SkseResidentStatus skse_classic_resident_commit(SkseClassicResident *r, uint64_t epoch, uint64_t ticket) {
+    if (!r || r->epoch != epoch || !ticket || ticket != r->pending) return SKSE_RESIDENT_ARGUMENT;
+    r->pending = 0;
+    return SKSE_RESIDENT_OK;
+}
+
+void skse_classic_resident_discard(SkseClassicResident *r, uint64_t epoch, uint64_t ticket) {
+    if (r && r->epoch == epoch && ticket && ticket == r->pending) {
+        r->pending = 0;
+        r->retired = true;
+    }
+}

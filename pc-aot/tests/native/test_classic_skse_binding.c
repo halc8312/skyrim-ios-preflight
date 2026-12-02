@@ -28,12 +28,13 @@ void f_A60200_guest(CPU *c) { c->r[0] += 20; }
 void f_842140_guest(CPU *c) { c->r[0] += 30; }
 void f_873D70_guest(CPU *c) { c->r[0] += 40; }
 
-__attribute__((visibility("default"))) void exercise_classic_entries(unsigned enabled) {
+__attribute__((visibility("default"))) void exercise_classic_entries(unsigned mode) {
+    const unsigned papyrus = mode != 0, extended = mode == 1;
     CPU c = {0};
-    f_8F9720(&c); assert(c.r[0] == 10 + enabled);
-    f_A60200(&c); assert(c.r[0] == 30 + 3 * enabled);
-    f_842140(&c); assert(c.r[0] == 60 + 6 * enabled);
-    f_873D70(&c); assert(c.r[0] == 100 + 10 * enabled);
+    f_8F9720(&c); assert(c.r[0] == 10 + papyrus);
+    f_A60200(&c); assert(c.r[0] == 30 + papyrus + 2 * extended);
+    f_842140(&c); assert(c.r[0] == 60 + papyrus + 5 * extended);
+    f_873D70(&c); assert(c.r[0] == 100 + papyrus + 9 * extended);
 }
 #endif
 
@@ -84,10 +85,13 @@ static void *fixture_worker(void *context) {
 
 int main(int argc, char **argv) {
     assert(argc == 5);
-    const int enabled = strcmp(argv[4], "off") != 0;
+    const int dll_only = !strcmp(argv[4], "dll");
+    const int enabled = !dll_only && strcmp(argv[4], "off") != 0;
+    const unsigned mode = dll_only ? 2 : enabled;
     assert(setenv("LB_SKSE_SKYUI_PROBE", "1", 1) == 0);
     assert(setenv("LB_SKSE_SELFTEST", "1", 1) == 0);
     assert(!pc_guest_classic_skse_active && pc_guest_select_classic_skse(1) != 0);
+    assert(pc_guest_select_classic_dll_only() != 0 && !pc_guest_classic_dll_only);
     assert(pc_guest_open(argv[2]) == -3);  /* ordinary v1 guest */
     assert(pc_guest_open(argv[3]) == -6);  /* malformed Classic v1 reply */
     assert(pc_guest_select_classic_skse(0) != 0 && !rt_module_count(0));
@@ -119,8 +123,17 @@ int main(int argc, char **argv) {
         assert(!getenv("LB_SKSE_SKYUI_PROBE") && !getenv("LB_SKSE_SELFTEST"));
         exercise(0);
     }
-    assert(pc_guest_select_classic_skse(enabled) == 0);
-    assert(pc_guest_classic_skse_active == enabled);
+    if (dll_only) {
+        fail_setting = "LB_SKSE_SELFTEST";
+        assert(pc_guest_select_classic_dll_only() != 0 && !pc_guest_classic_skse_active);
+        assert(!pc_guest_classic_dll_only);
+        assert(!getenv("LB_SKSE_SKYUI_PROBE") && !getenv("LB_SKSE_SELFTEST"));
+        exercise(0);
+        assert(pc_guest_select_classic_dll_only() == 0);
+    } else {
+        assert(pc_guest_select_classic_skse(enabled) == 0);
+    }
+    assert(pc_guest_classic_skse_active == enabled && pc_guest_classic_dll_only == dll_only);
     uint8_t memory = 0;
     assert(pc_guest_bind_memory(&memory) == 0 && pc_guest_bind_memory(&memory) != 0);
     if (!strcmp(argv[4], "worker")) {
@@ -128,14 +141,15 @@ int main(int argc, char **argv) {
         assert(pthread_create(&thread, NULL, fixture_worker, &exercise) == 0);
         assert(pthread_join(thread, NULL) == 0);
     } else {
-        exercise(enabled);
+        exercise(mode);
     }
     assert(!bind(&callbacks) && pc_guest_bind_classic_skse(lib) != 0 && pc_guest_open(argv[1]) != 0);
     assert(pc_guest_select_classic_skse(enabled) != 0 && pc_guest_select_classic_skse(!enabled) != 0);
+    assert(pc_guest_select_classic_dll_only() != 0);
     assert(!strcmp(getenv("LB_SKSE_SKYUI_PROBE"), enabled ? "1" : "0"));
     assert(!strcmp(getenv("LB_SKSE_SELFTEST"), enabled ? "1" : "0"));
-    assert(pc_guest_classic_skse_active == enabled);
-    exercise(enabled);
+    assert(pc_guest_classic_skse_active == enabled && pc_guest_classic_dll_only == dll_only);
+    exercise(mode);
     dlclose(lib);
     return 0;
 }

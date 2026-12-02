@@ -12,7 +12,9 @@
 
 enum { CLASSIC_VALUES_FUNCTIONS = 16, CLASSIC_VALUES_ARGS = 4, CLASSIC_VALUES_STRING_BYTES = 512 };
 typedef enum {
-    CLASSIC_VALUE_PROVIDER_DEFAULT, CLASSIC_VALUE_PROVIDER_HIGHHEELS, CLASSIC_VALUE_PROVIDER_COUNT
+    CLASSIC_VALUE_PROVIDER_DEFAULT, CLASSIC_VALUE_PROVIDER_HIGHHEELS,
+    CLASSIC_VALUE_PROVIDER_DLL_FIRST,
+    CLASSIC_VALUE_PROVIDER_COUNT = CLASSIC_VALUE_PROVIDER_DLL_FIRST + 4
 } ClassicValueProvider;
 /* Form and ObjectReference are request types resolved to guest class tags. */
 enum { CLASSIC_VALUES_NONE = 0, CLASSIC_VALUES_FORM = 1, CLASSIC_VALUES_STRING = 2, CLASSIC_VALUES_INT = 3,
@@ -78,6 +80,8 @@ bool skse_classic_values_retire(uint64_t epoch);
 /* Each provider owns its callbacks and method IDs. VM class/function pairs
  * are unique across providers. All active rows are built before submission. */
 bool skse_classic_values_request_for_provider(ClassicValueProvider, const ClassicValueRequest *);
+/* Whether the staged rows were submitted to the game registry. */
+bool skse_classic_values_submitted(void);
 bool skse_classic_values_retire_for_provider(ClassicValueProvider, uint64_t epoch);
 /* Match an independently witnessed linked object against the submitted row
  * using the request's registration receipt. This check is nonblocking and

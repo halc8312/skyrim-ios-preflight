@@ -16,6 +16,11 @@ static struct {
     size_t count;
     uint32_t registry, vtable;
 } values_publication;
+static atomic_bool values_submitted;
+
+bool skse_classic_values_submitted(void) {
+    return atomic_load_explicit(&values_submitted, memory_order_acquire);
+}
 
 static bool value_name_matches(const char *group, const char *name, const char *other_group, const char *other_name) {
     return !strcasecmp(group, other_group) && !strcasecmp(name, other_name);
@@ -392,5 +397,6 @@ static void classic_values_publish(CPU *c, uint32_t registry, uint32_t has_thunk
     }
     values_publication.vtable = vtable;
     values_publication.registry = registry;
+    atomic_store_explicit(&values_submitted, true, memory_order_release);
     int0_leave();
 }

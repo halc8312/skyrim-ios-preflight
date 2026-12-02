@@ -366,6 +366,7 @@ int SDL_main(int argc, char **argv) {
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
         publish_papyrusutil();
+        skyrim_mods_start_dll_trial();
 #endif
         set_default("LB_LOG", skyrim_mobile_verbose() ? "1" : "0");
         set_default("DXVK_LOG_PATH", cache.fileSystemRepresentation);

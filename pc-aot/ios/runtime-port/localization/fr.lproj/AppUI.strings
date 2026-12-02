@@ -1,4 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+"LE DLL trial" = "Test des DLL de LE";
+"Tries simple Papyrus functions in enabled mods after restart. Tap for this session’s results." = "Teste les fonctions Papyrus simples des mods activés après redémarrage. Touchez pour voir les résultats de la session.";
+"Restart the app to apply the DLL setting." = "Redémarrez l’app pour appliquer le réglage des DLL.";
+"Could not save the DLL setting." = "Impossible d’enregistrer le réglage des DLL.";
+"Running profile · %@. Up to four DLLs with matching loose scripts can participate. Registration alone does not confirm that a mod works." = "Profil en cours · %@. Jusqu’à quatre DLL avec des scripts correspondants hors archive peuvent participer. L’enregistrement seul ne confirme pas qu’un mod fonctionne.";
+"Unsupported DLL dependency" = "Dépendance DLL non prise en charge";
+"Unsupported game engine access" = "Accès au moteur du jeu non pris en charge";
+"Registration failed" = "Échec de l’enregistrement";
+"Unsupported function signature" = "Signature de fonction non prise en charge";
+"Waiting for registration" = "En attente d’enregistrement";
+"Submitted for registration" = "Demande d’enregistrement envoyée";
+"Skipped · Trial limit" = "Ignorée · Limite du test";
+"Skipped · Unsupported DLL" = "Ignorée · DLL non prise en charge";
+"Skipped · No matching script functions" = "Ignorée · Aucune fonction de script correspondante";
+"Skipped · Conflicting provider" = "Ignorée · Conflit entre fournisseurs";
+"Skipped · Safe mode or launch checks failed." = "Ignorée · Mode sans échec ou échec des vérifications au démarrage.";
+"No DLLs in SKSE/Plugins of enabled mods." = "Aucune DLL dans SKSE/Plugins pour les mods activés.";
+"Skipped · Reserved for separate support" = "Ignorée · Prise en charge séparée";
+"\nFunctions %u · Skipped %u · Calls %u · Errors %u" = "\nFonctions %u · Ignorées %u · Appels %u · Erreurs %u";
 "SkyUI list layout" = "Présentation des listes SkyUI";
 "SkyUI default" = "Réglage par défaut de SkyUI";
 "Compact" = "Compact";

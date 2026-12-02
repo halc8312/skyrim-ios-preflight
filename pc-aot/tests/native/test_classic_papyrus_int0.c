@@ -8,14 +8,18 @@
 #include "plugin_trial.h"
 #endif
 
+/* The production DLL host rejects pointers below the first mapped page. */
+#ifndef FIXTURE_ORIGIN
+#define FIXTURE_ORIGIN 0
+#endif
 enum {
-    REGISTRY = 0x200, REGISTRY_VTABLE = 0x280, NATIVE_VTABLE = 0x400,
+    REGISTRY = FIXTURE_ORIGIN + 0x200, REGISTRY_VTABLE = REGISTRY + 0x80, NATIVE_VTABLE = REGISTRY + 0x200,
     REGISTRY_METHOD = 0x50, FLAGS_METHOD = 0x60, DELETE_METHOD = 0xC46FD0,
-    STACK = 0x600, RESULT = STACK + 0x2c, BASE = STACK + 0x38,
-    STATE = 0x780, LIST = 0x7c0, ARGS = 0x800, FIXTURE_RUN_RETURN = 0xc46e61,
-    FILE_TEXT = 0x900, KEY_TEXT = 0x980, INPUT_TEXT_BYTES = 128, GUEST_HEAP = 0x1000,
-    STRING_POOL = 0x3000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 8,
-    FIXTURE_FORM_VALUE = 0x10020, FIXTURE_FORM_CLASS = 0x111100, FIXTURE_KEYWORD_CLASS = 0x124800,
+    STACK = FIXTURE_ORIGIN + 0x600, RESULT = STACK + 0x2c, BASE = STACK + 0x38,
+    STATE = STACK + 0x180, LIST = STACK + 0x1c0, ARGS = STACK + 0x200, FIXTURE_RUN_RETURN = 0xc46e61,
+    FILE_TEXT = STACK + 0x300, KEY_TEXT = STACK + 0x380, INPUT_TEXT_BYTES = 128, GUEST_HEAP = FIXTURE_ORIGIN + 0x1000,
+    STRING_POOL = FIXTURE_ORIGIN + 0x3000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 8,
+    FIXTURE_FORM_VALUE = FIXTURE_ORIGIN + 0x10020, FIXTURE_FORM_CLASS = 0x111100, FIXTURE_KEYWORD_CLASS = 0x124800,
     FIXTURE_KEYWORD = 0x128000, FIXTURE_KEYWORD_RECORD = 0x138000,
     FIXTURE_REFERENCE_CLASS = 0x166000, FIXTURE_REFERENCE = 0x167000,
 };
@@ -273,6 +277,9 @@ static void register_functions(void) {
     const CPU saved = cpu;
     skse_register_natives(&cpu, REGISTRY);
     assert(!memcmp(&cpu, &saved, sizeof cpu));
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+    if (pc_guest_classic_dll_only) return;
+#endif
     assert(!strcmp(class_names[0], "SKSE") && !strcmp(function_names[0], "GetVersionRelease"));
 }
 
@@ -329,7 +336,11 @@ static bool owns_value_frame(void *context, CPU *owner, uint64_t epoch, const Cl
         frame->sp != STACK || frame->base != BASE || frame->registry != REGISTRY || frame->stack_id != 1 ||
         frame->result != RESULT || frame->state != STATE ||
         (frame->argument_list && frame->argument_list != LIST)) return false;
-    for (unsigned i = 1; i < registrations; ++i) if (frame->object == objects[i]) return true;
+    unsigned first = 1; /* index zero normally holds the built-in */
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+    if (pc_guest_classic_dll_only) first = 0;
+#endif
+    for (unsigned i = first; i < registrations; ++i) if (frame->object == objects[i]) return true;
     return false;
 }
 

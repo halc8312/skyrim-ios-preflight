@@ -1,4 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+"LE DLL trial" = "Prueba de DLL de LE";
+"Tries simple Papyrus functions in enabled mods after restart. Tap for this session’s results." = "Prueba funciones sencillas de Papyrus en los mods activos tras reiniciar. Toca para ver los resultados de esta sesión.";
+"Restart the app to apply the DLL setting." = "Reinicia la app para aplicar el ajuste de DLL.";
+"Could not save the DLL setting." = "No se pudo guardar el ajuste de DLL.";
+"Running profile · %@. Up to four DLLs with matching loose scripts can participate. Registration alone does not confirm that a mod works." = "Perfil en uso · %@. Se admiten hasta cuatro DLL con scripts coincidentes sin empaquetar. El registro por sí solo no confirma que un mod funcione.";
+"Unsupported DLL dependency" = "Dependencia de DLL no compatible";
+"Unsupported game engine access" = "Acceso al motor del juego no compatible";
+"Registration failed" = "Error de registro";
+"Unsupported function signature" = "Firma de función no compatible";
+"Waiting for registration" = "Pendiente de registro";
+"Submitted for registration" = "Enviado para registro";
+"Skipped · Trial limit" = "Omitida · Límite de la prueba";
+"Skipped · Unsupported DLL" = "Omitida · DLL no compatible";
+"Skipped · No matching script functions" = "Omitida · Sin funciones de script coincidentes";
+"Skipped · Conflicting provider" = "Omitida · Conflicto de proveedores";
+"Skipped · Safe mode or launch checks failed." = "Omitida · Modo seguro o error en las comprobaciones de inicio.";
+"No DLLs in SKSE/Plugins of enabled mods." = "No hay DLL en SKSE/Plugins de los mods activos.";
+"Skipped · Reserved for separate support" = "Omitida · Reservada para soporte específico";
+"\nFunctions %u · Skipped %u · Calls %u · Errors %u" = "\nFunciones %u · Omitidas %u · Llamadas %u · Errores %u";
 "SkyUI list layout" = "Diseño de las listas de SkyUI";
 "SkyUI default" = "Predeterminado de SkyUI";
 "Compact" = "Compacto";

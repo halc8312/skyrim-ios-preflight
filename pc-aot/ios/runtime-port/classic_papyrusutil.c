@@ -324,17 +324,7 @@ static void settings_discard(void *context, uint64_t ticket) {
     skse_classic_settings_discard(scope->settings, scope->epoch, ticket);
 }
 
-/* Guest memory is the runtime's 4 GiB reservation; its low 64 KiB is inaccessible. */
-static bool guest_range(uint32_t address, size_t length) {
-    return address >= 0x10000u && length && length <= UINT64_C(0x100000000) - address;
-}
-
-static bool settings_read(void *context, CPU *c, uint32_t address, void *bytes, size_t length) {
-    (void)context; (void)c;
-    if (!guest_range(address, length)) return false;
-    memcpy(bytes, MEM + address, length);
-    return true;
-}
+#include "classic_guest_values.h"
 
 static bool settings_copy_form(void *context, CPU *c, const ClassicValueFrame *frame, uint32_t address,
                                uint32_t *identity) {
@@ -345,19 +335,9 @@ static bool settings_copy_form(void *context, CPU *c, const ClassicValueFrame *f
     return true;
 }
 
-static bool settings_copy_string(void *context, CPU *c, uint32_t address, char *text, size_t capacity) {
-    (void)context; (void)c;
-    if (!capacity || !guest_range(address, 1)) return false;
-    for (size_t i = 0; i < capacity && guest_range(address, i + 1); ++i) {
-        text[i] = (char)MEM[address + i];
-        if (!text[i]) return true;
-    }
-    return false;
-}
-
 void skyrim_papyrusutil_settings_backend(SkyrimPapyrusUtilSettings *scope, SkyrimPapyrusUtilBackend *out) {
-    *out = (SkyrimPapyrusUtilBackend){settings_invoke, settings_commit, settings_discard, settings_read,
-                                      settings_copy_string, scope, scope->storage_pex ? settings_copy_form : NULL};
+    *out = (SkyrimPapyrusUtilBackend){settings_invoke, settings_commit, settings_discard, classic_guest_read,
+                                      classic_guest_copy_string, scope, scope->storage_pex ? settings_copy_form : NULL};
 }
 
 typedef struct {
@@ -392,13 +372,6 @@ bool skyrim_papyrusutil_initial_catalog(const SkyrimVmScope *scope, const SkseLo
     return bound;
 }
 
-static bool storage_uptime(uint32_t *out) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now)) return false;
-    *out = (uint32_t)((uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
-    return true;
-}
-
 static bool capture_storage(void *context) {
     StorageCapture *capture = context;
     if (!current_capture(capture)) return false;
@@ -410,7 +383,7 @@ static bool capture_storage(void *context) {
     const bool bound = bind_wearable_keyword(scope, capture->expected.epoch, capture->mods, capture->count);
     if (!bound && had_keyword) return false;
     uint32_t uptime;
-    if (!storage_uptime(&uptime)) return false;
+    if (!classic_uptime(&uptime)) return false;
     SksePluginRecordSet *records = NULL;
     if (skse_classic_storage_capture(scope->settings, scope->epoch, capture->mods, capture->count,
                                      uptime, &records) != SKSE_SETTINGS_OK)
@@ -444,7 +417,7 @@ static bool apply_storage(void *context) {
     SkyrimPapyrusUtilSettings *scope = backend.context;
     const bool had_keyword = scope->keyword_id != 0;
     const bool bound = bind_wearable_keyword(scope, load->vm.epoch, load->mods, load->count);
-    if ((!bound && had_keyword) || !storage_uptime(&uptime) || !skyrim_vm_commit_begin(&load->vm)) return false;
+    if ((!bound && had_keyword) || !classic_uptime(&uptime) || !skyrim_vm_commit_begin(&load->vm)) return false;
     SkseSettingsStatus status = load->records ?
         skse_classic_storage_restore(scope->settings, scope->epoch, load->mods, load->count,
                                      uptime, load->records, load->resolvers) :

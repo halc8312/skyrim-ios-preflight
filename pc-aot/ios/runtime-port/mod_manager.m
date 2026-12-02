@@ -63,7 +63,10 @@
 #include "skyui_density.h"
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+#import "mod_dll_trial.h"
+#include "classic_dll.h"
 #include "mod_highheel_scene_requests.h"
+static BOOL dllTrialPending;
 #endif
 /* classic_skse_control.h, in the staged skse_system.c */
 void skyrim_classic_control_form_deleted(struct CPU *cpu, uint32_t vm, uint64_t handle);
@@ -849,6 +852,9 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
             }
         }
     }
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    if (dllTrialPending) plan->groups |= compiled & PC_GUEST_MOD_HOOK_VM_LIFECYCLE;
+#endif
     PcGuestModHooks table = {.version = PC_GUEST_MOD_HOOKS_ABI, .bytes = sizeof table, .groups = plan->groups};
     if (plan->groups & PC_GUEST_MOD_HOOK_VM_LIFECYCLE)
         table.vm_lifecycle = (PcGuestModVmHooks){skyrim_vm_epoch_before_revert, skyrim_vm_epoch_after_load,
@@ -983,6 +989,7 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
 void skyrim_mods_report_features_at_exit(void) {
 #ifdef SKYRIM_IOS_MOD_HOOKS
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    if ([launchSetup[@"scalarDllTrial"] isEqual:@YES]) skyrim_classic_dll_retire();
     if (pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_HIGHHEEL_LOCAL_TRANSFORM) RetireHighHeelPlayerTrial();
 #endif
     skyrim_highheel_effect_cancel();
@@ -1034,10 +1041,38 @@ static NSString *SkyUIDensityLabel(enum SkyrimSkyUIDensity mode) {
 }
 #endif
 
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+static BOOL PlanDllTrial(NSDictionary *profile, NSString *game) {
+    if (![profile[@"scalarDllTrial"] isEqual:@YES]) return NO;
+    NSMutableArray<NSString *> *roots = [NSMutableArray array];
+    BOOL blocked = launchWithoutMods || launchPluginListFailed ||
+        !(pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_VM_LIFECYCLE);
+    if (!blocked) for (NSString *pid in launchPackageIds) {
+        NSString *data = CanonicalSupportPath([PackageDir(pid) stringByAppendingPathComponent:@"Data"]);
+        if (!data) { blocked = YES; break; }
+        [roots addObject:data];
+    }
+    return SKPlanDllTrial(blocked ? nil : roots, CanonicalSupportPath(game));
+}
+
+void skyrim_mods_start_dll_trial(void) {
+    if (!dllTrialPending) return;
+    dllTrialPending = NO;
+    if (SKStartDllTrial((pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_VM_LIFECYCLE) != 0))
+        launchSetup[@"scalarDllTrial"] = @YES;
+}
+#endif
+
 BOOL skyrim_mods_prepare_skyui_trial(BOOL skyui_listed, NSString *game_view) {
     NSDictionary *profile = RunningProfile();
     BOOL requested = SkyUITrialSelected(profile);
     BOOL enabled = requested && !launchWithoutMods && !launchPluginListFailed && skyui_listed;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    dllTrialPending = PlanDllTrial(profile, game_view);
+    if (dllTrialPending && !enabled) {
+        if (pc_guest_select_classic_dll_only() != 0) return NO;
+    } else
+#endif
     if (pc_guest_select_classic_skse(enabled) != 0) return NO;
     if (enabled) launchSetup[@"skyuiTrial"] = @YES;
     const SkyrimSkyUIRequirements needs = requested ? SkyUIRequirementsFor(launchWithoutMods ? @[] : launchPackageIds)
@@ -1083,6 +1118,7 @@ static void RestoreLastGoodSetup(NSMutableDictionary *profile) {
     profile[@"inventoryFit"] = [lastGood[@"inventoryFit"] isEqual:@NO] ? @NO : nil;
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
     profile[@"highHeelPlayerTrial"] = [lastGood[@"highHeelPlayerTrial"] isEqual:@YES] ? @YES : nil;
+    profile[@"scalarDllTrial"] = [lastGood[@"scalarDllTrial"] isEqual:@YES] ? @YES : nil;
 #endif
 #endif
 #ifdef SKYRIM_IOS_SKYUI_DENSITY
@@ -4212,6 +4248,9 @@ enum {
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
     HubDllProbeRow,
 #endif
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    HubDllTrialRow,
+#endif
     HubToolCount
 };
 @implementation SKModHub
@@ -4365,6 +4404,21 @@ enum {
         }
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+        if (p.row == HubDllTrialRow) {
+            c.textLabel.text = T(@"LE DLL trial", @"LE用DLLの試験");
+            c.detailTextLabel.text = T(@"Tries simple Papyrus functions in enabled mods after restart. Tap for this session’s results.",
+                                       @"再起動後、有効なMODの単純なPapyrus関数を試します。タップすると今回の結果を確認できます。");
+            c.detailTextLabel.numberOfLines = 0;
+            UISwitch *toggle = [UISwitch new];
+            toggle.on = [SelectedProfile()[@"scalarDllTrial"] isEqual:@YES];
+            toggle.accessibilityLabel = c.textLabel.text;
+            toggle.accessibilityIdentifier = @"mod-le-dll-trial";
+            [toggle addTarget:self action:@selector(dllTrialToggled:) forControlEvents:UIControlEventValueChanged];
+            c.accessoryView = toggle;
+            return c;
+        }
+#endif
         if (p.row == HubSkyUITrialRow) {
             c.textLabel.text = T(@"SkyUI 5.1 trial", @"SkyUI 5.1 の試験");
             c.detailTextLabel.text = T(@"Enable SkyUI.esp in this profile, then restart.", @"このプロファイルでSkyUI.espを有効にし、アプリを起動し直してください。");
@@ -4708,6 +4762,13 @@ enum {
 }
 - (void)safeToggled:(UISwitch *)toggle { state[@"safeNext"] = @(toggle.on); [self changed:nil]; }
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+- (void)dllTrialToggled:(UISwitch *)toggle {
+    skyrim_mobile_show_notice(SaveProfileToggle(toggle, @"scalarDllTrial")
+        ? T(@"Restart the app to apply the DLL setting.", @"DLLの設定はアプリの再起動後に反映されます。")
+        : T(@"Could not save the DLL setting.", @"DLLの設定を保存できませんでした。"));
+}
+#endif
 - (void)skyuiTrialToggled:(UISwitch *)toggle {
     if (!SaveProfileToggle(toggle, @"skyuiTrial")) {
         skyrim_mobile_show_notice(T(@"Could not save the SkyUI trial setting.", @"SkyUI試験の設定を保存できませんでした。"));
@@ -4909,6 +4970,17 @@ enum {
         if (p.row == HubInventoryFitRow) break;
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+        if (p.row == HubDllTrialRow) {
+            SKListController *results = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+            results.title = T(@"LE DLL trial", @"LE用DLLの試験");
+            results.lines = SKDllTrialResults();
+            results.footer = [NSString stringWithFormat:T(@"Running profile · %@. Up to four DLLs with matching loose scripts can participate. Registration alone does not confirm that a mod works.",
+                @"起動中のプロファイル · %@。対応するスクリプトが同じMOD内に展開されたDLLを最大4個試します。関数の登録だけではMODの動作を確認できません。"), RunningProfile()[@"name"]];
+            [self.navigationController pushViewController:results animated:YES];
+            break;
+        }
+#endif
         if (p.row == HubSkyUITrialRow) break;
         if (p.row == HubFeaturesRow) {
             [self.navigationController pushViewController:[[SKFeatures alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];

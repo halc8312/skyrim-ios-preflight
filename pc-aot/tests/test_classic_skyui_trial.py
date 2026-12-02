@@ -58,6 +58,7 @@ int main(void) {
         source = (PORT / "ios_entry.m").read_text(encoding="utf-8")
         order = [source.index(call) for call in (
             "if (pc_guest_open(", "skyrim_mods_prepare_game(", "skyrim_mobile_prepare_mods(",
+            "publish_papyrusutil();", "skyrim_mods_start_dll_trial();",
             "int result = skyrim_ios_runtime_main(",
         )]
         self.assertEqual(order, sorted(order))
@@ -154,6 +155,7 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
 - (void)reloadData;
 - (void)highHeelTrialToggled:(UISwitch *)toggle;
 - (void)skyuiTrialToggled:(UISwitch *)toggle;
+- (void)dllTrialToggled:(UISwitch *)toggle;
 @end
 static NSString *shownNotice;
 static void skyrim_mobile_show_notice(NSString *message) { shownNotice = message; }
@@ -163,6 +165,7 @@ static void skyrim_mobile_show_notice(NSString *message) { shownNotice = message
 - (void)reload { ++_reloadCount; }
 - (void)reloadData {}
 ''' + function(manager, "- (void)highHeelTrialToggled:")
+    + function(manager, "- (void)dllTrialToggled:")
     + function(manager, "- (void)skyuiTrialToggled:") + r'''
 @end
 
@@ -221,6 +224,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     [hub highHeelTrialToggled:toggle];
     assert(hub.reloadCount == 1 && !running[@"highHeelPlayerTrial"] && !other[@"highHeelPlayerTrial"]);
     hub.shownProfileID = @"second";
+    assert(!running[@"scalarDllTrial"] && !other[@"scalarDllTrial"]);
+    [hub dllTrialToggled:toggle];
+    assert([other[@"scalarDllTrial"] isEqual:@YES] && !running[@"scalarDllTrial"]);
     [hub highHeelTrialToggled:toggle];
     assert([other[@"highHeelPlayerTrial"] isEqual:@YES] && !running[@"highHeelPlayerTrial"]);
     [hub skyuiTrialToggled:toggle];
@@ -229,6 +235,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSArray *savedProfiles = MutableJSON([NSData dataWithContentsOfFile:StatePath()])[@"profiles"];
     assert(!SkyUITrialSelected(savedProfiles[0]) && SkyUITrialSelected(savedProfiles[1]));
     assert(!savedProfiles[0][@"highHeelPlayerTrial"] && [savedProfiles[1][@"highHeelPlayerTrial"] isEqual:@YES]);
+    assert(!savedProfiles[0][@"scalarDllTrial"] && [savedProfiles[1][@"scalarDllTrial"] isEqual:@YES]);
     assert([fm removeItemAtPath:StatePath() error:NULL]);
     assert([fm createDirectoryAtPath:StatePath() withIntermediateDirectories:NO attributes:nil error:NULL]);
     toggle.on = NO;
@@ -237,6 +244,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     toggle.on = NO;
     [hub skyuiTrialToggled:toggle];
     assert(toggle.on && SkyUITrialSelected(other) && [shownNotice containsString:@"Could not save"]);
+    toggle.on = NO;
+    [hub dllTrialToggled:toggle];
+    assert(toggle.on && [other[@"scalarDllTrial"] isEqual:@YES] && [shownNotice containsString:@"Could not save"]);
     assert([fm removeItemAtPath:StatePath() error:NULL]);
     start(game, 0);
     activeProfile = @"second";
@@ -261,12 +271,14 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSString *published = [NSString stringWithContentsOfFile:list encoding:NSUTF8StringEncoding error:NULL];
     assert([published containsString:@"sKyUI.EsP"]);
     launchSetup[@"highHeelPlayerTrial"] = @YES; // Model the selection handed back by FreezeFeatures.
+    launchSetup[@"scalarDllTrial"] = @YES;
     skyrim_mods_frame(1800);
     NSDictionary *knownGood = running[@"lastGood"];
     assert(SkyUITrialSelected(knownGood));
     [running removeObjectForKey:@"skyuiTrial"];
     RestoreLastGoodSetup(running);
     assert(SkyUITrialSelected(running) && [running[@"highHeelPlayerTrial"] isEqual:@YES]);
+    assert([running[@"scalarDllTrial"] isEqual:@YES]);
 
     // Safe mode keeps the preference for a future launch and restores the list.
     launchWithoutMods = YES;
@@ -309,6 +321,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     running[@"lastGood"] = @{@"packages":@[], @"plugins":@[]};
     RestoreLastGoodSetup(running);
     assert(!SkyUITrialSelected(running) && !running[@"highHeelPlayerTrial"]);
+    assert(!running[@"scalarDllTrial"] && [other[@"scalarDllTrial"] isEqual:@YES]);
     assert([other[@"highHeelPlayerTrial"] isEqual:@YES]);
     puts("Classic SkyUI trial startup and recovery PASS");
 } }
@@ -328,3 +341,77 @@ int main(int argc, char **argv) { @autoreleasepool {
             result = subprocess.run([str(binary), str(root)], check=True, text=True,
                                     capture_output=True, timeout=15)
             self.assertIn("Classic SkyUI trial startup and recovery PASS", result.stdout)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Foundation DLL selection requires the Mac host")
+    def test_dll_selection_and_script_ownership(self):
+        with tempfile.TemporaryDirectory(prefix="classic-dll-ui-") as tmp:
+            root = Path(tmp).resolve()
+            for name, value in {
+                "early/SKSE/Plugins/Sample.dll": b"hidden",
+                "early/SKSE/Plugins/First.dll": b"1",
+                "late/skse/plugins/sample.DLL": b"2",
+                "late/skse/plugins/StorageUtil.dll": b"reserved",
+                "early/Scripts/Shared.pex": b"x",
+                "late/scripts/Shared.pex": b"x",
+                "view/Data/Scripts/Shared.pex": b"x",
+                "late/scripts/Changed.pex": b"y",
+                "view/Data/Scripts/Changed.pex": b"z",
+            }.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(value)
+            (root / "late/skse/plugins/Link.dll").symlink_to(root / "early/SKSE/Plugins/First.dll")
+            source = root / "selection.m"
+            source.write_text(r'''
+#import "mod_dll_trial.h"
+#import "ui_language.h"
+#include "classic_dll.h"
+#include <assert.h>
+SKUILanguage SKCurrentUILanguage(void) { return SKUIEnglish; }
+NSString *SKUIString(SKUILanguage lang, NSString *en, NSString *ja) { (void)lang; (void)ja; return en; }
+static unsigned attempts;
+SkyrimDllReport skyrim_classic_dll_prepare(const void *dll, size_t size, const char *name,
+                                          SkyrimDllReadScript read, void *ctx) {
+    (void)name;
+    ++attempts;
+    assert(size == 1);
+    const void *bytes;
+    size_t n;
+    assert(!read(ctx, "../Escape", &bytes, &n));
+    assert(!read(ctx, "Changed", &bytes, &n));
+    bool match = read(ctx, "sHaReD", &bytes, &n);
+    if (*(const char *)dll == '2') {
+        assert(match && n == 1 && *(const char *)bytes == 'x');
+        return (SkyrimDllReport){.status = SKYRIM_DLL_READY};
+    }
+    assert(!match);
+    return (SkyrimDllReport){.status = SKYRIM_DLL_NO_MATCH};
+}
+SkyrimDllReport skyrim_classic_dll_status(unsigned slot) {
+    assert(!slot);
+    return (SkyrimDllReport){.status = SKYRIM_DLL_LINKED, .functions = 1, .calls = 2};
+}
+int main(int argc, char **argv) { @autoreleasepool {
+    assert(argc == 2);
+    NSString *root = @(argv[1]);
+    NSArray *roots = @[[root stringByAppendingPathComponent:@"early"], [root stringByAppendingPathComponent:@"late"]];
+    NSString *view = [root stringByAppendingPathComponent:@"view"];
+    assert([SKDllTrialResults().firstObject containsString:@"Off"]);
+    assert(!SKPlanDllTrial(nil, view));
+    assert(SKPlanDllTrial(roots, view) && !SKStartDllTrial(NO) && !attempts);
+    assert(SKPlanDllTrial(roots, view) && SKStartDllTrial(YES) && attempts == 2);
+    NSString *result = [SKDllTrialResults() componentsJoinedByString:@"\n"];
+    for (NSString *token in @[@"Conflicting", @"Reserved", @"Failed", @"No matching", @"Submitted", @"Calls 2"])
+        assert([result containsString:token]);
+} }
+''', encoding="utf-8")
+            flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(PORT), "-I", str(VM)]
+            objects = []
+            for path in (PORT / "mod_plugins.c", VM / "probe_asset_file.c"):
+                obj = root / f"{path.stem}.o"
+                subprocess.run(["clang", *flags, "-c", str(path), "-o", str(obj)], check=True, timeout=60)
+                objects.append(str(obj))
+            binary = root / "selection"
+            subprocess.run(["clang", *flags, "-fobjc-arc", str(source), str(PORT / "mod_dll_trial.m"),
+                            *objects, "-framework", "Foundation", "-o", str(binary)], check=True, timeout=60)
+            subprocess.run([str(binary), str(root)], check=True, timeout=15)

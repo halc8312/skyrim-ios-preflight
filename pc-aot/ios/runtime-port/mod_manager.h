@@ -61,6 +61,9 @@ void skyrim_mods_no_plugin_loaded(void);
 /* Apply the selected profile's trial once, after guest binding and plugin
  * publication, before any guest code runs. */
 BOOL skyrim_mods_prepare_skyui_trial(BOOL skyui_listed, NSString *game_view);
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+void skyrim_mods_start_dll_trial(void);
+#endif
 #endif
 /* Called with the running frame count; marks the launch healthy once. */
 void skyrim_mods_frame(uint64_t frames);
