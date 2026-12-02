@@ -107,7 +107,8 @@ class ClassicInt0StagingTests(unittest.TestCase):
                         f"/out:{code_path(library)}"], check=True, timeout=60)
         for name, defines in [("first", ["-DFIXTURE_COUNTER"]), ("second", []),
                               ("load", ["-DFIXTURE_COUNTER", "-DFIXTURE_SLEEP_LOAD"]),
-                              ("third", ["-DFIXTURE_ECHO"]), ("fourth", ["-DFIXTURE_INVERT"])]:
+                              ("third", ["-DFIXTURE_ECHO"]), ("fourth", ["-DFIXTURE_INVERT"]),
+                              ("accumulate", ["-DFIXTURE_VOID"])]:
             obj, dll = root / f"{name}.obj", root / f"{name}.dll"
             subprocess.run([coff_cc, "--target=i686-pc-windows-msvc", "-ffreestanding",
                             "-fno-stack-protector", "-Wall", "-Wextra", "-Werror", "-O2", *defines,
@@ -128,6 +129,8 @@ class ClassicInt0StagingTests(unittest.TestCase):
         (root / "Mirror.pex").write_bytes(declaration("Mirror", "Float", "Float", "Bool"))
         (root / "Echo.pex").write_bytes(declaration("Echo", "String", "String"))
         (root / "Invert.pex").write_bytes(declaration("Invert", "Bool", "Bool"))
+        (root / "Accumulate.pex").write_bytes(declaration("Accumulate", "None", "Int"))
+        (root / "wrong-result.pex").write_bytes(declaration("Accumulate", "Int", "Int"))
         (root / "wrong-type.pex").write_bytes(declaration("Counter", "Int", "Float"))
         archive = os.environ.get("SKYRIM_TEST_OWNED_PAPYRUS_ZIP")
         if archive:
@@ -141,7 +144,7 @@ class ClassicInt0StagingTests(unittest.TestCase):
                              "-pthread", "-DSKYRIM_CLASSIC_RESIDENT_BACKEND=1", "-I", str(VM),
                              VM / "classic_pex.c", VM / "classic_scalar.c", VM / "test_classic_resident.c",
                              PORT / "classic_vm_epoch.c", PORT / "classic_dll.c"])
-        for args in ([], ["dll-only"]):
+        for args in ([], ["dll-only"], ["void-bad-payload"], ["void-failed-run"]):
             subprocess.run([binary, *args], check=True, cwd=root, timeout=20,
                            env={**os.environ, "LB_SKSE_SELFTEST": "0", "LB_SKSE_SKYUI_PROBE": "0"})
 

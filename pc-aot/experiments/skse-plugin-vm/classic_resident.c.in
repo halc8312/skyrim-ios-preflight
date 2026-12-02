@@ -47,8 +47,8 @@ const SkseClassicCatalog *skse_classic_resident_catalog(const SkseClassicResiden
 }
 
 bool skse_classic_resident_supported(const SkseClassicDeclaration *row) {
-    if (!row || row->owner || row->is_static != 1 || row->flags > 1 || row->result < 2 || row->result > 5 ||
-        row->count > SKSE_CLASSIC_CATALOG_MAX_ARGS) return false;
+    if (!row || row->owner || row->is_static != 1 || row->flags > 1 ||
+        !skse_classic_scalar_result_type(row->result) || row->count > SKSE_CLASSIC_CATALOG_MAX_ARGS) return false;
     for (size_t i = 0; i < row->count; ++i)
         if (row->arguments[i] < 2 || row->arguments[i] > 5) return false;
     return true;

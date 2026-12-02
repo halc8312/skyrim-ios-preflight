@@ -28,6 +28,18 @@ static void compute(Value *out, const uint32_t *state) {
     if (total == 99) out->type = 4;
     out->bits = total;
 }
+#elif defined(FIXTURE_VOID)
+static const char script[] = "Accumulate";
+enum { result_type = 0, argc = 1 };
+static const unsigned types[] = {3};
+static uint32_t total;
+static void compute(Value *out, const uint32_t *state) {
+    typedef void (__thiscall *Destroy)(Value *);
+    total += arg(state, 0)->bits;
+    ((Destroy)0xc328e0)(out);
+    out->type = 0;
+    out->bits = total == 99; /* Malformed None. */
+}
 #elif defined(FIXTURE_ECHO)
 static const char script[] = "Echo";
 enum { result_type = 2, argc = 1 };
@@ -59,6 +71,9 @@ static _Bool __thiscall run(uint32_t *self, void *base, void *registry, uint32_t
     if (base || !registry || state[7] != argc) return 0;
     out->type = self[5];
     ((void (*)(Value *, const uint32_t *))self[11])(out, state);
+#ifdef FIXTURE_VOID
+    if (total == 98) return 0; /* Valid None cannot compensate for a failed Run. */
+#endif
     return 1;
 }
 

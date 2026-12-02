@@ -22,6 +22,20 @@ void test_classic_resident(const unsigned char *dll, size_t size) {
     SkseClassicDeclaration form = *row;
     form.arguments[0] = SKSE_CLASSIC_CATALOG_FORM;
     assert(!skse_classic_resident_supported(&form));
+    SkseClassicDeclaration candidate = *row;
+    const uint32_t invalid_results[] = {1, 6, 13, SKSE_CLASSIC_CATALOG_FORM, UINT32_MAX};
+    for (size_t i = 0; i < sizeof invalid_results / sizeof invalid_results[0]; ++i) {
+        candidate.result = invalid_results[i];
+        assert(!skse_classic_resident_supported(&candidate));
+    }
+    candidate.result = 0;
+    assert(skse_classic_resident_supported(&candidate));
+    candidate.arguments[0] = 0;
+    assert(!skse_classic_resident_supported(&candidate));
+    candidate.count = 0;
+    assert(skse_classic_resident_supported(&candidate));
+    candidate.is_static = 0;
+    assert(!skse_classic_resident_supported(&candidate));
     SkseClassicScalar arg = {.type = 4, .bits = 7};
     SkseClassicScalarResult result = {.bits = 123};
     uint64_t ticket = 456;

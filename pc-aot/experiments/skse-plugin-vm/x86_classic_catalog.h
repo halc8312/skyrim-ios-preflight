@@ -47,6 +47,12 @@ static inline bool skse_classic_type_is_form(uint32_t type) {
                          type - SKSE_CLASSIC_CATALOG_FORM < SKSE_CLASSIC_CATALOG_FORM_TYPES);
 }
 
+/* None is valid only as a result. Objects and arrays require separate
+ * ownership rules and cannot be returned through a scalar frame. */
+static inline bool skse_classic_scalar_result_type(uint32_t type) {
+    return type == 0 || (type >= 2 && type <= 5);
+}
+
 typedef enum {
     SKSE_CLASSIC_FRAME_ARG_OFFSET, SKSE_CLASSIC_FRAME_ARG_GET, SKSE_CLASSIC_FRAME_DESTROY,
     SKSE_CLASSIC_FRAME_STRING_SET, SKSE_CLASSIC_FRAME_STRING_CONSTRUCT,

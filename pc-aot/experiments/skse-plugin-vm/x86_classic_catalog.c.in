@@ -359,7 +359,7 @@ static bool classic_frame_valid(const SkseX86Services *services, SksePeImage *co
     const SksePapyrusTrial *trial = services->papyrus;
     if (!trial || services->classic_catalog || trial->phase != SKSE_PAPYRUS_RUNNING || !row ||
         row->is_static != 1 || row->owner >= image_count || row->count > SKSE_CLASSIC_CATALOG_MAX_ARGS ||
-        (row->result < 2 || row->result > 5) || row->object != object || row->run != entry || count != 5 ||
+        !skse_classic_scalar_result_type(row->result) || row->object != object || row->run != entry || count != 5 ||
         args[0] || args[1] != trial->registry || args[3] != frame->address ||
         args[4] != frame->address + SKSE_CLASSIC_FRAME_STATE) return false;
     if (frame->preparing && (frame->form || !services->files || !services->files->read_only))

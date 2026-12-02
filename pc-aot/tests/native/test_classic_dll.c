@@ -54,7 +54,49 @@ static void apply(unsigned index, uint32_t input, bool success, uint32_t expecte
     assert(M32(RESULT + 4) == (success ? expected : old_value));
 }
 
+static void check_void(uint32_t failure_total) {
+    pc_guest_classic_dll_only = 1;
+    Asset dll = asset("accumulate.dll");
+    assert(prepare(dll, "accumulate.dll", "wrong-result.pex").status == SKYRIM_DLL_NO_MATCH);
+    SkyrimDllReport r = prepare(dll, "accumulate.dll", "Accumulate.pex");
+    assert(r.status == SKYRIM_DLL_READY && r.functions == 1 && !r.skipped);
+    free(dll.data);
+    register_functions();
+    assert(registrations == 1 && !strcmp(class_names[0], "Accumulate"));
+    const uint32_t object = objects[0], thunk = M32(M32(object) + RUN_SLOT * 4);
+    assert(M32(object + 0x14) == CLASSIC_VALUES_NONE);
+    M32(STATE) = LIST;
+    M32(STATE + 0x1c) = 1;
+    const uint32_t old = intern_fixture_string("previous");
+    const unsigned slot = (old - STRING_POOL) / STRING_BYTES;
+    M32(RESULT) = CLASSIC_VALUES_STRING;
+    M32(RESULT + 4) = old;
+    argument(0, CLASSIC_VALUES_INT, 40);
+    assert(run_values(thunk, object, REGISTRY, RESULT));
+    assert(M32(RESULT) == CLASSIC_VALUES_NONE && !M32(RESULT + 4));
+    assert(result_deletions == 1 && !string_refs[slot]);
+    /* The private total persists across commits. Neither failure may
+     * release the live result or allow another call to the same DLL. */
+    M32(RESULT) = CLASSIC_VALUES_STRING;
+    M32(RESULT + 4) = intern_fixture_string("keep");
+    assert(M32(RESULT + 4) == old);
+    argument(0, CLASSIC_VALUES_INT, failure_total - 40);
+    assert(!run_values(thunk, object, REGISTRY, RESULT));
+    r = skyrim_classic_dll_status(r.slot);
+    assert(r.status == SKYRIM_DLL_FAILED && r.reason == SKYRIM_DLL_REASON_EXECUTION);
+    assert(r.calls == 1 && r.errors == 1);
+    argument(0, CLASSIC_VALUES_INT, 3);
+    assert(!run_values(thunk, object, REGISTRY, RESULT));
+    assert(M32(RESULT) == CLASSIC_VALUES_STRING && M32(RESULT + 4) == old);
+    assert(result_deletions == 1 && string_refs[slot] == 1 && !strcmp(GSTR(old), "keep"));
+    skyrim_classic_dll_retire();
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "void-bad-payload") || !strcmp(argv[1], "void-failed-run"))) {
+        check_void(!strcmp(argv[1], "void-bad-payload") ? 99 : 98);
+        return 0;
+    }
     assert(argc == 1 || (argc == 2 && !strcmp(argv[1], "dll-only")));
     pc_guest_classic_dll_only = argc == 2;
     PairedValueProvider settings = {.state.result_live = true, .key = CLASSIC_VALUE_PROVIDER_DEFAULT, .result = 47};

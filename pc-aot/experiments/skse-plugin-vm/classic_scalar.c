@@ -98,7 +98,7 @@ static bool read_result(SkseX86Heap *heap, const SkseClassicFrame *frame, SkseCl
     result->type = word(bytes);
     const uint32_t bits = word(bytes + 4);
     if (result->type != 2) {
-        if (result->type == 5 && bits > 1) return false;
+        if ((result->type == 0 && bits) || (result->type == 5 && bits > 1)) return false;
         result->bits = bits;
         return true;
     }
@@ -119,7 +119,8 @@ SkseClassicScalarStatus skse_classic_scalar_call(const SkseClassicScalarScope *s
     if (trace) *trace = (SkseX86Result){.status = SKSE_X86_BAD_ARGUMENT};
     if (!scope || !scope->services || !scope->epoch || !scope->stack_id ||
         !row || !output || (count && !input) || count > SKSE_CLASSIC_CATALOG_MAX_ARGS ||
-        !owns_declaration(scope, row) || count != row->count || row->is_static != 1 || row->result < 2 || row->result > 5 ||
+        !owns_declaration(scope, row) || count != row->count || row->is_static != 1 ||
+        !skse_classic_scalar_result_type(row->result) ||
         (row->result == 2 && !scope->text_base) || !work_limit ||
         (scope->services->files && scope->services->files->profile_aborted) ||
         (preparing && (scope->prepare_method != row || !scope->services->files || !scope->services->files->read_only)))

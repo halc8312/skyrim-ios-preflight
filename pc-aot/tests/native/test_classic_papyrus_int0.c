@@ -18,7 +18,7 @@ enum {
     STACK = FIXTURE_ORIGIN + 0x600, RESULT = STACK + 0x2c, BASE = STACK + 0x38,
     STATE = STACK + 0x180, LIST = STACK + 0x1c0, ARGS = STACK + 0x200, FIXTURE_RUN_RETURN = 0xc46e61,
     FILE_TEXT = STACK + 0x300, KEY_TEXT = STACK + 0x380, INPUT_TEXT_BYTES = 128, GUEST_HEAP = FIXTURE_ORIGIN + 0x1000,
-    STRING_POOL = FIXTURE_ORIGIN + 0x3000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 24,
+    STRING_POOL = FIXTURE_ORIGIN + 0x3000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 32,
     FIXTURE_FORM_VALUE = FIXTURE_ORIGIN + 0x10020, FIXTURE_FORM_CLASS = 0x111100, FIXTURE_KEYWORD_CLASS = 0x124800,
     FIXTURE_KEYWORD = 0x128000, FIXTURE_KEYWORD_RECORD = 0x138000,
     FIXTURE_REFERENCE_CLASS = 0x166000, FIXTURE_REFERENCE = 0x167000,
@@ -178,7 +178,8 @@ uint32_t rt_invoke(CPU *c, uint32_t address, int argc, const uint32_t *args) {
         assert(self == REGISTRY && argc == 1 && registrations < sizeof objects / sizeof objects[0]);
         const Allocation *object = allocation_at(args[0], true);
         const uint32_t type = M32(args[0] + 0x14);
-        assert((type >= 2 && type <= 5) || (!type && !strcmp(object->group, "HighHeelFixture")));
+        assert((type >= 2 && type <= 5) ||
+               (!type && (!strcmp(object->group, "HighHeelFixture") || !strcmp(object->group, "Accumulate"))));
         strcpy(function_names[registrations], object->name);
         strcpy(class_names[registrations], object->group);
         objects[registrations++] = args[0];
