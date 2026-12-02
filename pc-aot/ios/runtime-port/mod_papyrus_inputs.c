@@ -83,34 +83,49 @@ static int package_asset_matches(int package, const char *path, const uint8_t *e
     return error;
 }
 
+/* An optional script must win from the paired package. In later packages
+ * only absence matters, so avoid reading their contents. An uncertain lookup
+ * excludes just this script, even if the view matches the paired package. */
+static void select_optional_pex(int package, bool paired, int game, const char *path,
+                                bool *shadowed, uint8_t **selected, size_t *length) {
+    if (*shadowed) return;
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    const int lookup = snapshot(package, path, paired ? PEX_LIMIT : 0, &bytes, &size);
+    bool projected = false;
+    if (!paired) *shadowed = lookup != ENOENT;
+    else if (!lookup && size && !package_asset_matches(game, path, bytes, size, &projected) && projected) {
+        *selected = bytes;
+        *length = size;
+        return;
+    }
+    free(bytes);
+}
+
 static int validate_package_pair(int mods, const struct stat *support, const char *const *ids,
                                  size_t count, SkyrimPapyrusInputs *inputs) {
     /* Later packages win. The first package that provides either file must
      * provide both, and the actual projected bytes must match that package. */
-    bool check_util = true;
+    bool util_shadowed = false, storage_shadowed = false;
     for (size_t i = count; i > 0; --i) {
         int package = owned_directory_at(mods, ids[i-1], support, false);
         if (package < 0) return errno;
         bool dll, pex = false;
         int error = package_asset_matches(package, dll_path, inputs->dll, inputs->dll_size, &dll);
         if (!error) error = package_asset_matches(package, pex_path, inputs->pex, inputs->pex_size, &pex);
-        /* The optional script must win from the same package as both required
-         * assets. Any later provider or uncertain lookup excludes only it. */
-        if (!error && check_util) {
-            uint8_t *bytes = NULL;
-            size_t size = 0;
-            const int lookup = snapshot(package, util_pex_path, PEX_LIMIT, &bytes, &size);
-            check_util = lookup == ENOENT;
-            bool projected = false;
-            if (!lookup && size && dll && pex &&
-                !package_asset_matches(inputs->game_fd, util_pex_path, bytes, size, &projected) && projected) {
-                inputs->util_pex = bytes;
-                inputs->util_pex_size = size;
-            } else free(bytes);
+        if (!error && dll != pex) error = ESTALE;
+        if (!error) {
+            select_optional_pex(package, dll, inputs->game_fd, util_pex_path,
+                                &util_shadowed, &inputs->util_pex, &inputs->util_pex_size);
+            select_optional_pex(package, dll, inputs->game_fd, storage_pex_path,
+                                &storage_shadowed, &inputs->storage_pex, &inputs->storage_pex_size);
         }
         close(package);
         if (error) return error;
-        if (dll || pex) return dll && pex ? 0 : ESTALE;
+        if (dll) {
+            inputs->storage_pex_owned = inputs->storage_pex != NULL;
+            return 0;
+        }
     }
     return ENOENT;
 }
@@ -155,7 +170,9 @@ int skyrim_papyrus_inputs_open(int support_fd, const char *profile_id,
         if (inputs.settings_fd < 0) error = errno;
     }
     if (!error && !snapshot(inputs.game_fd, wearable_plugin_path, WEARABLE_PLUGIN_LIMIT,
-                            &inputs.wearable_plugin, &inputs.wearable_plugin_size)) {
+                            &inputs.wearable_plugin, &inputs.wearable_plugin_size) && !inputs.storage_pex_owned) {
+        /* The lantern adapter independently checks the projected plugin and
+         * script. This fallback cannot grant general StorageUtil access. */
         (void)snapshot(inputs.game_fd, storage_pex_path, PEX_LIMIT, &inputs.storage_pex, &inputs.storage_pex_size);
     }
     if (error) skyrim_mods_release_papyrus_inputs(&inputs);

@@ -62,10 +62,10 @@ class PapyrusInputTests(unittest.TestCase):
                                          text=True, timeout=8).split()
         return int(result[0]), result[1:]
 
-    def check_success(self, *packages, profile=PROFILE):
+    def check_success(self, *packages, profile=PROFILE, optional=()):
         error, data = self.acquire(*packages, profile=profile)
         self.assertEqual(error, 0)
-        self.assertEqual(data, [profile.replace("-", "").lower(), DLL.hex(), PEX.hex()])
+        self.assertEqual(data, [profile.replace("-", "").lower(), DLL.hex(), PEX.hex(), *optional])
 
     def check_refused(self, errors, *packages, profile=PROFILE):
         error, data = self.acquire(*packages, profile=profile)
@@ -77,8 +77,7 @@ class PapyrusInputTests(unittest.TestCase):
         view = self.write(self.view, "data/SCRIPTS/PapyrusUtil.pex", code)
         self.check_success(PAPYRUS, OVERLAY)
         owner = self.write(self.papyrus, "Data/scripts/PapyrusUtil.pex", code)
-        error, data = self.acquire(PAPYRUS, OVERLAY)
-        self.assertEqual((error, data[-1]), (0, code.hex()))
+        self.check_success(PAPYRUS, OVERLAY, optional=[code.hex()])
         later = self.write(self.overlay, "Data/Scripts/PapyrusUtil.pex", code)
         self.check_success(PAPYRUS, OVERLAY)
         later.unlink()
@@ -87,6 +86,50 @@ class PapyrusInputTests(unittest.TestCase):
         later.unlink()
         view.write_bytes(b"different")
         self.check_success(PAPYRUS, OVERLAY)
+
+    def test_storage_and_utility_scripts_win_independently_without_lanterns(self):
+        storage, util = b"authored storage", b"authored utility"
+        owner = self.write(self.papyrus, "Data/scripts/STORAGEUTIL.PEX", storage)
+        self.write(self.view, "data/SCRIPTS/StorageUtil.pex", storage)
+        self.check_success(PAPYRUS, OVERLAY, optional=["owned", storage.hex()])
+        self.write(self.papyrus, "Data/scripts/PapyrusUtil.pex", util)
+        self.write(self.view, "data/SCRIPTS/PapyrusUtil.pex", util)
+        both = ["owned", storage.hex(), util.hex()]
+        self.check_success(PAPYRUS, OVERLAY, optional=both)
+        later = self.write(self.overlay, "Data/Scripts/StorageUtil.pex", storage)
+        self.check_success(PAPYRUS, OVERLAY, optional=[util.hex()])
+        self.check_success(OVERLAY, PAPYRUS, optional=both)
+        later.unlink()
+        later.symlink_to(owner)
+        self.check_success(PAPYRUS, OVERLAY, optional=[util.hex()])
+        later.unlink()
+        self.write(self.overlay, "Data/Scripts/PapyrusUtil.pex", util)
+        self.check_success(PAPYRUS, OVERLAY, optional=["owned", storage.hex()])
+
+    def test_storage_requires_unique_regular_matching_nonempty_snapshots(self):
+        code = b"authored storage"
+        owner = self.write(self.papyrus, "Data/scripts/StorageUtil.pex", code)
+        view = self.write(self.view, "data/SCRIPTS/StorageUtil.pex", code)
+        for script, other in [(owner, view), (view, owner)]:
+            with self.subTest(script=script):
+                script.unlink()
+                self.check_success(PAPYRUS)
+                script.symlink_to(other)
+                self.check_success(PAPYRUS)
+                script.unlink()
+                script.write_bytes(code)
+                alternate = script.with_name("STORAGEUTIL.PEX")
+                if not alternate.exists():
+                    alternate.write_bytes(code)
+                    self.check_success(PAPYRUS)
+                    alternate.unlink()
+        view.write_bytes(code.upper())
+        self.check_success(PAPYRUS)
+        for size in (0, 64 * 1024 + 1):
+            for script in (owner, view):
+                with script.open("wb") as file:
+                    file.truncate(size)
+            self.check_success(PAPYRUS)
 
     def test_named_profiles_grant_only_authored_pair_and_separate_private_root(self):
         self.check_success(PAPYRUS, OVERLAY)
@@ -157,11 +200,17 @@ class PapyrusInputTests(unittest.TestCase):
         script = self.write(self.view, "data/SCRIPTS/StorageUtil.pex", pex)
         self.check_success(PAPYRUS)
         plugin = self.write(self.view, "data/CHESKO_WEARABLELANTERN.ESP", esp)
-        prefix = [PROFILE.replace("-", ""), DLL.hex(), PEX.hex(), esp.hex()]
-        self.assertEqual(self.acquire(PAPYRUS), (0, [*prefix, pex.hex()]))
+        fallback = [esp.hex(), "lantern", pex.hex()]
+        self.check_success(PAPYRUS, optional=fallback)
+        owner = self.write(self.papyrus, "Data/scripts/StorageUtil.pex", pex)
+        self.check_success(PAPYRUS, optional=[esp.hex(), "owned", pex.hex()])
+        self.write(self.overlay, "Data/Scripts/StorageUtil.pex", pex)
+        self.check_success(PAPYRUS, OVERLAY, optional=fallback)
+        owner.write_bytes(pex.upper())
+        self.check_success(PAPYRUS, optional=fallback)
         with script.open("wb") as file:
             file.truncate(64 * 1024 + 1)
-        self.assertEqual(self.acquire(PAPYRUS), (0, prefix))
+        self.check_success(PAPYRUS, optional=[esp.hex()])
         with plugin.open("wb") as file:
             file.truncate(110385)
         self.check_success(PAPYRUS)

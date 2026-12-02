@@ -17,7 +17,8 @@ static void require_empty(const SkyrimPapyrusInputs *inputs) {
     assert(inputs->settings_fd == -1 && inputs->game_fd == -1);
     assert(!inputs->dll && !inputs->pex && !inputs->dll_size && !inputs->pex_size);
     assert(!inputs->wearable_plugin && !inputs->wearable_plugin_size);
-    assert(!inputs->storage_pex && !inputs->storage_pex_size);
+    assert(!inputs->storage_pex && !inputs->storage_pex_size && !inputs->storage_pex_owned);
+    assert(!inputs->util_pex && !inputs->util_pex_size);
     for (size_t i = 0; i < sizeof inputs->profile; ++i) assert(!inputs->profile[i]);
 }
 
@@ -56,8 +57,10 @@ int main(int argc, char **argv) {
             printf(" ");
             print_hex(inputs.wearable_plugin, inputs.wearable_plugin_size);
         }
+        if (inputs.storage_pex_owned) assert(inputs.storage_pex && inputs.storage_pex_size);
         if (inputs.storage_pex) {
-            printf(" ");
+            assert(inputs.storage_pex_owned || inputs.wearable_plugin);
+            printf(" %s ", inputs.storage_pex_owned ? "owned" : "lantern");
             print_hex(inputs.storage_pex, inputs.storage_pex_size);
         }
         if (inputs.util_pex) {
@@ -66,12 +69,12 @@ int main(int argc, char **argv) {
         }
         int game = inputs.game_fd, settings = inputs.settings_fd;
         skyrim_mods_release_papyrus_inputs(&inputs);
+        require_empty(&inputs);
         assert(fcntl(game, F_GETFD) == -1 && errno == EBADF);
         assert(fcntl(settings, F_GETFD) == -1 && errno == EBADF);
     }
     assert(fcntl(root, F_GETFD) >= 0 && close(root) == 0);
     skyrim_mods_release_papyrus_inputs(&inputs);
-    assert(!inputs.util_pex && !inputs.util_pex_size);
     require_empty(&inputs);
     puts("");
     return 0;

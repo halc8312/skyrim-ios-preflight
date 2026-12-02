@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -13,6 +14,9 @@ typedef struct {
     size_t wearable_plugin_size, storage_pex_size;
     uint8_t *util_pex;
     size_t util_pex_size;
+    /* True only when StorageUtil.pex won from the DLL/JsonUtil package and
+     * matched the installed view. An unowned snapshot is for lanterns only. */
+    bool storage_pex_owned;
 } SkyrimPapyrusInputs;
 
 /* Open the app's private settings directory and snapshot one paired package
