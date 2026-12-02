@@ -64,6 +64,8 @@
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
 #import "mod_dll_trial.h"
+#include "mod_papyrus_calls.h"
+#include "classic_papyrus_status.h"
 #include "classic_dll.h"
 #include "mod_highheel_scene_requests.h"
 static BOOL dllTrialPending;
@@ -3098,6 +3100,9 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 @interface SKListController : UITableViewController
 @property(nonatomic, copy) NSString *footer;
 @property(nonatomic, strong) NSArray<NSString *> *lines;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+@property(nonatomic, copy) NSString *callsPackage;
+#endif
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
 @property(nonatomic, strong) NSURL *dllProbeFolder;
 #endif
@@ -3107,6 +3112,73 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #endif
 @end
 @implementation SKListController
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+- (void)checkPapyrusCalls {
+    static BOOL busy; /* main thread only */
+    NSString *progress = T(@"Checking scripts and LE archives…", @"スクリプトとLE用アーカイブを確認中…");
+    if (busy) { skyrim_mobile_show_notice(progress); return; }
+    NSString *data = CanonicalSupportPath([PackageDir(self.callsPackage) stringByAppendingPathComponent:@"Data"]);
+    SKListController *results = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    results.title = self.title;
+    results.lines = @[progress];
+    [self.navigationController pushViewController:results animated:YES];
+    busy = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        SkyrimPapyrusCalls *report = malloc(sizeof *report);
+        if (report) skyrim_papyrus_calls(data.fileSystemRepresentation, skyrim_papyrusutil_models_method, report);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            busy = NO;
+            NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:T(
+                @"PapyrusUtil 3.3 · Static calls in this mod’s loose and LE BSA scripts. Overridden scripts may appear. Dependencies and actual use are not checked. Support depends on the arguments and active profile.",
+                @"PapyrusUtil 3.3 · このMODの展開済みスクリプトとLE用BSA内の静的呼び出しを調べます。上書きされたスクリプトも含まれる場合があります。依存MODの有無や実際の動作は確認しません。対応範囲は引数と使用中のプロファイルによって異なります。")];
+            if (!report || report->incomplete)
+                [lines addObject:T(@"Incomplete check · Some archives, scripts or calls could not be inspected within the limits.",
+                                   @"確認未完了 · 読み取れないか上限を超えたアーカイブ、スクリプト、呼び出しがあります。")];
+            if (!report || !report->checked)
+                [lines addObject:T(@"No scripts inspected.", @"確認できたスクリプトはありません。")];
+            else {
+                [lines addObject:[NSString stringWithFormat:T(@"Scripts inspected · Loose %u · BSA %u",
+                    @"確認したスクリプト · 展開済み %u件 · BSA内 %u件"), report->checked - report->archived, report->archived]];
+                if (!report->count)
+                    [lines addObject:T(@"No static calls to StorageUtil, JsonUtil or PapyrusUtil found in the inspected scripts.",
+                                       @"確認したスクリプトにStorageUtil、JsonUtil、PapyrusUtilへの静的呼び出しは見つかりませんでした。")];
+                for (unsigned i = 0; i < report->count; ++i)
+                    if (!strcmp(report->calls[i].script, "StorageUtil")) {
+                        [lines addObject:T(@"StorageUtil supports selected calls for global values (None) and the player. Other NPCs and lists of game objects are unsupported.",
+                                           @"StorageUtilでは全体（None）とプレイヤーを対象とする一部の関数を使えます。NPC別の値や、ゲーム内の物を並べたリストには未対応です。")];
+                        break;
+                    }
+                NSArray<NSString *> *labels = @[
+                    T(@"Unsupported native function", @"未対応のネイティブ関数"),
+                    T(@"No native match · May be a script function", @"対応するネイティブ関数なし · スクリプト関数の可能性あり"),
+                    T(@"Not prepared this launch · Name and argument count match", @"今回の起動では未準備 · 関数名と引数の数が一致"),
+                    T(@"Partial support · Registration requested this launch", @"一部対応 · 今回の起動で登録を要求済み")];
+                unsigned char assessment[SKYRIM_PAPYRUS_CALL_ROWS];
+                BOOL missing = NO;
+                for (unsigned i = 0; i < report->count; ++i) {
+                    const SkyrimPapyrusCall *call = &report->calls[i];
+                    if (!call->modeled) assessment[i] = call->native ? 0 : 1;
+                    else if (skyrim_papyrusutil_requested_method(call->script, call->name, call->arity)) assessment[i] = 3;
+                    else { assessment[i] = 2; missing = YES; }
+                }
+                if (missing)
+                    [lines addObject:T(@"For functions not prepared, check the PapyrusUtil 3.3 switch under MOD features and which mod supplies the scripts. Restart after changes.",
+                                       @"未準備の関数があります。「MODの機能」でPapyrusUtil 3.3の設定を、競合画面でスクリプトの優先順位を確認してください。変更は再起動後に反映されます。")];
+                for (unsigned group = 0; group < labels.count; ++group)
+                    for (unsigned i = 0; i < report->count; ++i) {
+                        const SkyrimPapyrusCall *call = &report->calls[i];
+                        if (group != assessment[i]) continue;
+                        [lines addObject:[NSString stringWithFormat:T(@"%@.%@ · Arguments %u\n%@", @"%@.%@ · 引数 %u個\n%@"),
+                            @(call->script), [NSString stringWithUTF8String:call->name], call->arity, labels[group]]];
+                    }
+            }
+            free(report);
+            results.lines = lines;
+            [results.tableView reloadData];
+        });
+    });
+}
+#endif
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -3121,15 +3193,26 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #endif
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s {
     (void)t; (void)s;
-#ifdef SKYRIM_IOS_MOD_HOOKS
-    if (self.raceMenuPackage) return (NSInteger)self.lines.count + 1;
+    NSInteger count = (NSInteger)self.lines.count;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    if (self.callsPackage) ++count;
 #endif
-    return (NSInteger)self.lines.count;
+#ifdef SKYRIM_IOS_MOD_HOOKS
+    if (self.raceMenuPackage) ++count;
+#endif
+    return count;
 }
 #ifdef SKYRIM_IOS_MOD_HOOKS
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p {
     [t deselectRowAtIndexPath:p animated:YES];
-    if (!self.raceMenuPackage || (NSUInteger)p.row != self.lines.count) return;
+    NSUInteger row = (NSUInteger)p.row;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    if (self.callsPackage) {
+        if (!row) { [self checkPapyrusCalls]; return; }
+        --row;
+    }
+#endif
+    if (!self.raceMenuPackage || row != self.lines.count) return;
     NSMutableDictionary *profile = ProfileById(self.raceMenuProfile);
     NSDictionary *package = LoadPackage(self.raceMenuPackage);
     NSString *leaf = RaceMenuPresetLeaf(package);
@@ -3160,15 +3243,28 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p {
     (void)t;
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    NSUInteger row = (NSUInteger)p.row;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    if (self.callsPackage) {
+        if (!row) {
+            c.textLabel.text = T(@"Check PapyrusUtil calls", @"PapyrusUtilの呼び出しを確認");
+            c.textLabel.numberOfLines = 0;
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            c.accessibilityIdentifier = @"mod-papyrusutil-calls";
+            return c;
+        }
+        --row;
+    }
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
-    if (self.raceMenuPackage && (NSUInteger)p.row == self.lines.count) {
+    if (self.raceMenuPackage && row == self.lines.count) {
         c.textLabel.text = T(@"Apply Nose Height on next launch", @"次回起動時に鼻の高さを反映");
         c.textLabel.numberOfLines = 0;
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return c;
     }
 #endif
-    c.textLabel.text = self.lines[p.row]; c.textLabel.numberOfLines = 0;
+    c.textLabel.text = self.lines[row]; c.textLabel.numberOfLines = 0;
     c.textLabel.font = [UIFont systemFontOfSize:14]; c.selectionStyle = UITableViewCellSelectionStyleNone;
     return c;
 }
@@ -3547,8 +3643,19 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
             if (settingsStaged) {
                 NSString *storage;
                 if (skyrim_save_app_globals_prepared()) {
-                    storage = T(@"StorageUtil is prepared for numbers and text per save (None only).",
-                                @"StorageUtilでセーブごとに数値と文字列を扱う準備ができました（対象がNoneの場合）。");
+                    storage = T(@"StorageUtil is ready for per-save numbers, text and lists of these values. Targets are global (None) or the player.",
+                                @"StorageUtilでセーブごとに数値・文字列とそのリストを扱う準備ができました。対象は全体（None）とプレイヤーです。");
+                    const SkyrimStorageActivity totals = skyrim_papyrusutil_storage_activity();
+                    if (totals.stopped) {
+                        status = T(@"PapyrusUtil stopped after an error. New StorageUtil data cannot be saved this session. Keep your earlier saves and restart the app.",
+                                   @"エラーのためPapyrusUtilを停止しました。今回はStorageUtilの追加データを保存できません。以前のセーブを上書きせず、アプリを再起動してください。");
+                        storage = nil;
+                    }
+                    NSString *activity = [NSString stringWithFormat:T(
+                        @"StorageUtil calls since launch · Global %llu · Player %llu · Lists included %llu · Unverified targets refused %llu",
+                        @"起動後のStorageUtil呼び出し · 全体 %llu回 · プレイヤー %llu回 · うちリスト %llu回 · 対象を確認できず中止 %llu回"),
+                        totals.global, totals.player, totals.lists, totals.unverified];
+                    storage = storage ? [storage stringByAppendingFormat:@"\n%@", activity] : activity;
                 } else if (!skyrim_mobile_classic_text_language()) {
                     storage = T(@"For StorageUtil, select the game text language and restart the app.",
                                 @"StorageUtilを使うには、ゲームの文字言語を選んでアプリを起動し直してください。");
@@ -5011,6 +5118,9 @@ enum {
             }
 #endif
         detail.lines = lines; detail.title = pkg[@"name"];
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+        if (ValidId(pkg[@"id"]) && !IsEnbPresetPackage(pkg)) detail.callsPackage = pkg[@"id"];
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
         if ((pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_CHARGEN_SLIDER) && RaceMenuPresetLeaf(pkg)) {
             detail.raceMenuPackage = pkg[@"id"];

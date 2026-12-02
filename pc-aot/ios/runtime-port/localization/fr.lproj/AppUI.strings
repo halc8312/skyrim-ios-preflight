@@ -1,5 +1,21 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-"StorageUtil is prepared for numbers and text per save (None only)." = "StorageUtil est prêt à enregistrer des nombres et du texte pour chaque sauvegarde (uniquement si la cible est None).";
+"PapyrusUtil stopped after an error. New StorageUtil data cannot be saved this session. Keep your earlier saves and restart the app." = "PapyrusUtil s’est arrêté à la suite d’une erreur. Impossible d’enregistrer de nouvelles données StorageUtil pour cette session. Conservez vos sauvegardes précédentes et redémarrez l’app.";
+"StorageUtil supports selected calls for global values (None) and the player. Other NPCs and lists of game objects are unsupported." = "StorageUtil gère certains appels pour les valeurs globales (None) et le personnage du joueur. Les autres personnages et les listes d’objets du jeu ne sont pas pris en charge.";
+"Check PapyrusUtil calls" = "Examiner les appels à PapyrusUtil";
+"Checking scripts and LE archives…" = "Examen des scripts et archives LE…";
+"PapyrusUtil 3.3 · Static calls in this mod’s loose and LE BSA scripts. Overridden scripts may appear. Dependencies and actual use are not checked. Support depends on the arguments and active profile." = "PapyrusUtil 3.3 · Appels statiques dans les scripts de ce mod, hors archive et dans les BSA de LE. Des scripts remplacés peuvent apparaître. Les dépendances et l’utilisation réelle ne sont pas vérifiées. La prise en charge dépend des arguments et du profil actif.";
+"Incomplete check · Some archives, scripts or calls could not be inspected within the limits." = "Examen incomplet · Certaines archives, certains scripts ou appels n’ont pas pu être examinés dans les limites prévues.";
+"No scripts inspected." = "Aucun script examiné.";
+"Scripts inspected · Loose %u · BSA %u" = "Scripts examinés · Hors archive %u · BSA %u";
+"No static calls to StorageUtil, JsonUtil or PapyrusUtil found in the inspected scripts." = "Aucun appel statique à StorageUtil, JsonUtil ou PapyrusUtil trouvé dans les scripts examinés.";
+"Unsupported native function" = "Fonction native non prise en charge";
+"No native match · May be a script function" = "Aucune correspondance native · Fonction de script possible";
+"Not prepared this launch · Name and argument count match" = "Non préparé à ce lancement · Le nom et le nombre d’arguments correspondent";
+"Partial support · Registration requested this launch" = "Prise en charge partielle · Enregistrement demandé à ce lancement";
+"For functions not prepared, check the PapyrusUtil 3.3 switch under MOD features and which mod supplies the scripts. Restart after changes." = "Si des fonctions manquent, vérifiez l’option PapyrusUtil 3.3 dans « Fonctions des mods » et le mod qui fournit les scripts. Redémarrez après modification.";
+"%@.%@ · Arguments %u\n%@" = "%@.%@ · Arguments %u\n%@";
+"StorageUtil is ready for per-save numbers, text and lists of these values. Targets are global (None) or the player." = "StorageUtil est prêt à enregistrer des nombres, du texte et des listes de ces valeurs pour chaque sauvegarde. Les valeurs peuvent être globales (None) ou propres au personnage du joueur.";
+"StorageUtil calls since launch · Global %llu · Player %llu · Lists included %llu · Unverified targets refused %llu" = "Appels à StorageUtil depuis le lancement · Globaux %llu · Personnage %llu · Dont listes %llu · Refusés faute de cible vérifiée %llu";
 "For StorageUtil, select the game text language and restart the app." = "Pour utiliser StorageUtil, choisissez la langue des textes du jeu et relancez l’app.";
 "StorageUtil could not prepare per-save storage at startup." = "Au démarrage, StorageUtil n’a pas pu préparer le stockage des données par sauvegarde.";
 "For per-save values, check that this mod's StorageUtil.pex is present and wins conflicts." = "Pour enregistrer les valeurs par sauvegarde, vérifiez que le fichier StorageUtil.pex de ce mod est présent et prioritaire en cas de conflit.";

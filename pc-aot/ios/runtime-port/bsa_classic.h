@@ -13,6 +13,9 @@ typedef struct SkyrimBsa SkyrimBsa;
 
 /* 0 on success, negative on error (not a version-104 BSA, truncated tables, out of memory). */
 int skyrim_bsa_open(const char *path, SkyrimBsa **out);
+/* Direct regular child of directory, no links. Bound tables, records and
+ * expanded paths before allocating any archive metadata. */
+int skyrim_bsa_open_at_limited(int directory, const char *name, size_t metadata_limit, SkyrimBsa **out);
 void skyrim_bsa_close(SkyrimBsa *a);
 size_t skyrim_bsa_count(const SkyrimBsa *a);
 const char *skyrim_bsa_name(const SkyrimBsa *a, size_t i);

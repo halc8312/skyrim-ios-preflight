@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 #include "bsa_classic.h"
 
 #include <ctype.h>
@@ -54,19 +57,23 @@ void skyrim_bsa_close(SkyrimBsa *a) {
     free(a);
 }
 
-int skyrim_bsa_open(const char *path, SkyrimBsa **out) {
+static int open_archive(int fd, size_t metadata_limit, SkyrimBsa **out) {
     *out = NULL;
+    if (fd < 0) return -2;
     SkyrimBsa *a = calloc(1, sizeof *a);
-    if (!a) return -1;
-    a->fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (a->fd < 0) { free(a); return -2; }
+    if (!a) { close(fd); return -1; }
+    a->fd = fd;
     struct stat st;
     uint8_t h[36];
-    if (fstat(a->fd, &st) || pread_all(a->fd, h, sizeof h, 0) || memcmp(h, "BSA\0", 4) || le32(h + 4) != 104) { skyrim_bsa_close(a); return -3; }
+    if (fstat(a->fd, &st) || !S_ISREG(st.st_mode) || pread_all(a->fd, h, sizeof h, 0) || memcmp(h, "BSA\0", 4) || le32(h + 4) != 104) { skyrim_bsa_close(a); return -3; }
     const uint32_t folder_offset = le32(h + 8), flags = le32(h + 12), nfolders = le32(h + 16), nfiles = le32(h + 20);
     const uint32_t folder_names = le32(h + 24), file_names = le32(h + 28);
     a->flags = flags;
     if (folder_offset != 36 || nfolders > 1000000 || nfiles > 5000000 || !(flags & 1) || !(flags & 2)) { skyrim_bsa_close(a); return -3; }
+    /* Every expanded path may repeat a full byte-length folder prefix. */
+    const uint64_t maximum = sizeof *a + sizeof(Entry) + 1u + (uint64_t)nfolders * 17u +
+        (uint64_t)nfiles * (16u + sizeof(Entry) + UINT8_MAX + 2u) + folder_names + (uint64_t)file_names * 2u;
+    if (maximum > metadata_limit) { skyrim_bsa_close(a); return -4; }
     /* folder records (16 bytes each), then per folder: name (length byte + chars) and its file records (16 bytes each) */
     const size_t table_len = (size_t)nfolders * 16 + (size_t)nfiles * 16 + (size_t)nfolders + folder_names;
     const size_t total = table_len + file_names;
@@ -120,6 +127,23 @@ int skyrim_bsa_open(const char *path, SkyrimBsa **out) {
     if (k != nfiles) { skyrim_bsa_close(a); return -4; }
     *out = a;
     return 0;
+}
+
+int skyrim_bsa_open(const char *path, SkyrimBsa **out) {
+    return open_archive(open(path, O_RDONLY | O_CLOEXEC), SIZE_MAX, out);
+}
+
+int skyrim_bsa_open_at_limited(int directory, const char *name, size_t metadata_limit, SkyrimBsa **out) {
+    *out = NULL;
+    if (directory < 0 || !name || !valid_name_component((const uint8_t *)name, strlen(name))) return -2;
+    const int fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return -2;
+    struct stat parent, child;
+    if (fstat(directory, &parent) || fstat(fd, &child) || child.st_dev != parent.st_dev || child.st_nlink != 1) {
+        close(fd);
+        return -2;
+    }
+    return open_archive(fd, metadata_limit, out);
 }
 
 size_t skyrim_bsa_count(const SkyrimBsa *a) { return a ? a->n : 0; }
