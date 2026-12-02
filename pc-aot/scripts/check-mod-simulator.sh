@@ -87,6 +87,7 @@ required = {"settings","mod-hub-japanese","empty-hub","save-check","zip-imported
             "conflict-files","separate-profile-saves","imported-profile","picker-AuthoredZip.zip",
             "picker-AuthoredFolder","picker-AuthoredInstaller.zip","picker-Trial Two.skyrimios-modlist.json"}
 live = sys.argv[4] == "nexus-live"
+ece = {"ece-slot-preview", "ece-slot-preview-arabic", "ece-feature-arabic"}
 if live:
     required = {"nexus-live-listing"}
 elif sys.argv[4] == "dll-probe":
@@ -94,13 +95,13 @@ elif sys.argv[4] == "dll-probe":
 elif sys.argv[4] == "native-menu":
     required = {"native-menu-compact"}
 elif sys.argv[4] == "ece-presets":
-    required = {"ece-slot-preview", "ece-slot-preview-arabic", "ece-feature-arabic"}
+    required = ece
 elif sys.argv[4] == "enb-preset":
     required = {"enb-preset-archive", "enb-preset-folder", "enb-preset-restart"}
 elif os.environ.get("SKYRIM_IOS_SKSE_DLL_PROBE") == "1":
     required.add("installed-dll-diagnosis")
 if sys.argv[4] == "screens" and os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1":
-    required.update({"additional-save-check", "ece-slot-preview", "ece-slot-preview-arabic"})
+    required.update(ece | {"additional-save-check"})
 if sys.argv[4] == "screens":
     required.update({"settings-language-arabic", "native-menu-compact"})
 captured = set()

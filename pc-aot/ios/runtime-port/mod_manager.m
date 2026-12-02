@@ -3559,6 +3559,8 @@ static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
 @implementation SKFeatures
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = T(@"MOD features", @"MODの機能");
+    if (SKCurrentUILanguage() == SKUIArabic)
+        self.tableView.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
     [self reload];
 }
 - (void)reload {
@@ -3622,6 +3624,7 @@ static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { (void)t; (void)s; return self.found.count ? (NSInteger)self.found.count : 1; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
     (void)t; (void)s;
+    if (self.found.count == 1 && self.found[0].unsignedIntValue == SKYRIM_FEATURE_ECE) return nil;
     return T(@"Detected by file name. File versions appear when available. Switches start off and apply at the next full restart. Enable the MOD's own plugin and files in this profile first.",
              @"ファイル名で検出し、確認できたファイルバージョンを表示します。スイッチは初期状態ではオフで、次回の完全な再起動から反映します。先にこのプロファイルでMODのプラグインとファイルを有効にしてください。");
 }
@@ -3762,6 +3765,7 @@ static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
     preview.lines = @[T(@"Reading presets…", @"プリセットを読み込み中…")];
     preview.footer = T(@"Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged.",
                        @"鼻の高さを標準の範囲（−1〜+1）で表示します。キャラクターの外見やセーブは変更しません。");
+    preview.tableView.semanticContentAttribute = t.semanticContentAttribute;
     [self.navigationController pushViewController:preview animated:YES];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         EcePreviews result = InspectEceSlots(path, YES);
