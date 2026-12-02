@@ -283,12 +283,59 @@ changes before the second pass and on refusal. On success, the second pass
 applies changes to authored geometry and runs the original FaceMorphs and
 menu value stores.
 
-The fixture supplies the geometry and resource receipts at the part call.
-It checks sign ordering and complete admission. The real `f_5A4070` path
-can allocate and replace cached state inside `f_5A3F20`, before the later
-TRI selector. A live preflight still needs a read-only route to the same
-retained geometry and TRI for every participating part. It also needs
-proof that those resources remain valid through the scoped update. The
-existing diagnostic shows only the default female Nord head in one stock
-call. Device comparison still needs an authentic ECE slot and the same
-character before and after applying it on both platforms.
+The fixture supplies geometry and resource identities at the part call.
+The real `f_5A4070` can replace cached state in `f_5A3F20` before it
+selects a TRI record. The experiment below holds references and checks
+the resulting vertex arrays as well.
+
+### ECE 1.59 preset browser and stock nose edit
+
+In the development app, open Settings → MOD → MOD features →
+Enhanced Character Edit. Numbered slots belong to the selected profile.
+The ten known bundled names are read from the deployed
+`Data/meshes/CharacterMakingExtender/Presets` only for the active
+profile. A higher-priority package can replace a file there. Neither a
+filename nor a comment establishes the identity of the character.
+Opening the list never queues an edit, installs a DLL or creates a slot.
+
+The separate PC experiment covers only the standard female Nord nose.
+The request expires when the profile, menu, actor, descriptor, part list,
+starting value, save service or owner thread changes. Cancellation
+consumes the request before dispatch. The owner must keep the live scene
+and selection stable throughout the call.
+
+- Check each selected loose TRI through its file read, successful parse
+  and cache entry construction. Match the ordinary record table for the
+  head, brows and either scar. Eyes and mouth can lack both nose morphs
+  only when the verified table confirms their absence.
+- Retain the shape, base morph buffer and TRI until the final check.
+  Copy positions under short, ordered try-locks. Run the stock slider
+  outside the locks because its resource lookups may block.
+- Rehearse dense and compressed displacements in private buffers.
+  Require a visible head displacement and recheck the selected data
+  before dispatch. Compare both scalar stores and every resulting base
+  vertex. A mismatch after the call is unconfirmed. Reversing a slider
+  can leave rounding differences, so there is no automatic undo or retry.
+
+Run from this directory with the private lift, default Data and released
+presets described above. The tests create temporary files under
+`pc-aot/private`. Without private inputs only the authored cases run.
+
+```sh
+python3 -B -m unittest -v test_ece_geometry_lease test_ece_tri_lease \
+    test_ece_nose_edit test_ece_nose_vertices test_racemenu_apply
+```
+
+The vertex fixture runs the stock slider, finish and NPC change checks.
+It captures the flags at the change-map boundary and passes them to the
+stock FaceMorphs writer and reader. For three released presets it replays
+the restored coefficient on each clean shape. It supplies the scene,
+change map, byte stream and actor refresh. A missing save service or
+suppression by the thread, service or NPC prevents the change notification
+even though the actor refresh still runs.
+
+The app does not link the experimental edit entry point. Before enabling
+it, bind explicit confirmation to one live character menu session, handle
+partial edits safely and observe the accepted change notification for that
+same operation. Real screen refresh, cancellation, full ESS save and reload
+still need an in-game comparison on a copied character.
