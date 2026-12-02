@@ -471,6 +471,26 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 #endif
 
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+- (void)checkECEPresetsInArabic:(BOOL)arabic {
+    NSString *features = arabic ? @"ميزات التعديلات" : @"MODの機能";
+    [[self findRow:features] tap];
+    XCUIElement *ece = self.app.cells[@"mod-ece-preview"];
+    XCTAssertTrue([ece waitForExistenceWithTimeout:8]);
+    XCTAssertEqual(ece.switches.count, 0u);
+    [ece tap];
+    // The signed amount must remain left-to-right even in an Arabic label.
+    NSString *nose = arabic ? @"الخانة 1 · ارتفاع الأنف \u200e-0.250000" : @"スロット1 · 鼻の高さ -0.250000";
+    NSString *unknown = arabic ? @"الخانة 40 · إصدار الإعداد المسبق غير مدعوم"
+                               : @"スロット40 · このバージョンのプリセットには未対応です";
+    XCTAssertTrue([self.app.staticTexts[nose] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(self.app.staticTexts[unknown].exists);
+    [self capture:arabic ? @"ece-slot-preview-arabic" : @"ece-slot-preview"];
+    [self goBackFrom:@"Enhanced Character Edit"];
+    [self goBackFrom:features];
+}
+#endif
+
 - (void)checkAdditionalAppLanguages {
     NSString *languageRow = @"App language";
     for (NSArray<NSString *> *choice in @[
@@ -490,6 +510,11 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
             XCTAssertFalse(CGRectIsNull(valueFrame));
             XCTAssertGreaterThan(CGRectGetMidX(labelFrame), CGRectGetMidX(valueFrame));
             [self capture:@"settings-language-arabic"];
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+            [[self findRow:@"إدارة التعديلات"] tap];
+            [self checkECEPresetsInArabic:YES];
+            [self goBackFrom:@"التعديلات"];
+#endif
         }
         XCTAssertTrue([self findRow:choice[2]].staticTexts[@"English"].exists);
         XCTAssertTrue([self findRow:choice[3]].exists);
@@ -634,16 +659,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self findRow:@"セーブの確認"];
     [self capture:@"mod-hub-japanese"];
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
-    [[self findRow:@"MODの機能"] tap];
-    XCUIElement *ece = self.app.cells[@"mod-ece-preview"];
-    XCTAssertTrue([ece waitForExistenceWithTimeout:8]);
-    XCTAssertEqual(ece.switches.count, 0u);
-    [ece tap];
-    XCTAssertTrue([self.app.staticTexts[@"スロット1 · 鼻の高さ -0.250000"] waitForExistenceWithTimeout:8]);
-    XCTAssertTrue(self.app.staticTexts[@"スロット40 · このバージョンのプリセットには未対応です"].exists);
-    [self capture:@"ece-slot-preview"];
-    [self goBackFrom:@"Enhanced Character Edit"];
-    [self goBackFrom:@"MODの機能"];
+    [self checkECEPresetsInArabic:NO];
     [[self findRow:@"セーブの確認"] tap];
     [[self findRow:@"Authored Save"] tap];
     XCUIElement *japaneseCompanion = self.app.alerts[@"SKSE追加セーブ"];

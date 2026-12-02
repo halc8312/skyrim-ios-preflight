@@ -97,7 +97,7 @@ elif sys.argv[4] == "enb-preset":
 elif os.environ.get("SKYRIM_IOS_SKSE_DLL_PROBE") == "1":
     required.add("installed-dll-diagnosis")
 if sys.argv[4] == "screens" and os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1":
-    required.add("additional-save-check")
+    required.update({"additional-save-check", "ece-slot-preview", "ece-slot-preview-arabic"})
 if sys.argv[4] == "screens":
     required.update({"settings-language-arabic", "native-menu-compact"})
 captured = set()
