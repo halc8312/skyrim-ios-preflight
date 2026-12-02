@@ -89,6 +89,21 @@ static void check_highheel_read(CPU *cpu) {
     M32(STACK) = 0;
 }
 
+#define NOSE(event, a, b, c, d, receipt) \
+    skyrim_ece_nose_app_observe(cpu, SkyrimEceNose##event, a, b, c, d, receipt)
+
+static void cache_nose_tri(CPU *cpu, uint32_t path, uint32_t entry, uint32_t handle, bool discard) {
+    M32(ECE_STREAM + 0x1C) = handle;
+    const uint64_t ticket = NOSE(Parse, path, ECE_STREAM, 0, 0, 0);
+    const uint32_t read_args[] = {handle, BUFFER, 32, BYTES_READ, BYTES_READ + 8};
+    M32(STACK) = 0xA580E2;
+    assert(ticket && invoke(cpu, shim_ReadFile, 5, read_args) == 1 && M32(BYTES_READ) == 32);
+    assert(NOSE(Parsed, 1, 0, 0, 0, ticket));
+    if (discard) NOSE(ParseDone, 0, 0, 0, 0, ticket);
+    NOSE(Constructed, entry, 0, 0, 0, ticket);
+    NOSE(ParseDone, 0, 0, 0, 0, ticket);
+}
+
 static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
     enum { ACTOR = 0x20000, BASE = 0x22000, RACE = 0x24000, MENU = 0x26000, ROWS = 0x28000,
            HEAD = 0x2A000, FACE = 0x2C000, GEOMETRY = 0x2E000, ENTRY = 0x34000, TRI = 0x35000,
@@ -115,9 +130,6 @@ static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
     M32(TRI) = 0x10BE9D4;
     strcpy(GSTR(NOSE_NAME), "NoseUp");
     strcpy(GSTR(RELATIVE_PATH), "Actors\\Character\\Character Assets\\FemaleHeadCharGen.tri");
-#define NOSE(event, a, b, c, d, receipt) \
-    skyrim_ece_nose_app_observe(cpu, SkyrimEceNose##event, a, b, c, d, receipt)
-
     assert(!skyrim_ece_nose_app_observe(NULL, SkyrimEceNoseMenu, 0xA5CE2B, MENU, 0, 0, 0));
     assert(!NOSE(Menu, 0xA5CE2C, MENU, 0, 0, 0));
     for (int idle = 0; idle < 80; ++idle) {
@@ -126,28 +138,55 @@ static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
         NOSE(MenuEnd, 0, 0, 0, 0, 0);
     }
     M32(OTHER_TRI) = 0x10BE9D4;
-    for (int test = 0; test < 9; ++test) {
+    enum { HEAD_LIST = 0x3A000, FACE_TABLE = 0x10BEA8C, CHILDREN = 0x3A100,
+           GEOMETRY_TABLE = 0x1117E6C, MODEL_DATA = 0x3A200, TRI_MODEL_TABLE = 0x10A2E08 };
+    M32(HEAD_LIST) = HEAD;
+    M32(HEAD + 0x20) = NOSE_NAME;  /* Authored non-empty model and node names. */
+    M32(NOSE_NAME - 4) = (uint32_t)strlen(GSTR(NOSE_NAME));
+    M32(HEAD + 0x78) = TRI_MODEL_TABLE;
+    M32(HEAD + 0x7C) = RELATIVE_PATH;
+    M32(RELATIVE_PATH - 4) = (uint32_t)strlen(GSTR(RELATIVE_PATH));
+    M32(HEAD + 0x94) = NOSE_NAME;
+    M32(TRI_MODEL_TABLE + 0x10) = 0x4F8CA0;
+    M32(FACE) = FACE_TABLE;
+    M32(FACE_TABLE + 0x9C) = 0xAAE1D0;
+    M32(FACE + 0xAC) = CHILDREN;
+    M16(FACE + 0xB0) = M16(FACE + 0xB2) = 1;
+    M32(CHILDREN) = GEOMETRY;
+    M32(GEOMETRY) = GEOMETRY_TABLE;
+    M32(GEOMETRY + 8) = NOSE_NAME;
+    M32(GEOMETRY + 0x18) = FACE;
+    M32(GEOMETRY + 0xB0) = MODEL_DATA;
+    M32(GEOMETRY_TABLE + 0x9C) = 0xAAF450;
+    M32(GEOMETRY_TABLE + 0x20) = 0xC707B0;
+
+    enum { WRONG_SHAPE = 9, WRONG_COUNT, CHANGED_COUNT, CHANGED_PATH, CHANGED_CHILD,
+           RETIRED_AT_SELECTOR, REPLACED_TRI, REUSED_PAIR, NESTED_MENU, MISSING_END, NEW_LAUNCH,
+           GOOD_CACHE, GOOD_FRESH };
+    int data = open("Data", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    assert(data >= 0);
+    for (int test = 0; test <= GOOD_FRESH; ++test) {
+        assert(!skyrim_ece_nose_app_observed());
+        M16(MODEL_DATA + 8) = test == WRONG_COUNT ? 995 : 996;
+        M32(HEAD + 0x7C) = RELATIVE_PATH;
+        M32(CHILDREN) = GEOMETRY;
+        const uint32_t actual_geometry = test == WRONG_SHAPE ? GEOMETRY + 4 : GEOMETRY;
         NOSE(Retiring, ENTRY, 0, 0, 0, 0);
         M32(ENTRY + 0x2C) = TRI;
-        if (test >= 5) {
-            M32(ECE_STREAM + 0x1C) = handle;
-            const uint64_t ticket = NOSE(Parse, RELATIVE_PATH, ECE_STREAM, 0, 0, 0);
-            const uint32_t read_args[] = {handle, BUFFER, 32, BYTES_READ, BYTES_READ + 8};
-            M32(STACK) = 0xA580E2;
-            assert(ticket && invoke(cpu, shim_ReadFile, 5, read_args) == 1 && M32(BYTES_READ) == 32);
-            assert(NOSE(Parsed, 1, 0, 0, 0, ticket));
-            if (test == 7) NOSE(ParseDone, 0, 0, 0, 0, ticket);
-            NOSE(Constructed, ENTRY, 0, 0, 0, ticket);
-            NOSE(ParseDone, 0, 0, 0, 0, ticket);
+        if (test >= 5 && test != GOOD_FRESH) {
+            cache_nose_tri(cpu, RELATIVE_PATH, ENTRY, handle, test == 7);
             if (test == 6) NOSE(Retiring, ENTRY, 0, 0, 0, 0);
             if (test == 8) M32(ENTRY + 0x2C) = OTHER_TRI;
         }
         assert(NOSE(Menu, 0xA5CE2B, MENU, 0, 0, 0));
         assert(NOSE(Begin, MENU, BASE, RACE, 0, 0));
         NOSE(Face, 0x885611, MENU, ACTOR, BASE, FACE);
-        assert(NOSE(Head, 0x5A48D2, FACE, HEAD, GEOMETRY, 0));
+        /* Cases 0 and 5 have a real receipt but no layout. A later
+         * event with a layout and no source must not join those logs. */
+        if (test != 0 && test != 5) NOSE(PartLayout, BASE, FACE, HEAD_LIST, 1, 0);
+        assert(NOSE(Head, 0x5A48D2, FACE, HEAD, actual_geometry, 0));
         assert(NOSE(Lookup, RELATIVE_PATH, 0, 0, 0, 0));
-        if (test < 5 && test != 2) {
+        if ((test < 5 && test != 2) || test == GOOD_FRESH) {
             const uint32_t selected = test == 1 ? other : handle;
             M32(ECE_STREAM + 0x1C) = selected;
             const uint64_t legacy = test == 4 ? skyrim_ece_tri_app_begin(cpu, ECE_PATH, ECE_STREAM) : 0;
@@ -162,18 +201,47 @@ static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
             M32(STACK) = 0xA580E2;
             assert(invoke(cpu, shim_ReadFile, 5, read_args) == 1 && M32(BYTES_READ) == 32);
             const bool fresh = NOSE(Parsed, 1, 0, 0, 0, ticket);
-            assert(fresh == (test == 0) && !skyrim_ece_tri_read_pending);
+            assert(fresh == (test == 0 || test == GOOD_FRESH) && !skyrim_ece_tri_read_pending);
             if (legacy) skyrim_ece_tri_app_finish(cpu, legacy, 1);
             if (fresh) NOSE(Constructed, ENTRY, 0, 0, 0, ticket);
             NOSE(ParseDone, 0, 0, 0, 0, ticket);
         }
-        assert((NOSE(LookupEnd, ENTRY, 0, 0, 0, 0) != 0) == (test == 0 || test == 5));
-        assert(NOSE(Morph, M32(ENTRY + 0x2C), GEOMETRY, 0, 0, 0));
+        assert((NOSE(LookupEnd, ENTRY, 0, 0, 0, 0) != 0) == (test == 0 || test == 5 || test >= WRONG_SHAPE));
+        assert(NOSE(Morph, M32(ENTRY + 0x2C), actual_geometry, 0, 0, 0));
+        if (test == CHANGED_COUNT) M16(MODEL_DATA + 8) = 995;
+        if (test == CHANGED_PATH) M32(HEAD + 0x7C) = ECE_PATH;
+        if (test == CHANGED_CHILD) M32(CHILDREN) = 0;
+        if (test == RETIRED_AT_SELECTOR) NOSE(Retiring, ENTRY, 0, 0, 0, 0);
+        if (test == REPLACED_TRI) M32(ENTRY + 0x2C) = OTHER_TRI;
+        if (test == REUSED_PAIR) {
+            /* Another CPU retires and reissues the same two addresses. The
+             * owner still has its earlier lookup, which must be refused. */
+            CPU loader = *cpu;
+            t_cpu = &loader;
+            skyrim_ece_nose_app_observe(&loader, SkyrimEceNoseRetiring, ENTRY, 0, 0, 0, 0);
+            cache_nose_tri(&loader, RELATIVE_PATH, ENTRY, handle, false);
+            t_cpu = cpu;
+        }
         NOSE(MorphRecord, NOSE_NAME, 1, 0, 0, 0);
+        assert(!skyrim_ece_nose_app_observed());
+        if (test == NESTED_MENU) assert(!NOSE(Menu, 0xA5CE2B, MENU, 0, 0, 0));
         NOSE(HeadEnd, 0, 0, 0, 0, 0);
-        NOSE(End, 0, 0, 0, 0, 0);
+        if (test != MISSING_END) NOSE(End, 0, 0, 0, 0, 0);
+        if (test == NEW_LAUNCH) {
+            skyrim_ece_tri_retire();
+            assert(skyrim_ece_tri_configure(data, replay));
+        }
         NOSE(MenuEnd, 0, 0, 0, 0, 0);
+        assert(skyrim_ece_nose_app_observed() == (test == GOOD_CACHE || test == GOOD_FRESH));
+        if (test == GOOD_CACHE) {
+            assert(NOSE(Menu, 0xA5CE2B, MENU, 0, 0, 0));
+            NOSE(MenuEnd, 0, 0, 0, 0, 0);
+            assert(skyrim_ece_nose_app_observed()); /* Historical for this launch. */
+            skyrim_ece_tri_retire();
+            assert(!skyrim_ece_nose_app_observed() && skyrim_ece_tri_configure(data, replay));
+        }
     }
+    close(data);
 #undef NOSE
 }
 
@@ -239,6 +307,7 @@ static void check_ece_read(CPU *cpu, uint32_t handle) {
     check_ece_nose(cpu, handle, other);
     assert(invoke(cpu, shim_CloseHandle, 1, &other) == 1);
     skyrim_ece_tri_retire();
+    assert(!skyrim_ece_nose_app_observed());
     t_cpu = NULL;
     M32(STACK) = 0;
 }

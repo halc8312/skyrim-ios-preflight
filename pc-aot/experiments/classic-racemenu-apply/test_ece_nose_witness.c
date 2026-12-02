@@ -193,7 +193,9 @@ static void check_record(CPU *owner, uint32_t name, uint32_t ordinal) {
     M32(SELECTOR_STACK + 8) = name;
     f_5A7570(&selector);
     assert(selector.r[0] == record_address(ordinal) && selector.r[4] == SELECTOR_STACK + 12);
-    ece_nose_morph_record(true, M32(name), selector.r[0] != 0);
+    /* Supply the current retained pair to the host-side check only while
+     * the original selector has found the real ordinal. */
+    ece_nose_stock_record(M32(name), selector.r[0] != 0, ENTRY, TRI);
     ++selected;
 }
 
@@ -254,6 +256,7 @@ static void test_case(void) {
     assert(result.fresh_tri == (valid_menu && expected_source && kind != OTHER_ENTRY &&
                                 kind != OLD_GEOMETRY && kind != UNVERIFIED_SOURCE && kind != RETIRED));
     assert(result.morph_record == (valid_menu && lookup && kind != OLD_GEOMETRY && kind != WRONG_RECORD));
+    assert(!result.observed_head); /* No selected layout in this call. */
 }
 
 static void test_both_records(bool after_release, bool cached_reference) {
@@ -284,6 +287,7 @@ static void test_both_records(bool after_release, bool cached_reference) {
     assert(ece_nose_menu(0xA5CE2B, MENU));
     assert(ece_nose_begin(MENU, BASE, RACE));
     ece_nose_face(0x885611, MENU, ACTOR, BASE, FACE);
+    ece_nose_parts(BASE, FACE, HEAD_LIST, 1);
     assert(ece_nose_head(0x5A48D2, FACE, HEAD, GEOMETRY));
     original_lookup();
     assert(!apply_calls && M32(ENTRY) == (unsigned)cached_reference && entry_releases == 1);
@@ -301,6 +305,7 @@ static void test_both_records(bool after_release, bool cached_reference) {
     ece_nose_menu_end(true);
     assert(begin_count == 1 && finish_count == 1 && reports == 1);
     assert(result.selected_path && result.fresh_tri == !after_release && result.morph_record == !after_release);
+    assert(result.observed_head == (geometry_vertices == 996 && !after_release));
     assert(selected == (after_release ? 0u : 2u));
     lookup_only = false;
 }
@@ -361,6 +366,7 @@ static void test_stock_layout(bool selected, bool override) {
     ece_nose_end(true);
     ece_nose_menu_end(true);
     assert(reports == 1 && result.layout_checked && result.layout_complete == selected);
+    assert(!result.observed_head); /* No selector in this call. */
 }
 
 int main(int argc, char **argv) {
@@ -416,12 +422,12 @@ int main(int argc, char **argv) {
         down_ordinal = (uint32_t)atoi(argv[2]);
         assert(up_ordinal == 13 && down_ordinal == 12);
     }
+    test_stock_layout(true, true);
+    test_stock_layout(false, true);
+    test_stock_layout(true, false);
     test_both_records(false, false);
     test_both_records(true, false);
     test_both_records(false, true);
-    test_stock_layout(true, false);
-    test_stock_layout(true, true);
-    test_stock_layout(false, true);
     free(MEM);
     return 0;
 }

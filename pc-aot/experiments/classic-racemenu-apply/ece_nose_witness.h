@@ -16,6 +16,8 @@ typedef bool (*EceNoseSourceFinish)(void *context, const struct CPU *cpu, uint64
 typedef struct {
     bool female_nord, head, geometry, selected_path, fresh_tri, morph_record;
     bool layout_checked, layout_complete, cached_tri;
+    /* Local observation from one completed stock call. Never an apply permit. */
+    bool observed_head;
 } EceNoseWitnessReport;
 
 typedef void (*EceNoseReport)(void *context, EceNoseWitnessReport report);
@@ -40,3 +42,6 @@ void ece_nose_constructed(bool fresh, uint32_t entry);
 void ece_nose_retiring(uint32_t entry);
 bool ece_nose_morph(uint32_t tri, uint32_t geometry);
 void ece_nose_morph_record(bool active, uint32_t name, bool matched);
+/* The host has rechecked this lookup's retained source at the original
+ * selector. Supply zeros when unverified. No guest reference is acquired. */
+void ece_nose_stock_record(uint32_t name, bool matched, uint32_t entry, uint32_t tri);

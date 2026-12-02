@@ -4,7 +4,7 @@
 
 enum { MENU_TICK = 0xA5CE2B, MENU_VTABLE = 0x10E7404, NOSE_CALL = 0x885611, HEAD_CALL = 0x5A48D2,
        PLAYER = 0x1B2E8E4, PLAYER_VTABLE = 0x10D201C, NORD = 0x13746, FEMALE_HEAD = 0x51623,
-       RUNTIME_TRI_VTABLE = 0x10BE9D4 };
+       RUNTIME_TRI_VTABLE = 0x10BE9D4, DEFAULT_HEAD_VERTICES = 996 };
 
 typedef struct {
     EceNoseRead read;
@@ -13,6 +13,7 @@ typedef struct {
     EceNoseReport report;
     void *context;
     EceNoseWitnessReport output;
+    EceHeadPart selected;
     uint32_t menu, actor, preview, race, face, geometry, entry, tri, cached_entry, cached_tri;
     bool applying, head, lookup, looked_up, parse_started, morph, invalid;
 } EceWitness;
@@ -56,7 +57,7 @@ static bool same_player(void) {
 }
 
 void ece_nose_witness_disarm(void) {
-    if (!witness.menu) witness = (EceWitness){0};
+    witness = (EceWitness){0}; /* Abort without publishing an incomplete scope. */
 }
 
 bool ece_nose_menu(uint32_t caller, uint32_t menu) {
@@ -71,14 +72,18 @@ bool ece_nose_menu(uint32_t caller, uint32_t menu) {
 }
 
 void ece_nose_menu_end(bool active) {
-    if (!active) return;
+    if (!active || !witness.menu) return;
+    if (witness.applying || witness.head || witness.lookup) witness.output.observed_head = false;
     EceWitness finished = witness;
     witness = (EceWitness){0};
     if (!finished.invalid) finished.report(finished.context, finished.output);
 }
 
 bool ece_nose_begin(uint32_t menu, uint32_t preview, uint32_t descriptor_race) {
+    if (witness.applying) witness.invalid = true;
     if (!witness.menu || witness.menu != menu || witness.applying || witness.output.female_nord) return false;
+    /* Never join a second descriptor to a face from a rejected call. */
+    if (witness.face) return false;
     witness.actor = word(PLAYER, 0);
     witness.preview = preview;
     witness.race = descriptor_race;
@@ -89,7 +94,9 @@ bool ece_nose_begin(uint32_t menu, uint32_t preview, uint32_t descriptor_race) {
 
 void ece_nose_end(bool active) {
     if (!active) return;
+    if (!witness.applying || witness.head || witness.lookup) witness.output.observed_head = false;
     if (!same_player()) witness.output = (EceNoseWitnessReport){0};
+    witness.selected = (EceHeadPart){0};
     witness.applying = false;
 }
 
@@ -99,20 +106,40 @@ void ece_nose_face(uint32_t caller, uint32_t menu, uint32_t actor, uint32_t base
         witness.face = face;
 }
 
+static bool female_head(uint32_t part) {
+    return byte(part, 0x12) == 0x0C && word(part, 0x0C) == FEMALE_HEAD && word(part, 0x3C) == 1;
+}
+
+static bool tri_path(uint32_t path);
+
 void ece_nose_parts(uint32_t base, uint32_t face, uint32_t list, uint32_t count) {
+    /* A subsequent visitor cannot borrow an earlier list's selection. */
+    witness.selected = (EceHeadPart){0};
     if (!witness.applying || witness.output.layout_checked || base != witness.preview ||
         !face || face != witness.face || !same_player()) return;
     EceHeadLayout layout;
     witness.output.layout_checked = true;
     witness.output.layout_complete = ece_head_layout(witness.read, witness.context, face, list, count, &layout) &&
                                      layout.count != 0;
+    if (!witness.output.layout_complete || witness.output.head) return;
+    for (unsigned i = 0; i < layout.count; ++i) {
+        const EceHeadPart part = layout.parts[i];
+        if (!female_head(part.part)) continue;
+        if (witness.selected.part || part.vertices != DEFAULT_HEAD_VERTICES || !tri_path(part.tri_path)) {
+            witness.selected = (EceHeadPart){0};
+            return;
+        }
+        witness.selected = part;
+    }
 }
 
 bool ece_nose_head(uint32_t caller, uint32_t face, uint32_t part, uint32_t geometry) {
+    if (witness.head) witness.invalid = true;
     if (!witness.applying || witness.head || witness.output.head || caller != HEAD_CALL ||
-        !witness.face || face != witness.face || face == geometry ||
-        byte(part, 0x12) != 0x0C || word(part, 0x0C) != FEMALE_HEAD || word(part, 0x3C) != 1)
+        !witness.face || face != witness.face || face == geometry || !female_head(part))
         return false;
+    if (part != witness.selected.part || geometry != witness.selected.geometry)
+        witness.selected = (EceHeadPart){0};
     witness.output.head = witness.head = true;
     witness.output.geometry = geometry != 0;
     witness.geometry = geometry;
@@ -122,6 +149,7 @@ bool ece_nose_head(uint32_t caller, uint32_t face, uint32_t part, uint32_t geome
 void ece_nose_head_end(bool active) {
     if (!active) return;
     witness.head = false;
+    witness.selected = (EceHeadPart){0};
     witness.entry = witness.tri = witness.geometry = witness.cached_entry = witness.cached_tri = 0;
 }
 
@@ -144,8 +172,10 @@ static bool tri_path(uint32_t path) {
 }
 
 bool ece_nose_lookup(uint32_t path) {
+    if (witness.lookup) witness.invalid = true;
     if (!witness.head || !witness.geometry || witness.lookup || witness.looked_up || !tri_path(path))
         return false;
+    if (path != witness.selected.tri_path) witness.selected = (EceHeadPart){0};
     witness.output.selected_path = witness.lookup = witness.looked_up = true;
     return true;
 }
@@ -201,8 +231,26 @@ bool ece_nose_morph(uint32_t tri, uint32_t geometry) {
     return true;
 }
 
+void ece_nose_stock_record(uint32_t name, bool matched, uint32_t entry, uint32_t tri) {
+    if (!witness.morph || !matched ||
+        !(equal_string(name, "NoseUp", false) || equal_string(name, "NoseDown", false))) return;
+    witness.output.morph_record = true;
+    const EceHeadPart *head = &witness.selected;
+    if (!entry || !tri || !head->part || !witness.applying || !witness.head ||
+        witness.invalid || witness.lookup || !same_player()) return;
+    if (!(witness.output.fresh_tri && entry == witness.entry && tri == witness.tri) &&
+        !(witness.output.cached_tri && entry == witness.cached_entry && tri == witness.cached_tri)) return;
+
+    /* Check the same selected part while the stock caller still holds the
+     * geometry and TRI. A complete layout alone does not identify this head. */
+    uint32_t geometry;
+    witness.output.observed_head =
+        female_head(head->part) && word(head->part, 0x7C) == head->tri_path && tri_path(head->tri_path) &&
+        ece_head_geometry(witness.read, witness.context, witness.face, word(head->part, 0x94), &geometry) &&
+        geometry == head->geometry && word(geometry, 0xB0) == head->model_data &&
+        (uint16_t)word(head->model_data, 8) == head->vertices;
+}
+
 void ece_nose_morph_record(bool active, uint32_t name, bool matched) {
-    if (active && matched &&
-        (equal_string(name, "NoseUp", false) || equal_string(name, "NoseDown", false)))
-        witness.output.morph_record = true;
+    if (active) ece_nose_stock_record(name, matched, 0, 0);
 }

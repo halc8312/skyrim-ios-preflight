@@ -31,9 +31,19 @@ static bool allowed;
 static int winner = -1;
 static struct stat identity;
 static atomic_uint reported;
+/* Configuration/retirement bracket the guest threads. Only the historical
+ * boolean crosses to the UI, never a guest address or resource reference. */
+static uint64_t launch;
+static atomic_bool nose_observed;
+static atomic_uint nose_attempts;
 static pthread_mutex_t tri_cache_lock = PTHREAD_MUTEX_INITIALIZER;
-typedef struct { uint32_t entry, tri; } EceCachedTri;
+typedef struct { uint32_t entry, tri; uint64_t serial; } EceCachedTri;
 static EceCachedTri tri_cache[TRI_CACHE_LIMIT];
+static uint64_t next_serial;
+static _Thread_local EceCachedTri selected_tri;
+static _Thread_local uint64_t observer_launch;
+static _Thread_local const struct CPU *nose_owner;
+static _Thread_local bool nose_attempt;
 typedef struct {
     const struct CPU *owner;
     uint64_t ticket;
@@ -48,13 +58,18 @@ static _Thread_local struct {
 } current;
 _Thread_local bool skyrim_ece_tri_read_pending;
 
+bool skyrim_ece_nose_app_observed(void) {
+    return atomic_load_explicit(&nose_observed, memory_order_relaxed);
+}
+
 void skyrim_ece_tri_allow_input(const char *sha256, bool detailed) {
+    if (winner >= 0) skyrim_ece_tri_retire();
     allowed = detailed && sha256 &&
         !strcmp(sha256, "d97eb0cc0ceef0923d2234d42b382c0d033853356528b271bc043542b1f5e605");
 }
 
 bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest) {
-    if (!allowed || winner >= 0) return false;
+    if (!allowed || winner >= 0 || launch == UINT64_MAX) return false;
     int fd = -1;
     if (skyrim_ece_profile_open_female_nord(data, digest, &fd, &identity) != SKYRIM_ECE_PROFILE_MATCH)
         return false;
@@ -63,16 +78,32 @@ bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest) {
         close(fd);
         return false;
     }
+    ++launch;
+    atomic_store_explicit(&nose_attempts, 0, memory_order_relaxed);
     winner = fd;
     return true;
 }
 
 void skyrim_ece_tri_retire(void) {
+    atomic_store_explicit(&nose_observed, false, memory_order_relaxed);
     if (winner >= 0) close(winner);
     winner = -1;
     pthread_mutex_lock(&tri_cache_lock);
     memset(tri_cache, 0, sizeof tri_cache);
     pthread_mutex_unlock(&tri_cache_lock);
+}
+
+/* A reused host thread may have left the previous launch inside a menu
+ * or parse. Drop unfinished scopes, keeping its ticket counter monotonic. */
+static void enter_launch(void) {
+    if (observer_launch == launch) return;
+    ece_nose_witness_disarm();
+    selected_tri = (EceCachedTri){0};
+    parsed_tri = (EceParseProof){0};
+    nose_owner = current.owner = NULL;
+    nose_attempt = skyrim_ece_tri_read_pending = false;
+    current.ticket = 0;
+    observer_launch = launch;
 }
 
 static bool configured_path(uint32_t name, bool relative) {
@@ -129,7 +160,10 @@ static bool record_entry(const struct CPU *cpu, uint64_t ticket, uint32_t entry)
         }
         if (slot == TRI_CACHE_LIMIT && !tri_cache[i].entry) slot = i;
     }
-    if (slot < TRI_CACHE_LIMIT) tri_cache[slot] = (EceCachedTri){entry, tri};
+    if (slot < TRI_CACHE_LIMIT) {
+        tri_cache[slot] = next_serial < UINT64_MAX ?
+            (EceCachedTri){entry, tri, ++next_serial} : (EceCachedTri){0};
+    }
     pthread_mutex_unlock(&tri_cache_lock);
     return true;
 }
@@ -142,24 +176,25 @@ static bool winner_unchanged(void) {
     return same;
 }
 
-static uint32_t verified_cached_tri(uint32_t entry) {
-    const uint32_t tri = entry_tri(entry);
-    if (!tri) return 0;
-    bool verified = false;
+static EceCachedTri verified_cached_tri(uint32_t entry, uint64_t expected_serial) {
+    EceCachedTri result = {0};
+    if (!entry) return result;
     pthread_mutex_lock(&tri_cache_lock);
     for (size_t i = 0; i < TRI_CACHE_LIMIT; ++i) {
-        if (tri_cache[i].entry == entry && tri_cache[i].tri == tri) {
-            verified = true;
+        if (tri_cache[i].entry == entry && (!expected_serial || tri_cache[i].serial == expected_serial) &&
+            tri_cache[i].tri == entry_tri(entry)) {
+            result = tri_cache[i];
             break;
         }
     }
     pthread_mutex_unlock(&tri_cache_lock);
-    return verified && winner_unchanged() ? tri : 0;
+    return result.serial && winner_unchanged() ? result : (EceCachedTri){0};
 }
 
 static uint64_t begin_read(const struct CPU *cpu, uint32_t path, uint32_t stream, bool nose) {
     if (winner < 0 || !MEM || !cpu || cpu != rt_current_cpu() ||
         (!configured_path(path, false) && !(nose && configured_path(path, true)))) return 0;
+    enter_launch();
     if (current.ticket) {
         if (nose) return 0;
         // Preserve the original observation if a direct nose read invokes it.
@@ -203,7 +238,8 @@ static bool same_file(const struct stat *actual) {
 }
 
 void skyrim_ece_tri_app_read(const struct CPU *cpu, uint32_t caller, uint32_t handle, int fd, ssize_t bytes) {
-    if (!skyrim_ece_tri_read_pending || current.owner != cpu || cpu != rt_current_cpu() ||
+    if (winner < 0 || observer_launch != launch || !skyrim_ece_tri_read_pending ||
+        current.owner != cpu || cpu != rt_current_cpu() ||
         caller != LOOSE_READ_RETURN || bytes <= 0 || fd < 0 ||
         word(current.stream) != LOOSE_STREAM || word(current.stream + LOOSE_BACKING_STREAM) ||
         handle != word(current.stream + LOOSE_FILE_HANDLE)) return;
@@ -215,7 +251,7 @@ void skyrim_ece_tri_app_read(const struct CPU *cpu, uint32_t caller, uint32_t ha
 }
 
 static bool finish_read(const struct CPU *cpu, uint64_t ticket, bool nose, unsigned *source) {
-    if (!ticket || current.ticket != ticket || current.nose != nose ||
+    if (winner < 0 || observer_launch != launch || !ticket || current.ticket != ticket || current.nose != nose ||
         cpu != current.owner || cpu != rt_current_cpu()) return false;
     *source = current.source;
     current.ticket = 0;
@@ -238,10 +274,7 @@ void skyrim_ece_tri_app_finish(const struct CPU *cpu, uint64_t ticket, uint8_t p
     errno = saved_errno;
 }
 
-static _Thread_local const struct CPU *nose_owner;
-static _Thread_local bool nose_attempt;
 enum { NOSE_ATTEMPT_LIMIT = 64 };
-static atomic_uint nose_attempts;
 static _Atomic uint64_t nose_reports;
 static atomic_uint layout_reports, cache_reports;
 
@@ -264,6 +297,10 @@ static bool finish_nose_read(void *memory, const struct CPU *cpu, uint64_t recei
 
 static void report_nose(void *memory, EceNoseWitnessReport result) {
     if (memory != MEM || !nose_attempt) return;
+    /* Deduplicated log lines may come from different calls. Publish only
+     * this completed call's selector check, independent of those logs. */
+    if (result.observed_head && winner_unchanged())
+        atomic_store_explicit(&nose_observed, true, memory_order_relaxed);
     if (result.layout_checked) {
         const unsigned bit = 1u << (unsigned)result.layout_complete;
         if (!(atomic_fetch_or_explicit(&layout_reports, bit, memory_order_relaxed) & bit)) {
@@ -303,6 +340,7 @@ static bool claim_nose_attempt(void) {
 uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNotice site, uint32_t first,
                                     uint32_t second, uint32_t third, uint32_t fourth, uint64_t ticket) {
     if (!MEM || winner < 0 || !cpu || rt_current_cpu() != cpu) return 0;
+    enter_launch();
     /* The stock loader can populate the cache before any preview exists. */
     if (site == SkyrimEceNoseParse) {
         const uint64_t source = cpu == nose_owner ? ece_nose_parse(cpu, first, second) :
@@ -350,6 +388,7 @@ uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNo
     switch (site) {
     case SkyrimEceNoseMenuEnd:
         ece_nose_menu_end(true);
+        selected_tri = (EceCachedTri){0};
         nose_owner = NULL;
         nose_attempt = false;
         break;
@@ -362,16 +401,26 @@ uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNo
     case SkyrimEceNoseFace: if (ticket <= UINT32_MAX) ece_nose_face(first, second, third, fourth, (uint32_t)ticket); break;
     case SkyrimEceNosePartLayout: ece_nose_parts(first, second, third, fourth); break;
     case SkyrimEceNoseHead: return ece_nose_head(first, second, third, fourth);
-    case SkyrimEceNoseHeadEnd: ece_nose_head_end(true); break;
+    case SkyrimEceNoseHeadEnd:
+        selected_tri = (EceCachedTri){0};
+        ece_nose_head_end(true);
+        break;
     case SkyrimEceNoseLookup: return ece_nose_lookup(first);
     case SkyrimEceNoseLookupEnd: {
-        const uint32_t tri = verified_cached_tri(first);
-        if (tri) ece_nose_cached(first, tri);
+        selected_tri = verified_cached_tri(first, 0);
+        if (selected_tri.serial) ece_nose_cached(first, selected_tri.tri);
         ece_nose_lookup_end(true, first);
-        return tri != 0;
+        return selected_tri.serial != 0;
     }
     case SkyrimEceNoseMorph: return ece_nose_morph(first, second);
-    case SkyrimEceNoseMorphRecord: ece_nose_morph_record(true, first, second != 0); break;
+    case SkyrimEceNoseMorphRecord: {
+        /* The stock selector still owns the entry. Reuse of both guest
+         * addresses after retirement cannot reuse a constructor serial. */
+        const EceCachedTri live = verified_cached_tri(selected_tri.entry, selected_tri.serial);
+        ece_nose_stock_record(first, second != 0, live.entry, live.tri);
+        selected_tri = (EceCachedTri){0};
+        break;
+    }
     case SkyrimEceNoseMenu: case SkyrimEceNoseParse: case SkyrimEceNoseParsed:
     case SkyrimEceNoseConstructed: case SkyrimEceNoseParseDone: case SkyrimEceNoseRetiring:
         break;

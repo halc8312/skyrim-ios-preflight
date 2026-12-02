@@ -11,6 +11,11 @@ void skyrim_ece_tri_allow_input(const char *sha256, bool detailed);
 bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest);
 void skyrim_ece_tri_retire(void);
 
+/* Historical for this configured launch only. One stock female Nord nose
+ * event matched the default ECE head. It says nothing about any slot or
+ * other head part and must never authorize a change to the character. */
+bool skyrim_ece_nose_app_observed(void);
+
 uint64_t skyrim_ece_tri_app_begin(const struct CPU *cpu, uint32_t path, uint32_t stream);
 void skyrim_ece_tri_app_finish(const struct CPU *cpu, uint64_t ticket, uint8_t parsed);
 uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNotice site, uint32_t first,
