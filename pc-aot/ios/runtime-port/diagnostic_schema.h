@@ -138,6 +138,7 @@ typedef enum SkyrimDiagnosticSettingKey {
     X("IOS_ECE_TRI", "^IOS_ECE_TRI schema=1 (?:source=0 parsed=0|source=[0-2] parsed=1)$") \
     X("IOS_ECE_CACHE", "^IOS_ECE_CACHE schema=1 verified=[01]$") \
     X("IOS_ECE_LAYOUT", "^IOS_ECE_LAYOUT schema=1 complete=[01]$") \
+    X("IOS_ECE_EDIT", "^IOS_ECE_EDIT schema=1 status=(?:[6-9]|1[0-4])$") \
     X("IOS_ECE_NOSE", "^IOS_ECE_NOSE schema=1 female_nord=[01] head=[01] geometry=[01] path=[01] fresh=[01] record=[01]$") \
     X("IOS_CLASSIC_HIGHHEEL_PEX", "^IOS_CLASSIC_HIGHHEEL_PEX schema=1 phase=[01] verified=[01]$") \
     X("IOS_CLASSIC_HIGHHEEL_ASSETS", "^IOS_CLASSIC_HIGHHEEL_ASSETS schema=1 result=[023]$") \

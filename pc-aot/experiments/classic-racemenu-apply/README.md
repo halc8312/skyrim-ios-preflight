@@ -349,3 +349,20 @@ The preset details can show all 18 stock morph coefficients.
 the ECE package when owner inputs are set. `test_ece_nose_length` checks
 the second stock option separately on PC. Only Nose Height is enabled in
 the game trial.
+
+Two additional private-input comparisons run from this directory:
+`test_ece_face_displacement` reads the 18 signed stock fields on the six
+default female Nord parts, including real one-sided entries, compression
+and the FaceMorphs save subrecord. `test_ece_extra_preview` checks the
+author's default human INI, source selection, mesh topology and a unique
+pair of CME morphs. The extra tool computes positions in private buffers;
+it neither executes the ECE DLL nor writes to a game object. Source data
+is supplied by the owner. No vertices, TRI files or presets are bundled.
+
+When the owner sends diagnostics, `IOS_ECE_EDIT` carries only a terminal
+status. 6 means the guest accepted and verified the change, 7 means the
+value already matched, and 8–12 cover refusal, cancellation, timeout,
+collision or retirement. 13–14 indicate an unconfirmed change or cleanup
+failure. The record contains no filename, character value, guest address,
+profile ID or save data. A successful record does not prove what appeared
+on the display or what a real save restored.

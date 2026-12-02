@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * The host test sends borrowed inputs over stdin and consumes previews in
+ * memory. No TRI, game data or generated positions are written to disk. */
+#include "ece_extra_preview.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+static EceExtraBytes receive(void) {
+    uint32_t count;
+    assert(fread(&count, 4, 1, stdin) == 1 && count <= ECE_EXTRA_TRI_LIMIT);
+    uint8_t *buf = count ? malloc(count) : NULL;
+    assert(!count || (buf && fread(buf, 1, count, stdin) == count));
+    return (EceExtraBytes){buf, count};
+}
+
+int main(int argc, char **argv) {
+#ifdef _WIN32
+    assert(_setmode(_fileno(stdin), _O_BINARY) != -1);
+    assert(_setmode(_fileno(stdout), _O_BINARY) != -1);
+#endif
+    assert(argc >= 3 && argc % 2 == 1);
+    EceExtraInput input = {.ini = receive()};
+    for (unsigned i = 0; i < ECE_EXTRA_SOURCES; ++i) input.head[i] = receive();
+    assert(getchar() == EOF);
+    enum { CAP = 3 * ECE_EXTRA_VERTICES };
+    double xyz[CAP + 1], old[CAP + 1];
+    EceExtraInfo info, previous;
+    memset(xyz, 0xA5, sizeof xyz);
+    memset(&info, 0xE7, sizeof info);
+    for (int arg = 1; arg < argc; arg += 2) {
+        unsigned id = (unsigned)strtoul(argv[arg], NULL, 10);
+        double value = strtod(argv[arg + 1], NULL);
+        memcpy(old, xyz, sizeof xyz);
+        memcpy(&previous, &info, sizeof info);
+        EceExtraStatus status = ece_extra_head_preview(&input, id, value, xyz, CAP, &info);
+        printf("%d\n", (int)status);
+        if (status != ECE_EXTRA_OK) {
+            assert(!memcmp(old, xyz, sizeof xyz) && !memcmp(&previous, &info, sizeof info));
+            continue;
+        }
+        const size_t used = 3 * info.vertices;
+        assert(used <= CAP && !memcmp(old + used, xyz + used, (CAP + 1 - used) * sizeof *xyz));
+        printf("%u %u %u %u %s %s %s\n", (unsigned)info.vertices, (unsigned)info.moved,
+               (unsigned)info.left_record, (unsigned)info.right_record, info.label, info.left, info.right);
+        assert(fwrite(xyz, sizeof *xyz, used, stdout) == used);
+        if (arg == 1) {
+            assert(ece_extra_head_preview(&input, id, value, xyz, used - 1, &info) == ECE_EXTRA_LIMIT);
+            assert(ece_extra_head_preview(&input, id, value, xyz, CAP, (EceExtraInfo *)xyz) == ECE_EXTRA_INVALID);
+            assert(ece_extra_head_preview(&input, id, value, (double *)input.head[0].bytes, CAP, &info)
+                   == ECE_EXTRA_INVALID);
+            EceExtraInput invalid = input;
+            invalid.head[0].length = ECE_EXTRA_TRI_LIMIT + 1;
+            assert(ece_extra_head_preview(&invalid, id, value, xyz, CAP, &info) == ECE_EXTRA_LIMIT);
+        }
+    }
+    for (unsigned i = 0; i < ECE_EXTRA_SOURCES; ++i) free((void *)input.head[i].bytes);
+    free((void *)input.ini.bytes);
+    return 0;
+}

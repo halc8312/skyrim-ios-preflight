@@ -31,11 +31,21 @@ BOOL skyrim_diagnostics_valid_pairing(NSDictionary *pairing) {
     if (![pairing isKindOfClass:NSDictionary.class] || pairing.count != 2) return NO;
     NSString *url = pairing[@"endpoint"], *token = pairing[@"token"];
     if (![url isKindOfClass:NSString.class] || !matches(@"[A-Za-z0-9_-]{43,128}", token)) return NO;
+    /* Both are local, signed plist fields. The pairing file cannot choose
+     * another route. Existing builds without the Lab marker keep their path. */
+    NSString *path=@"/skyrim-diagnostics/v1/reports";
+    id channel=[NSBundle.mainBundle objectForInfoDictionaryKey:@"PcDiagnosticsChannel"];
+    if (channel) {
+        if (![channel isEqual:@"ece-lab"] ||
+            ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] isEqual:@"SkyrimIOS Classic Lab"])
+            return NO;
+        path=@"/skyrim-lab-diagnostics/v1/reports";
+    }
     NSURLComponents *parts = [NSURLComponents componentsWithString:url];
     return [parts.scheme isEqualToString:@"https"] && !parts.user && !parts.password &&
         !parts.query && !parts.fragment && !parts.port &&
         matches(@"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.ts\\.net", parts.host) &&
-        [parts.percentEncodedPath isEqualToString:@"/skyrim-diagnostics/v1/reports"] &&
+        [parts.percentEncodedPath isEqualToString:path] &&
         [parts.URL.absoluteString isEqualToString:url];
 }
 static NSArray<NSRegularExpression *> *rules(void) {

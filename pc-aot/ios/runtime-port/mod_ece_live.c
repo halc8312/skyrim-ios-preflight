@@ -144,6 +144,15 @@ static bool active_target(void *ctx,EceNoseTarget *out) {
 static bool report(SkyrimEceReport r) {
     return skyrim_ece_request_report(&live.owner,live.op.ticket,r);
 }
+/* Report only a closed operation. Selection and the retained menu tick
+ * may run concurrently; a later selection cannot supply this result. */
+static void record_end(uint64_t ticket) {
+    SkyrimEceView v=skyrim_ece_request_snapshot();
+    SkyrimEceStatus s=v.serial==ticket ? v.status : SKYRIM_ECE_DROPPED;
+    if (ece_nose_edit_must_discard() && s!=SKYRIM_ECE_CLEANUP_FAILED) s=SKYRIM_ECE_UNCONFIRMED;
+    if (s>=SKYRIM_ECE_APPLIED && s<=SKYRIM_ECE_CLEANUP_FAILED)
+        fprintf(stderr,"IOS_ECE_EDIT schema=1 status=%u\n",(unsigned)s);
+}
 static bool dispatch(CPU *c) {
     uint8_t *bytes=NULL; size_t n=0;
     SkyrimEceChoice check=live.claimed.choice;
@@ -175,12 +184,15 @@ static bool dispatch(CPU *c) {
     EceNoseEditResult r=ece_nose_edit_finish(&edit,true,c,&ops,c);
     live.changed=r==ECE_EDIT_VERIFIED;
     if (live.changed) return report(SKYRIM_ECE_REPORT_GEOMETRY);
+    bool cleanup_failed=false;
     if (r==ECE_EDIT_UNCHANGED || r==ECE_EDIT_REFUSED || r==ECE_EDIT_CANCELLED) {
-        if (!skyrim_ece_trial_finish(launch.profile_fd,live.marker)) { (void)ece_nose_edit_discard(); r=ECE_EDIT_DISCARD_REQUIRED; }
-    } else close(live.marker);  /* keep the on-disk quarantine */
+        cleanup_failed=!skyrim_ece_trial_finish(launch.profile_fd,live.marker);
+    } else cleanup_failed=close(live.marker)!=0;  /* keep the on-disk quarantine */
     live.marked=false;
-    (void)report(r==ECE_EDIT_UNCHANGED?SKYRIM_ECE_REPORT_UNCHANGED:
-                 r==ECE_EDIT_REFUSED || r==ECE_EDIT_CANCELLED?SKYRIM_ECE_REPORT_REFUSED:SKYRIM_ECE_REPORT_CLEANUP_FAILED);
+    if (cleanup_failed) (void)ece_nose_edit_discard();
+    (void)report(cleanup_failed?SKYRIM_ECE_REPORT_CLEANUP_FAILED:
+                 r==ECE_EDIT_UNCHANGED?SKYRIM_ECE_REPORT_UNCHANGED:
+                 r==ECE_EDIT_REFUSED || r==ECE_EDIT_CANCELLED?SKYRIM_ECE_REPORT_REFUSED:SKYRIM_ECE_REPORT_UNCONFIRMED);
     return false;
 }
 static bool finish_marker(void *unused) {
@@ -219,7 +231,9 @@ bool skyrim_ece_live_notify(CPU *c, enum SkyrimEceCommitEvent event, uint32_t m,
         if (!skyrim_ece_menu_descriptors(read_guest,NULL,m,&live.op) ||
             !w32(m,0xCC,&live.rows) || !w32(m,0xE4,&live.row_index) ||
             !w32(live.op.movie,0x30,&live.movie_root) || !w32(live.op.base,0x15C,&live.morphs)) {
-            (void)report(SKYRIM_ECE_REPORT_REFUSED); return false;
+            (void)report(SKYRIM_ECE_REPORT_REFUSED);
+            record_end(live.op.ticket); live.op.ticket=0;
+            return false;
         }
         *op=live.op;
         return true;
@@ -245,7 +259,7 @@ bool skyrim_ece_live_notify(CPU *c, enum SkyrimEceCommitEvent event, uint32_t m,
     bool refused_dispatch=event==SkyrimEceCommitDispatch && !ok;
     if ((event==SkyrimEceCommitFailed || refused_dispatch) && !live.changed) (void)report(SKYRIM_ECE_REPORT_REFUSED);
     if (event==SkyrimEceCommitEnd || event==SkyrimEceCommitFailed || refused_dispatch) {
-        fprintf(stderr,"IOS_ECE_EDIT schema=1 status=%u\n",(unsigned)skyrim_ece_request_snapshot().status);
+        record_end(live.op.ticket);
         if (live.marked) { close(live.marker); live.marked=false; }
         live.op.ticket=0; live.changed=false;
     }

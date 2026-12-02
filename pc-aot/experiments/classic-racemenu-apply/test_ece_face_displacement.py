@@ -1,0 +1,254 @@
+"""Offline stock slider displacement on the six pinned ECE 1.59 female parts.
+
+SKYRIM_TEST_ECE_DEFAULT_DATA enables the full TRI scan. Also set
+SKYRIM_TEST_OWNED_CLASSIC_LIFT to exercise original LE functions. No game
+process, file override, extracted preset or runtime writer is used.
+"""
+# SPDX-License-Identifier: GPL-3.0-only
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from test_ece_nose_vertices import ASSETS, PARTS, ROOT, HERE, PORT, fixture_sources, validate_generation
+from test_mod_archive import ECE_PRESETS
+from test_mod_ece_face_preview import IDS
+from test_mod_ece_profile import MARKERS, SLIDERS
+
+# Bit i denotes signed FaceMorphs option i. Columns are minus, plus.
+# Part order is head, eyes, mouth, brows, left mask, right mask.
+PRESENT = ((0x3ffff, 0x3ffff), (0x20380, 0x20180), (0x13000, 0x13000),
+           (0x2dfeb, 0x3bfff), (0x3ffff, 0x3ffff), (0x3ffff, 0x3ffff))
+# At +/-1 from file positions all dense records move at least one vertex.
+# The packed negative option 11 on both masks is present but has no effect.
+PACKED_MOVES = (*PRESENT[:4], (0x3f7ff, 0x3ffff), (0x3f7ff, 0x3ffff))
+NORD = ECE_PRESETS / "Nordpreset1.slot"
+NORD_PIN = (827, "c8f2b6d6ed0c88a2ec1446e78d735344f86efac4dab05690090496dc0ceddeba")
+# Changed vertex counts after applying the 18 signed rows in stock field
+# order, starting from neutral. Dense first, then compressed.
+NORD_MOVED = ((692, 176, 141, 102, 150, 151), (677, 176, 141, 102, 148, 149))
+
+
+def pinned(root, relative, size, digest):
+    for part in relative.parts:
+        if root.is_symlink():
+            raise ValueError("Linked input directory")
+        root, = [p for p in root.iterdir() if p.name.lower() == part.lower()]
+    if root.is_symlink() or not root.is_file() or root.stat().st_size != size:
+        raise ValueError("Invalid input file")
+    blob = root.read_bytes()
+    if len(blob) != size or hashlib.sha256(blob).hexdigest() != digest:
+        raise ValueError("Expected packaged input")
+    return blob
+
+
+def scan(blob, n, count):
+    """Validate the entire ordinary FRTRI003 table before returning any keys."""
+    offset = 0
+
+    def take(length):
+        nonlocal offset
+        if length > len(blob) - offset:
+            raise ValueError("Truncated TRI")
+        offset += length
+        return blob[offset - length:offset]
+
+    magic, v, faces, q, x, y, uv, flag, m, *tail = struct.unpack("<8s14I", take(64))
+    if (magic != b"FRTRI003" or v != n or not 0 < n <= 996 or m != count or not 0 < m < 176
+            or not faces or not uv or flag != 1 or any((q, x, y, *tail))):
+        raise ValueError("Unsupported TRI header")
+
+    def triangles(bound, stride):
+        points = take(bound * stride)
+        if not all(math.isfinite(x) for x, in struct.iter_unpack("<f", points)):
+            raise ValueError("Nonfinite geometry")
+        if any(i >= bound for i, in struct.iter_unpack("<I", take(faces * 12))):
+            raise ValueError("Invalid triangle index")
+        return points
+
+    base = triangles(n, 12)
+    triangles(uv, 8)
+
+    records = {}
+    for i in range(count):
+        length, = struct.unpack("<I", take(4))
+        if not 1 < length <= 256:
+            raise ValueError("Invalid name length")
+        name = take(length)
+        if name[-1] or any(ch < 32 or ch >= 127 for ch in name[:-1]):
+            raise ValueError("Invalid name")
+        name = name[:-1]
+        record = take(4 + 6 * n)
+        scale, = struct.unpack_from("<f", record)
+        if not math.isfinite(scale) or scale <= 0 or name.lower() in records:
+            raise ValueError("Bad scale or ambiguous key")
+        records[name.lower()] = name, i, record
+    if offset != len(blob):
+        raise ValueError("Unexpected TRI tail")
+    return base, records
+
+
+def lookup(records, name):
+    found = records.get(name.lower())
+    if found is None:
+        return None
+    if found[0] != name:
+        raise ValueError("Interned name spelling uncertain")
+    return found[1:]
+
+
+def masks(signs):
+    return tuple(sum(1 << i for i, pair in enumerate(signs) if pair[j]) for j in range(2))
+
+
+class FaceDisplacementTests(unittest.TestCase):
+    @staticmethod
+    def sample(second=b"Other"):
+        b = bytearray(struct.pack("<8s14I", b"FRTRI003", 3, 1, 0, 0, 0, 3, 1, 2, *([0] * 6)))
+        b.extend(bytes(36 + 12 + 24 + 12))
+        for name in (b"Minus", second):
+            b.extend(struct.pack("<I", len(name) + 1) + name + b"\0" + struct.pack("<f9h", 0.5, *range(9)))
+        return bytes(b)
+
+    def test_each_sign_can_be_absent_independently(self):
+        _, records = scan(self.sample(), 3, 2)
+        self.assertEqual(lookup(records, b"Minus")[0], 0)
+        self.assertIsNone(lookup(records, b"Plus"))
+        self.assertIsNone(lookup(records, b"Missing"))
+        with self.assertRaises(ValueError):
+            lookup(records, b"MINUS")
+        _, records = scan(self.sample(b"Plus"), 3, 2)
+        self.assertEqual(lookup(records, b"Plus")[0], 1)
+
+    def test_damage_is_never_a_missing_sign(self):
+        b = self.sample()
+        bad = [b[:63], b[:-1], b + b"\0", self.sample(b"mINUS"), self.sample(b"a\0b")]
+        for at, value in ((8, 2), (36, 1), (64, 0x7f800000), (100, 3), (112, 0x7fc00000),
+                          (136, 3), (148, 257), (158, 0), (len(b) - 22, 0x7f800000)):
+            bad.append(b[:at] + struct.pack("<I", value) + b[at + 4:])
+        for i, damaged in enumerate(bad):
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                scan(damaged, 3, 2)
+        with tempfile.TemporaryDirectory() as t:
+            path = Path("authored.tri")
+            with self.assertRaises(ValueError):
+                pinned(Path(t), path, len(b), hashlib.sha256(b).hexdigest())
+            (Path(t) / path).write_bytes(b[:-1] + b"\xff")
+            with self.assertRaises(ValueError):
+                pinned(Path(t), path, len(b), hashlib.sha256(b).hexdigest())
+
+    def inputs(self):
+        source = os.environ.get("SKYRIM_TEST_ECE_DEFAULT_DATA")
+        if not source:
+            self.skipTest("Requires the owned ECE 1.59 default package")
+        root = Path(source)
+        ini = pinned(root, SLIDERS, *MARKERS[SLIDERS])
+        names = {}
+        for line in ini.splitlines():
+            f = [v.strip() for v in line.partition(b";")[0].split(b",")]
+            if len(f) == 5 and f[2] == b"200" and f[1].isdigit() and int(f[1]) in IDS:
+                self.assertNotIn(int(f[1]), names)
+                names[int(f[1])] = f[-2:]
+        pairs = [names[i] for i in IDS]
+        self.assertEqual(len({k.lower() for pair in pairs for k in pair}), 36)
+        return root, pairs
+
+    def parts(self, root, pairs):
+        for part, (name, size, digest, (n, count, _, _)) in PARTS.items():
+            base, records = scan(pinned(root, ASSETS / name, size, digest), n, count)
+            signs = [[lookup(records, key) for key in pair] for pair in pairs]
+            self.assertEqual(masks(signs), PRESENT[part - 1], name)
+            yield part, n, count, base, signs
+
+    def test_packaged_signed_records(self):
+        self.assertEqual(len(list(self.parts(*self.inputs()))), 6)
+
+    def addresses(self, root, pairs):
+        state = json.loads((root / "generation.json").read_text(encoding="utf-8"))
+        validate_generation(state)
+        self.assertEqual(state["mode"], "original-guest-bodies")
+        self.assertIs(state["generation_finished"], True)
+        self.assertIs(state["inputs_unchanged"], True)
+        self.assertIs(state["fixed_native_replacements"], False)
+        b = Path(state["candidate"]).read_bytes()
+        self.assertEqual(hashlib.sha256(b).hexdigest(), state["candidate_sha256"])
+        for offset, value in ((0xC76214, -1), (0xC78B04, float.fromhex("0x1.fffffep+127")), (0xD81944, 0.01)):
+            self.assertEqual(b[offset:offset + 4], struct.pack("<f", value))
+        # Fixed offsets for the pinned LE image. The slot preview test
+        # independently resolves these addresses through the PE sections.
+        keys = []
+        for i, pair in enumerate(pairs):
+            kind, a, c = struct.unpack_from("<3I", b, 0xE573A8 + 12 * i)
+            self.assertEqual(kind, 2)
+            for va, name in zip((a, c), pair):
+                at = va - 0x401800
+                self.assertEqual(b[at:at + len(name) + 1], name + b"\0")
+            keys.append((a, c))
+        return keys
+
+    def build(self, stock):
+        cc = shutil.which(os.environ.get("CC", "cc"))
+        if not cc:
+            self.skipTest("Requires a C compiler")
+        private = ROOT / "private"
+        if private.resolve() != private:
+            raise ValueError("Generated sources must stay in private/")
+        private.mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=private, prefix="ece-displacement-")
+        self.addCleanup(temp.cleanup)
+        out = Path(temp.name)
+        (out / "stock.inc").write_bytes(fixture_sources(stock / "gen"))
+        (out / "stock.c").write_text("#include <stock.inc>\n", encoding="ascii")
+        exe = out / ("face.exe" if os.name == "nt" else "face")
+        flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off"]
+        if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
+            flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+            if sys.platform.startswith("linux"):
+                flags += ["-fno-pie", "-no-pie"]
+        subprocess.run([cc, *flags, "-I", PORT, "-isystem", out, "-isystem", stock / "gen",
+                        "-isystem", stock / "source/runtime", out / "stock.c", HERE / "test_ece_face_displacement.c",
+                        HERE / "ece_nose_preview.c", "-DECE_TEST_MORPH_TRANSFER", HERE / "test_face_morph_save.c",
+                        PORT / "mod_ece_slot.c", "-lm", "-o", exe], check=True, timeout=90, cwd=out,
+                       env={**os.environ, "TMPDIR": temp.name})
+        return exe
+
+    def test_original_slider_and_vertex_path(self):
+        owned = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
+        if not owned:
+            self.skipTest("Requires the owned original Classic lift")
+        root, pairs = self.inputs()
+        nord = pinned(root, NORD, *NORD_PIN)
+        stock = Path(owned).resolve()
+        keys = self.addresses(stock, pairs)
+        exe = self.build(stock)
+        for part, n, count, base, signs in self.parts(root, pairs):
+            stream = bytearray(struct.pack("<3I", n, count, len(nord)) + nord)
+            for i, pair in enumerate(signs):
+                stream.extend(struct.pack("<I", IDS[i]))
+                for va, entry in zip(keys[i], pair):
+                    stream.extend(struct.pack("<2I", va, 0 if entry is None else entry[0] + 1))
+                    if entry is not None:
+                        stream.extend(entry[1])
+            stream.extend(base)
+            for packed in (0, 1):
+                with self.subTest(part=part, packed=packed):
+                    result = subprocess.run([exe, str(packed)], input=stream, capture_output=True,
+                                            cwd=exe.parent, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+                    counts = [int(x) for x in result.stdout.split()]
+                    self.assertEqual(len(counts), 37)
+                    self.assertTrue(all(0 <= v <= n for v in counts))
+                    active = masks(list(zip(counts[0:36:2], counts[1:36:2])))
+                    self.assertEqual(active, (PACKED_MOVES if packed else PRESENT)[part - 1])
+                    self.assertEqual(counts[-1], NORD_MOVED[packed][part - 1])
+
+
+if __name__ == "__main__":
+    unittest.main()

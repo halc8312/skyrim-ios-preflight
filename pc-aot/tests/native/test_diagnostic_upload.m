@@ -10,6 +10,7 @@
 #import "../../ios/runtime-port/diagnostic_upload.h"
 
 static NSDictionary *fixturePairing;
+static NSString *fixtureDisplayName, *fixtureChannel;
 static NSLock *requestLock;
 static NSMutableArray<NSDictionary *> *requests;
 static atomic_int responseMode;
@@ -27,6 +28,8 @@ static atomic_int responseMode;
 @implementation NSBundle (DiagnosticFixture)
 - (id)fixture_infoForKey:(NSString *)key {
     if ([key isEqualToString:@"PcDiagnostics"]) return fixturePairing;
+    if ([key isEqualToString:@"PcDiagnosticsChannel"]) return fixtureChannel;
+    if ([key isEqualToString:@"CFBundleDisplayName"]) return fixtureDisplayName;
     if ([key isEqualToString:@"CFBundleVersion"]) return @"12";
     return [self objectForInfoDictionaryKey:key];
 }
@@ -161,6 +164,18 @@ static void pairingTests(void) {
         NSDictionary *candidate = @{@"endpoint":url, @"token":token};
         assert(!skyrim_diagnostics_valid_pairing(candidate));
     }
+    NSDictionary *lab=@{@"endpoint":@"https://fixture.tail0.ts.net/skyrim-lab-diagnostics/v1/reports", @"token":token};
+    assert(!skyrim_diagnostics_valid_pairing(lab));
+    fixtureChannel=@"ece-lab"; fixtureDisplayName=@"SkyrimIOS";
+    assert(!skyrim_diagnostics_valid_pairing(lab) && !skyrim_diagnostics_valid_pairing(fixturePairing));
+    fixtureDisplayName=@"SkyrimIOS Classic Lab";
+    assert(skyrim_diagnostics_valid_pairing(lab) && !skyrim_diagnostics_valid_pairing(fixturePairing));
+    for (NSString *bad in badEndpoints) {
+        NSString *alternate=[bad stringByReplacingOccurrencesOfString:@"skyrim-diagnostics" withString:@"skyrim-lab-diagnostics"];
+        assert(!skyrim_diagnostics_valid_pairing(@{@"endpoint":alternate,@"token":token}));
+    }
+    fixtureChannel=@"other"; assert(!skyrim_diagnostics_valid_pairing(lab));
+    fixtureChannel=nil; fixtureDisplayName=nil;
     NSArray *badTokens = @[
         [@"" stringByPaddingToLength:42 withString:@"a" startingAtIndex:0],
         [@"" stringByPaddingToLength:129 withString:@"a" startingAtIndex:0], @"unsafe\nsecret", @42, NSNull.null

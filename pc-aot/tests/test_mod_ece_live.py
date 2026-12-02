@@ -66,7 +66,14 @@ class EceLiveTests(unittest.TestCase):
                 marker = root / "profile/.ece-edit-pending"
                 if case == "existing":
                     marker.touch()
-                subprocess.run([self.driver, sys.executable, case, digest, mode], check=True, timeout=15, cwd=tmp)
+                run=subprocess.run([self.driver, sys.executable, case, digest, mode], check=True, timeout=15,
+                                   cwd=tmp, capture_output=True, text=True)
+                records=[s for s in run.stderr.splitlines() if s.startswith("IOS_ECE_EDIT ")]
+                if mode=="success" or case in ("unchanged","missing","partial"):
+                    expected=6 if mode=="success" else {"unchanged":7,"missing":8,"partial":13}[case]
+                    self.assertEqual(records,[f"IOS_ECE_EDIT schema=1 status={expected}"])
+                for rec in records:
+                    self.assertRegex(rec,r"^IOS_ECE_EDIT schema=1 status=(?:[6-9]|1[0-4])$")
                 self.assertEqual(marker.exists(), mode == "discard" or case == "existing")
                 self.assertEqual(bundled.read_bytes(), SLOT.replace(b"0.75", b"0.750"))
                 if case not in ("missing", "bytes"):
