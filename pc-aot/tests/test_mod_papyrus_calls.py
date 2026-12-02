@@ -69,10 +69,24 @@ int main(int argc, char **argv) {
         self.scripts = self.root / "sCrIpTs"
         self.scripts.mkdir()
 
-    def scan(self):
-        result = subprocess.run([self.binary, self.root], capture_output=True, text=True, check=True, timeout=10)
+    def scan(self, root=None):
+        result = subprocess.run([self.binary, root or self.root], capture_output=True, text=True, check=True, timeout=10)
         counts, *rows = result.stdout.lower().splitlines()
         return counts, sorted(rows)
+
+    def test_directory_access_rejects_a_link_at_either_level(self):
+        parent = self.root / "package"
+        data = parent / "Data"
+        scripts = data / "Scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "test.pex").write_bytes(call("StorageUtil", "TestMatch"))
+        self.assertEqual(self.scan(data), ("1 0 0", ["storageutil.testmatch 2 1 0"]))
+        alias = self.root / "alias"
+        alias.symlink_to(parent, target_is_directory=True)
+        self.assertEqual(self.scan(alias / "Data"), ("0 0 1", []))
+        alias.unlink()
+        alias.symlink_to(data, target_is_directory=True)
+        self.assertEqual(self.scan(alias), ("0 0 1", []))
 
     def test_missing_provider_or_wrapper_never_implies_native_failure(self):
         (self.scripts / "a.PEX").write_bytes(call("StorageUtil", "TestMatch"))

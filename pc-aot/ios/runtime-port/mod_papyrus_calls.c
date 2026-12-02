@@ -26,10 +26,12 @@ typedef struct {
 
 static int directory(const char *path) {
     if (!path || !*path) return -1;
-    int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
+    int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY;
 #ifdef O_NOFOLLOW_ANY
+    // Darwin rejects O_NOFOLLOW_ANY combined with O_NOFOLLOW.
     flags |= O_NOFOLLOW_ANY;
 #else
+    flags |= O_NOFOLLOW;
     char resolved[PATH_MAX];
     if (!realpath(path, resolved) || strcmp(path, resolved)) return -1;
 #endif
