@@ -484,13 +484,15 @@
 "Step %lu of %lu: %@" = "الخطوة %lu من %lu: %@";
 "Step %lu/%lu" = "الخطوة %lu/%lu";
 "Stored ECE slot %u in %@. Your character is unchanged." = "حُفظت خانة ECE رقم %u في %@. لم يتغير مظهر شخصيتك.";
-"View Nose Height from numbered presets (.slot). Applying presets and extra sliders are unavailable." = "يمكنك عرض ارتفاع الأنف في ملفات ‎.slot‎ المرقّمة. لا يمكنك حاليًا تطبيق الإعدادات المسبقة أو استخدام أشرطة التعديل الإضافية.";
+"Check Nose Height in saved slots and bundled presets. Applying presets and extra sliders are unavailable." = "اطّلع على ارتفاع الأنف في الخانات المحفوظة والإعدادات المسبقة المرفقة. تطبيق الإعدادات وأشرطة التعديل الإضافية غير متاحين حاليًا.";
 "Reading presets…" = "جارٍ قراءة الإعدادات المسبقة…";
 "Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged." = "يُعرض ارتفاع الأنف ضمن النطاق القياسي من ‎−1 إلى ‎+1. لن يتغير مظهر الشخصية أو ملفات الحفظ عند عرض إعداد مسبق.";
 "Could not check the presets in this profile." = "تعذّر فحص الإعدادات المسبقة في ملف التعريف هذا.";
 "A female Nord nose adjustment matched the ECE head and shape data during play." = "عند تعديل أنف شخصية نورد أنثى أثناء اللعب، تطابقت بيانات الرأس مع بيانات الشكل في ECE.";
 "No matching female Nord nose adjustment has been observed." = "لم يُرصد بعد تعديل مطابق لأنف شخصية نورد أنثى.";
-"No numbered presets. Import a file such as _1_commonTriRaces.slot (1–40)." = "لا توجد إعدادات مسبقة مرقّمة. استورد ملفًا مثل ‎_1_commonTriRaces.slot‎ بأحد الأرقام من 1 إلى 40.";
+"Could not check the bundled ECE presets." = "تعذّر فحص الإعدادات المسبقة المرفقة مع ECE.";
+"Bundled ECE presets · current launch" = "الإعدادات المسبقة المرفقة مع ECE · ملفات جلسة التشغيل الحالية";
+"Enable ECE 1.59 in this profile and restart to see its bundled presets. You can also import a numbered .slot file (1–40)." = "فعّل ECE 1.59 في ملف التعريف هذا ثم أعد تشغيل التطبيق لرؤية الإعدادات المسبقة المرفقة. يمكنك أيضًا استيراد ملف ‎.slot‎ مرقّم من 1 إلى 40.";
 "Nose Height %.6f" = "ارتفاع الأنف ‎%.6f";
 "No Nose Height value" = "لا توجد قيمة لارتفاع الأنف";
 "Unsupported preset version" = "إصدار الإعداد المسبق غير مدعوم";

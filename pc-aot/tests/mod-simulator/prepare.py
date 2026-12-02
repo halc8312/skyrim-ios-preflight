@@ -149,6 +149,24 @@ def fixtures(directory):
         header = b"# CharacterMakingExtender face data\n# 'uniqueID, value' pair\n"
         (slots / "_1_commonTriRaces.slot").write_bytes(header + b"# version: 2.0\n12, -0.25\n")
         (slots / "_40_commonTriRaces.slot").write_bytes(header + b"# version: 9.0\n12, 0.75\n")
+        # A second profile has only loose presets. The last package wins.
+        state = json.loads((directory / "initial-mod-state.json").read_text(encoding="utf-8"))
+        pid = "ECED0001-0000-4000-8000-000000000001"
+        packages = []
+        for i, value in enumerate((b"0.25", b"-0.75"), 1):
+            mid = f"ECED0002-0000-4000-8000-{i:012d}"
+            package = directory / "EceMods" / mid
+            preset = package / "Data/meshes/CharacterMakingExtender/Presets/Nordpreset1.slot"
+            preset.parent.mkdir(parents=True)
+            preset.write_bytes(header + b"# version: 2.0\n12, " + value + b"\n")
+            (package / "package.json").write_text(json.dumps({
+                "id": mid, "name": f"Face {i}", "files": 1, "bytes": preset.stat().st_size,
+            }), encoding="utf-8")
+            packages.append({"id": mid, "on": True})
+        state["profiles"].append({"id": pid, "name": "ECE Test", "dir": f"Profiles/{pid}",
+                                  "packages": packages, "plugins": []})
+        state["next"] = pid
+        (directory / "ece-mod-state.json").write_text(json.dumps(state), encoding="utf-8")
 
 
 def stable_id(name):
@@ -516,5 +534,14 @@ if __name__ == "__main__":
         assert {p.name for p in source.iterdir()} == {p.name for p in stored.iterdir()}
         saves = stored.parent / "Saves"
         assert {p.name for p in saves.iterdir()} == {"Authored Save.ess", "Authored Save.skse"}
+        launch = json.loads((opts.assets / "ece-mod-state.json").read_text(encoding="utf-8"))
+        trial = launch["profiles"][-1]
+        folder = base / "Profiles" / trial["id"] / "Documents/My Games/Skyrim"
+        assert not any(folder.rglob("*.slot")) and not any(folder.rglob("*.ess"))
+        relative = Path("Data/meshes/CharacterMakingExtender/Presets/Nordpreset1.slot")
+        for row in trial["packages"]:
+            expected = (opts.assets / "EceMods" / row["id"] / relative).read_bytes()
+            assert (base / "Mods" / row["id"] / relative).read_bytes() == expected
+        assert (base / "Views" / trial["id"] / relative).read_bytes() == expected
     else:
         verify_enb(opts.container,opts.assets,opts.summary)

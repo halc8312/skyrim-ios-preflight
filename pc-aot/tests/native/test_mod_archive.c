@@ -129,21 +129,28 @@ int main(int argc, char **argv) {
         printf("ece-slot %d %u\n", status, slot);
         return 0;
     }
-    if (!strcmp(argv[1], "ece-list") && argc == 3) {
-        int profile = open(argv[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (!strcmp(argv[1], "ece-bundled-name") && argc == 3) {
+        const char *name = skyrim_mod_ece_bundled_name((unsigned)strtoul(argv[2], NULL, 10));
+        if (name) puts(name);
+        return 0;
+    }
+    if ((!strcmp(argv[1], "ece-list") || !strcmp(argv[1], "ece-bundled-list")) && argc == 3) {
+        int root = open(argv[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         uint64_t mask = UINT64_MAX;
-        int status = skyrim_mod_list_ece_slots(profile, &mask);
-        if (profile >= 0 && close(profile)) return 2;
+        int status = !strcmp(argv[1], "ece-list") ? skyrim_mod_list_ece_slots(root, &mask)
+                                                  : skyrim_mod_list_ece_bundled(root, &mask);
+        if (root >= 0 && close(root)) return 2;
         printf("%d %llu\n", status, (unsigned long long)mask);
         return 0;
     }
-    if (!strcmp(argv[1], "ece-read") && argc == 4) {
-        int profile = open(argv[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        unsigned slot = (unsigned)strtoul(argv[3], NULL, 10);
+    if ((!strcmp(argv[1], "ece-read") || !strcmp(argv[1], "ece-bundled-read")) && argc == 4) {
+        int root = open(argv[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        unsigned id = (unsigned)strtoul(argv[3], NULL, 10);
         uint8_t dummy = 0, *bytes = &dummy;
         size_t size = 42;
-        int status = skyrim_mod_read_ece_slot(profile, slot, &bytes, &size);
-        if (profile >= 0 && close(profile)) return 2;
+        int status = !strcmp(argv[1], "ece-read") ? skyrim_mod_read_ece_slot(root, id, &bytes, &size)
+                                                  : skyrim_mod_read_ece_bundled(root, id, &bytes, &size);
+        if (root >= 0 && close(root)) return 2;
         if (status ? (bytes || size) : (!bytes || !size)) return 2;
         printf("%d\n", status);
         if (!status && fwrite(bytes, 1, size, stdout) != size) return 2;

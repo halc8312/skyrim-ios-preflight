@@ -15,6 +15,10 @@ from test_directory_index import kernel_file_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = ROOT / "ios/runtime-port"
+ECE_BUNDLED = ("Nordpreset1.slot", "ygNordpreset1.slot", "ygNordpreset2.slot", "BretonPreset1.slot",
+               "DarkElfPreset1.slot", "HighElfPreset1.slot", "ImperialPreset1.slot", "OrcPreset1.slot",
+               "RedguardPreset1.slot", "WoodElfPreset1.slot")
+ECE_PRESETS = Path("meshes/CharacterMakingExtender/Presets")
 
 
 class ModArchiveTests(unittest.TestCase):
@@ -434,14 +438,106 @@ class ModArchiveTests(unittest.TestCase):
         self.assertEqual(list((game / "Data").iterdir()), [])
         self.assertEqual(source.read_bytes(), payload)
 
-    def ece_read(self, profile, slot, env=None):
-        result = subprocess.run([str(self.bin), "ece-read", str(profile), str(slot)], timeout=15,
+    def ece_read(self, root, slot, env=None, *, bundled=False):
+        command = "ece-bundled-read" if bundled else "ece-read"
+        result = subprocess.run([str(self.bin), command, str(root), str(slot)], timeout=15,
                                 env=env, check=True, capture_output=True)
         status, data = result.stdout.split(b"\n", 1)
         return int(status), data
 
-    def ece_list(self, profile, env=None):
-        return tuple(map(int, self.run_driver("ece-list", profile, env=env).split()))
+    def ece_list(self, root, env=None, *, bundled=False):
+        command = "ece-bundled-list" if bundled else "ece-list"
+        return tuple(map(int, self.run_driver(command, root, env=env).split()))
+
+    def test_ece_bundled_inventory_is_ordered_read_only_and_relative_to_deployed_data(self):
+        data = self.dir / "ece-bundled"
+        data.mkdir()
+        self.assertEqual(self.ece_list(data, bundled=True), (errno.ENOENT, 0))
+        self.assertEqual(self.ece_read(data, 0, bundled=True), (errno.ENOENT, b""))
+        self.assertEqual(list(data.iterdir()), [])
+        folder = data / "MESHES/charactermakingextender/pReSeTs"
+        folder.mkdir(parents=True)
+        for name in ("preset.txt", "_1_commonTriRaces.slot", "Nordpreset1.slot.bak", "NordPreset2.slot",
+                     "ygNordpreset3.slot", "WoodElfPreset1.jslot"):
+            (folder / name).write_bytes(b"unrelated")
+        self.assertEqual(self.ece_list(data, bundled=True), (0, 0))
+        for bad in (10, 2**32 - 1):
+            self.assertEqual(self.run_driver("ece-bundled-name", bad), "")
+            self.assertEqual(self.ece_read(data, bad, bundled=True), (errno.EINVAL, b""))
+        for i, name in enumerate(ECE_BUNDLED):
+            self.assertEqual(self.run_driver("ece-bundled-name", i).strip(), name)
+            self.assertEqual(self.ece_read(data, i, bundled=True), (errno.ENOENT, b""))
+            target = folder / name.swapcase()
+            payload = bytes([i, 0, 255, 10])
+            target.write_bytes(payload)
+            before = target.stat()
+            self.assertEqual(self.ece_list(data, bundled=True), (0, (1 << (i + 1)) - 1))
+            self.assertEqual(self.ece_read(data, i, bundled=True), (0, payload))
+            self.assertEqual(target.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(self.ece_list(data), (errno.ENOENT, 0))
+        self.assertEqual([p.name for p in data.iterdir()], ["MESHES"])
+
+    def test_ece_bundled_refuses_unsafe_entries_and_ambiguous_winners(self):
+        data = self.dir / "ece-bundled-safety"
+        folder = data / ECE_PRESETS
+        folder.mkdir(parents=True)
+        outside = self.dir / "outside.slot"
+        outside.write_bytes(b"outside")
+        paths = [folder / name for name in ECE_BUNDLED]
+        paths[0].symlink_to(outside)
+        os.link(outside, paths[1])
+        paths[2].mkdir()
+        paths[3].touch()
+        paths[4].write_bytes(b"x" * (1024 * 1024 + 1))
+        self.assertEqual(self.ece_list(data, bundled=True), (0, 31))
+        for i in range(5):
+            self.assertEqual(self.ece_read(data, i, bundled=True), (errno.EFBIG if i == 4 else errno.EINVAL, b""))
+        self.assertEqual(outside.read_bytes(), b"outside")
+        linked = self.dir / "ece-bundled-link"
+        linked.mkdir()
+        (linked / "meshes").symlink_to(data / "meshes", target_is_directory=True)
+        error, mask = self.ece_list(linked, bundled=True)
+        self.assertNotEqual(error, 0)
+        self.assertEqual(mask, 0)
+        self.assertEqual(self.ece_read(linked, 0, bundled=True), (error, b""))
+        if not (data / "MESHES").exists():
+            paths[5].write_bytes(b"one")
+            (folder / ECE_BUNDLED[5].upper()).write_bytes(b"two")
+            self.assertEqual(self.ece_list(data, bundled=True), (0, 63))
+            self.assertEqual(self.ece_read(data, 5, bundled=True), (errno.EINVAL, b""))
+            (data / "MESHES").mkdir()
+            self.assertEqual(self.ece_list(data, bundled=True), (errno.EINVAL, 0))
+            self.assertEqual(self.ece_read(data, 9, bundled=True), (errno.EINVAL, b""))
+
+    def test_ece_bundled_reads_the_winning_package_in_each_view(self):
+        root = self.dir / "ece-preset-views"
+        game, first, second = (root / name for name in ("game", "first", "second"))
+        (game / "Data").mkdir(parents=True)
+        for package in (first, second):
+            folder = package / ECE_PRESETS
+            folder.mkdir(parents=True)
+            (folder / ECE_BUNDLED[2]).write_bytes(package.name.encode())
+        for loser, winner in ((first, second), (second, first)):
+            view = root / (winner.name + "-view")
+            log = self.run_driver("deploy", game, view, view.with_suffix(".tsv"), winner.name, loser, winner)
+            self.assertIn("deploy 0  matches 1", log)
+            self.assertEqual(self.ece_list(view / "Data", bundled=True), (0, 4))
+            self.assertEqual(self.ece_read(view / "Data", 2, bundled=True), (0, winner.name.encode()))
+        self.assertEqual(list((game / "Data").iterdir()), [])
+
+    def test_ece_bundled_owned_data(self):
+        owned = os.environ.get("SKYRIM_TEST_ECE_DEFAULT_DATA")
+        if not owned:
+            self.skipTest("Set SKYRIM_TEST_ECE_DEFAULT_DATA to the private ECE 1.59 00 Main contents.")
+        data = Path(owned)
+        self.assertEqual(self.ece_list(data, bundled=True), (0, 1023))
+        lengths = (827, 2328, 5815, 832, 781, 767, 842, 805, 826, 774)
+        for i, name in enumerate(ECE_BUNDLED):
+            with self.subTest(name=name):
+                status, payload = self.ece_read(data, i, bundled=True)
+                self.assertEqual((status, len(payload)), (0, lengths[i]))
+                original = (data / ECE_PRESETS / name).read_bytes()
+                self.assertEqual(hashlib.sha256(payload).digest(), hashlib.sha256(original).digest())
 
     def test_ece_slot_import_is_private_and_uses_only_the_numbered_slot(self):
         """Verify storage for a compatible ECE runtime without invoking the DLL or game."""
@@ -599,6 +695,15 @@ class ModArchiveTests(unittest.TestCase):
         (folder / "overflow").touch()
         self.assertEqual(self.ece_list(profile), (errno.EOVERFLOW, 0))
         self.assertEqual(self.ece_read(profile, 1), (errno.EOVERFLOW, b""))
+        # A merged meshes directory can exceed the individual preset folder limit.
+        data = self.dir / "ece-many-meshes"
+        data.mkdir()
+        folder.rename(data / "meshes")
+        presets = data / ECE_PRESETS
+        presets.mkdir(parents=True)
+        (presets / ECE_BUNDLED[9]).write_bytes(b"winner")
+        self.assertEqual(self.ece_list(data, bundled=True), (0, 1 << 9))
+        self.assertEqual(self.ece_read(data, 9, bundled=True), (0, b"winner"))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "fault injection uses GNU ld --wrap")
     def test_ece_read_discards_incomplete_or_changed_snapshots(self):

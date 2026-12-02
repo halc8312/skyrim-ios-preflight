@@ -484,13 +484,15 @@
 "Step %lu of %lu: %@" = "Étape %lu sur %lu : %@";
 "Step %lu/%lu" = "Étape %lu/%lu";
 "Stored ECE slot %u in %@. Your character is unchanged." = "Emplacement ECE %u enregistré dans %@. Votre personnage reste inchangé.";
-"View Nose Height from numbered presets (.slot). Applying presets and extra sliders are unavailable." = "Consultez la hauteur du nez des préréglages numérotés (.slot). Leur application et les curseurs supplémentaires sont indisponibles.";
+"Check Nose Height in saved slots and bundled presets. Applying presets and extra sliders are unavailable." = "Consultez la hauteur du nez dans les emplacements sauvegardés et les préréglages fournis. L’application des préréglages et les curseurs supplémentaires sont indisponibles.";
 "Reading presets…" = "Lecture des préréglages…";
 "Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged." = "La hauteur du nez suit l’échelle standard de −1 à +1. Consulter un préréglage ne modifie ni le personnage ni les sauvegardes.";
 "Could not check the presets in this profile." = "Impossible de vérifier les préréglages de ce profil.";
 "A female Nord nose adjustment matched the ECE head and shape data during play." = "Lors du réglage du nez d’une Nordique en jeu, les données de la tête et de la forme ECE correspondaient.";
 "No matching female Nord nose adjustment has been observed." = "Aucun réglage correspondant du nez d’une Nordique n’a été observé.";
-"No numbered presets. Import a file such as _1_commonTriRaces.slot (1–40)." = "Aucun préréglage numéroté. Importez un fichier comme _1_commonTriRaces.slot (1 à 40).";
+"Could not check the bundled ECE presets." = "Impossible de vérifier les préréglages fournis avec ECE.";
+"Bundled ECE presets · current launch" = "Préréglages fournis avec ECE · session en cours";
+"Enable ECE 1.59 in this profile and restart to see its bundled presets. You can also import a numbered .slot file (1–40)." = "Activez ECE 1.59 dans ce profil et redémarrez l’application pour voir les préréglages fournis. Vous pouvez aussi importer un fichier .slot numéroté de 1 à 40.";
 "Nose Height %.6f" = "Hauteur du nez %.6f";
 "No Nose Height value" = "Hauteur du nez absente";
 "Unsupported preset version" = "Version du préréglage non prise en charge";

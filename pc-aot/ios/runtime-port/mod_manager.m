@@ -3537,23 +3537,51 @@ typedef struct {
     float value[40];
 } EcePreviews;
 
-static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
+/* The selected profile can differ from the one actually deployed. Never
+ * fall back to an old Views directory or a shadowed package on disk. */
+static NSString *LaunchedEceView(NSString *pid) {
+    if (![pid isEqual:activeProfile] || !launchPackageIds.count || launchWithoutMods || launchPluginListFailed ||
+        (![pid isEqual:@"default"] && !ValidId(pid))) return nil;
+    return CanonicalSupportPath([[Base() stringByAppendingPathComponent:@"Views"] stringByAppendingPathComponent:pid]);
+}
+
+static EcePreviews InspectEcePresets(NSString *directory, BOOL bundled, BOOL values) {
+    _Static_assert(SKYRIM_ECE_BUNDLED_COUNT <= 40, "preview array capacity");
     EcePreviews result = {0};
+    if (bundled) {
+        if (!directory) return result;  // No deployed view for the selected profile.
+        char data[PATH_MAX];
+        int found = skyrim_plugin_lookup_child_path(directory.fileSystemRepresentation, "Data", data, sizeof data);
+        if (found != 1) { result.error = found < 0 ? errno : ENOENT; return result; }
+        directory = [NSFileManager.defaultManager stringWithFileSystemRepresentation:data length:strlen(data)];
+    }
     int fd = OpenEceProfileDirectory(directory);
     if (fd < 0) { result.error = errno; return result; }
-    result.error = skyrim_mod_list_ece_slots(fd, &result.slots);
-    if (result.error == ENOENT) result.error = 0;  // No slots stored yet.
-    for (unsigned i = 0; values && !result.error && i < 40; ++i) {
+    result.error = bundled ? skyrim_mod_list_ece_bundled(fd, &result.slots) : skyrim_mod_list_ece_slots(fd, &result.slots);
+    if (result.error == ENOENT) result.error = 0;  // Optional preset folder.
+    const unsigned count = bundled ? SKYRIM_ECE_BUNDLED_COUNT : 40;
+    for (unsigned i = 0; values && !result.error && i < count; ++i) {
         if (!(result.slots & (UINT64_C(1) << i))) continue;
         uint8_t *bytes = NULL;
         size_t length = 0;
-        int error = skyrim_mod_read_ece_slot(fd, i + 1, &bytes, &length);
+        int error = bundled ? skyrim_mod_read_ece_bundled(fd, i, &bytes, &length)
+                            : skyrim_mod_read_ece_slot(fd, i + 1, &bytes, &length);
         result.status[i] = error ? SKYRIM_ECE_SLOT_MALFORMED :
             skyrim_ece_slot_stock_nose_height((const char *)bytes, length, &result.value[i]);
         free(bytes);
     }
     close(fd);
     return result;
+}
+
+static NSString *EceValueText(SkyrimEceSlotStatus status, float value) {
+    if (status == SKYRIM_ECE_SLOT_OK)
+        return [NSString stringWithFormat:T(@"Nose Height %.6f", @"鼻の高さ %.6f"), (double)value];
+    if (status == SKYRIM_ECE_SLOT_NO_NOSE_HEIGHT)
+        return T(@"No Nose Height value", @"鼻の高さの値がありません");
+    if (status == SKYRIM_ECE_SLOT_UNSUPPORTED_VERSION)
+        return T(@"Unsupported preset version", @"このバージョンのプリセットには未対応です");
+    return T(@"Could not verify this preset", @"このプリセットを確認できませんでした");
 }
 
 @implementation SKFeatures
@@ -3606,15 +3634,21 @@ static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
 #endif
     self.found = found;
     [self.tableView reloadData];
-    // Numbered slots can be imported without installing an ESP.
+    // A profile or a loose preset package may have no ESP or DLL.
     if (![found containsObject:@(SKYRIM_FEATURE_ECE)]) {
         NSString *path = CanonicalSupportPath(ProfileDir(profile));
         NSString *pid = self.shownProfileID;
+        NSString *view = LaunchedEceView(pid);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            EcePreviews names = InspectEceSlots(path, NO);
-            if (!names.slots || names.error) return;
+            EcePreviews names = InspectEcePresets(path, NO, NO);
+            BOOL numbered = names.slots && !names.error;
+            if (!numbered) {
+                names = InspectEcePresets(view, YES, NO);
+                if (!names.slots || names.error) return;
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (self.found != found || ![SelectedProfile()[@"id"] isEqual:pid]) return;
+                if (self.found != found || ![SelectedProfile()[@"id"] isEqual:pid] ||
+                    (!numbered && ![view isEqual:LaunchedEceView(pid)])) return;
                 self.found = [found arrayByAddingObject:@(SKYRIM_FEATURE_ECE)];
                 [self.tableView reloadData];
             });
@@ -3642,8 +3676,8 @@ static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         c.accessibilityIdentifier = @"mod-ece-preview";
         c.selectionStyle = UITableViewCellSelectionStyleDefault;
-        c.detailTextLabel.text = T(@"View Nose Height from numbered presets (.slot). Applying presets and extra sliders are unavailable.",
-                                   @"番号付きプリセット（.slot）の鼻の高さを表示します。顔への反映と追加スライダーは未対応です。");
+        c.detailTextLabel.text = T(@"Check Nose Height in saved slots and bundled presets. Applying presets and extra sliders are unavailable.",
+                                   @"保存したスロットや同梱プリセットの鼻の高さを確認できます。顔への反映と追加スライダーは未対応です。");
         return c;
     }
 #if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
@@ -3760,6 +3794,7 @@ static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
     NSString *pid = self.shownProfileID;
     if (![SelectedProfile()[@"id"] isEqual:pid]) { [self reload]; return; }
     NSString *path = CanonicalSupportPath(ProfileDir(ProfileById(pid)));
+    NSString *view = LaunchedEceView(pid);
     SKListController *preview = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     preview.title = @"Enhanced Character Edit";
     preview.lines = @[T(@"Reading presets…", @"プリセットを読み込み中…")];
@@ -3768,11 +3803,12 @@ static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
     preview.tableView.semanticContentAttribute = t.semanticContentAttribute;
     [self.navigationController pushViewController:preview animated:YES];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        EcePreviews result = InspectEceSlots(path, YES);
+        EcePreviews result = InspectEcePresets(path, NO, YES);
+        EcePreviews bundled = InspectEcePresets(view, YES, YES);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (preview.navigationController.topViewController != preview) return;
             NSMutableArray<NSString *> *lines = [NSMutableArray array];
-            if (![SelectedProfile()[@"id"] isEqual:pid] || !ProfileById(pid) || result.error) {
+            if (![SelectedProfile()[@"id"] isEqual:pid] || !ProfileById(pid)) {
                 [lines addObject:T(@"Could not check the presets in this profile.", @"このプロファイルのプリセットを確認できませんでした。")];
             } else {
 #ifdef SKYRIM_IOS_MOD_HOOKS
@@ -3784,19 +3820,27 @@ static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
                             @"ノルド女性の鼻を調整した際の形状データはまだ確認できていません。")];
                 }
 #endif
-                if (!result.slots) [lines addObject:T(@"No numbered presets. Import a file such as _1_commonTriRaces.slot (1–40).",
-                                                      @"番号付きプリセットはありません。_1_commonTriRaces.slot のようなファイル（1〜40番）を追加します。")];
-                for (unsigned i = 0; i < 40; ++i) {
+                if (result.error)
+                    [lines addObject:T(@"Could not check the presets in this profile.", @"このプロファイルのプリセットを確認できませんでした。")];
+                for (unsigned i = 0; !result.error && i < 40; ++i) {
                     if (!(result.slots & (UINT64_C(1) << i))) continue;
-                    NSString *value;
-                    if (result.status[i] == SKYRIM_ECE_SLOT_OK)
-                        value = [NSString stringWithFormat:T(@"Nose Height %.6f", @"鼻の高さ %.6f"), (double)result.value[i]];
-                    else if (result.status[i] == SKYRIM_ECE_SLOT_NO_NOSE_HEIGHT)
-                        value = T(@"No Nose Height value", @"鼻の高さの値がありません");
-                    else if (result.status[i] == SKYRIM_ECE_SLOT_UNSUPPORTED_VERSION)
-                        value = T(@"Unsupported preset version", @"このバージョンのプリセットには未対応です");
-                    else value = T(@"Could not verify this preset", @"このプリセットを確認できませんでした");
+                    NSString *value = EceValueText(result.status[i], result.value[i]);
                     [lines addObject:[NSString stringWithFormat:T(@"Slot %u · %@", @"スロット%u · %@"), i + 1, value]];
+                }
+                if (bundled.error || (view && ![view isEqual:LaunchedEceView(pid)])) {
+                    [lines addObject:T(@"Could not check the bundled ECE presets.", @"ECEの同梱プリセットを確認できませんでした。")];
+                } else if (bundled.slots) {
+                    [lines addObject:T(@"Bundled ECE presets · current launch", @"ECE同梱プリセット · 今回の起動で使用中のファイル")];
+                    for (unsigned i = 0; i < SKYRIM_ECE_BUNDLED_COUNT; ++i) {
+                        if (!(bundled.slots & (UINT64_C(1) << i))) continue;
+                        NSString *name = @(skyrim_mod_ece_bundled_name(i));
+                        if (SKCurrentUILanguage() == SKUIArabic)
+                            name = [NSString stringWithFormat:@"\u2066%@\u2069", name];
+                        [lines addObject:[NSString stringWithFormat:@"%@ · %@", name, EceValueText(bundled.status[i], bundled.value[i])]];
+                    }
+                } else if (!result.error && !result.slots) {
+                    [lines addObject:T(@"Enable ECE 1.59 in this profile and restart to see its bundled presets. You can also import a numbered .slot file (1–40).",
+                        @"このプロファイルでECE 1.59を有効にして再起動すると、同梱プリセットを確認できます。番号付きの .slot ファイル（1〜40番）も追加できます。")];
                 }
             }
             preview.lines = lines;

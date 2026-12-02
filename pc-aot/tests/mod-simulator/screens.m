@@ -486,23 +486,50 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
                                : @"スロット40 · このバージョンのプリセットには未対応です";
     XCTAssertTrue([self.app.staticTexts[nose] waitForExistenceWithTimeout:8]);
     XCTAssertTrue(self.app.staticTexts[unknown].exists);
+    XCTAssertFalse([self.app.staticTexts matchingPredicate:
+                    [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"Nordpreset1.slot"]].firstMatch.exists);
     [self capture:arabic ? @"ece-slot-preview-arabic" : @"ece-slot-preview"];
     [self goBackFrom:@"Enhanced Character Edit"];
     [self goBackFrom:features];
 }
 
+- (void)checkBundledECEInArabic:(BOOL)arabic {
+    NSString *features = arabic ? @"ميزات التعديلات" : @"MODの機能";
+    [[self findRow:features] tap];
+    XCUIElement *ece = self.app.cells[@"mod-ece-preview"];
+    XCTAssertTrue([ece waitForExistenceWithTimeout:8]);
+    [ece tap];
+    NSString *expected = arabic ? @"\u2066Nordpreset1.slot\u2069 · ارتفاع الأنف \u200e-0.750000"
+                                : @"Nordpreset1.slot · 鼻の高さ -0.750000";
+    XCTAssertTrue([self.app.staticTexts[expected] waitForExistenceWithTimeout:8]);
+    XCTAssertFalse([self.app.staticTexts matchingPredicate:
+                    [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"0.250000"]].firstMatch.exists);
+    [self capture:arabic ? @"ece-bundled-arabic" : @"ece-bundled-japanese"];
+    [self goBackFrom:@"Enhanced Character Edit"];
+    [self goBackFrom:features];
+}
+
 - (void)testECEPresets {
+    self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-InspectBundledECE"];
     [self.app launch];
     XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:10]);
     [[self findRow:@"App language"] tap];
     [self.app.buttons[@"العربية"] tap];
     [[self findRow:@"إدارة التعديلات"] tap];
+    [self checkBundledECEInArabic:YES];
+    [[self findRow:@"ECE Test"] tap];
+    [[self findRow:@"الافتراضي"] tap];
+    [self goBackFrom:@"ملفات التعريف"];
     [self checkECEPresetsInArabic:YES];
     [self goBackFrom:@"التعديلات"];
     [[self findRow:@"لغة التطبيق"] tap];
     [self.app.buttons[@"日本語"] tap];
     [[self findRow:@"MODの管理"] tap];
     [self checkECEPresetsInArabic:NO];
+    [[self findRow:@"標準"] tap];
+    [[self findRow:@"ECE Test"] tap];
+    [self goBackFrom:@"プロファイル"];
+    [self checkBundledECEInArabic:NO];
     [self goBackFrom:@"MOD"];
 }
 #endif

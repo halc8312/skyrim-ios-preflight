@@ -56,6 +56,15 @@ int skyrim_mod_list_ece_slots(int profile, uint64_t *slots);
 /* Read the unique regular file for slot 1..40, up to SKYRIM_ECE_SLOT_LIMIT.
  * Caller frees the raw bytes. On failure, outputs are NULL and zero. */
 int skyrim_mod_read_ece_slot(int profile, unsigned slot, uint8_t **bytes, size_t *size);
+/* ECE 1.59 named presets under meshes/CharacterMakingExtender/Presets in
+ * the open deployed Data directory. Zero-based indices also identify bits
+ * in the name inventory. The read and error contracts match profile slots.
+ * Names identify candidates only. The winning bytes may have been replaced
+ * by another mod. The name is static, or NULL for an invalid index. */
+#define SKYRIM_ECE_BUNDLED_COUNT 10
+const char *skyrim_mod_ece_bundled_name(unsigned index);
+int skyrim_mod_list_ece_bundled(int data, uint64_t *mask);
+int skyrim_mod_read_ece_bundled(int data, unsigned index, uint8_t **bytes, size_t *size);
 #ifdef __cplusplus
 }
 #endif

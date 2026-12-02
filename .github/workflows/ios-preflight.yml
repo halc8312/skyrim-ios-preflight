@@ -314,7 +314,8 @@ jobs:
               -c "$src" -o "$RUNNER_TEMP/$(basename "$src" .c).o"
           done
           CC=clang PYTHONPATH="tests:$core" python3 -B -m unittest -v \
-            test_mod_ece_part test_mod_ece_profile test_ece_tri_lease test_ece_nose_edit
+            test_mod_ece_part test_mod_ece_profile test_ece_tri_lease test_ece_nose_edit test_ui_language
+          CC=clang PYTHONPATH=tests python3 -B -m unittest -v -k ece_bundled test_mod_archive
       - name: Prepare the pinned simulator dependencies
         working-directory: pc-aot
         run: |

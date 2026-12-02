@@ -484,13 +484,15 @@
 "Step %lu of %lu: %@" = "Paso %lu de %lu: %@";
 "Step %lu/%lu" = "Paso %lu/%lu";
 "Stored ECE slot %u in %@. Your character is unchanged." = "Se guardó la ranura %u de ECE en %@. Tu personaje no ha cambiado.";
-"View Nose Height from numbered presets (.slot). Applying presets and extra sliders are unavailable." = "Consulta la altura de la nariz de los preajustes numerados (.slot). Aún no se pueden aplicar ni usar los controles adicionales.";
+"Check Nose Height in saved slots and bundled presets. Applying presets and extra sliders are unavailable." = "Consulta la altura de la nariz en las ranuras guardadas y los preajustes incluidos. Aún no se pueden aplicar preajustes ni usar los controles adicionales.";
 "Reading presets…" = "Leyendo preajustes…";
 "Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged." = "La altura de la nariz usa el intervalo estándar de −1 a +1. Ver un preajuste no modifica el personaje ni las partidas guardadas.";
 "Could not check the presets in this profile." = "No se pudieron comprobar los preajustes de este perfil.";
 "A female Nord nose adjustment matched the ECE head and shape data during play." = "Al ajustar la nariz de una nórdica durante la partida, coincidieron los datos de la cabeza y la forma de ECE.";
 "No matching female Nord nose adjustment has been observed." = "Aún no se ha detectado un ajuste coincidente de la nariz de una nórdica.";
-"No numbered presets. Import a file such as _1_commonTriRaces.slot (1–40)." = "No hay preajustes numerados. Importa un archivo como _1_commonTriRaces.slot (1–40).";
+"Could not check the bundled ECE presets." = "No se pudieron comprobar los preajustes incluidos con ECE.";
+"Bundled ECE presets · current launch" = "Preajustes incluidos con ECE · sesión actual";
+"Enable ECE 1.59 in this profile and restart to see its bundled presets. You can also import a numbered .slot file (1–40)." = "Activa ECE 1.59 en este perfil y reinicia la aplicación para ver los preajustes incluidos. También puedes importar un archivo .slot numerado del 1 al 40.";
 "Nose Height %.6f" = "Altura de la nariz %.6f";
 "No Nose Height value" = "Falta la altura de la nariz";
 "Unsupported preset version" = "Versión del preajuste no compatible";

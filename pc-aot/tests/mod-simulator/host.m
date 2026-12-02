@@ -225,6 +225,7 @@ static void copyFixture(NSURL *source, NSURL *destination) {
     NSURL *plugins = [profile URLByAppendingPathComponent:@"Documents/Skyrim/plugins.txt"];
     NSURL *baseline = [fixtures URLByAppendingPathComponent:@"initial-plugins.txt"];
     BOOL reimport = [NSProcessInfo.processInfo.arguments containsObject:@"-ReimportAuthoredExport"];
+    BOOL bundledEce = [NSProcessInfo.processInfo.arguments containsObject:@"-InspectBundledECE"];
     BOOL inspectEnb = NO;
 #ifdef SKYRIM_IOS_ENB
     inspectEnb = [NSProcessInfo.processInfo.arguments containsObject:@"-InspectAuthoredEnb"];
@@ -245,7 +246,10 @@ static void copyFixture(NSURL *source, NSURL *destination) {
             [profile URLByAppendingPathComponent:@"Documents/My Games/Skyrim/CME_save"]);
 #endif
         copyFixture(baseline, plugins);
-        copyFixture([fixtures URLByAppendingPathComponent:@"initial-mod-state.json"],
+        if (bundledEce)
+            copyFixture([fixtures URLByAppendingPathComponent:@"EceMods"],
+                [profile.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Mods"]);
+        copyFixture([fixtures URLByAppendingPathComponent:bundledEce ? @"ece-mod-state.json" : @"initial-mod-state.json"],
             [profile.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"mods-state.json"]);
     }
     // Capture the real export for a later picker round trip. This copies only a
@@ -273,8 +277,9 @@ static void copyFixture(NSURL *source, NSURL *destination) {
     if (acquisition != ENOENT || hasInputs)
         [NSException raise:NSInternalInconsistencyException format:@"An ordinary launch obtained Papyrus settings inputs"];
 #endif
-    if ((!reimport && (![view isEqual:game.path] || ![active isEqual:profile.path])) ||
-        (reimport && ([view isEqual:game.path] || [active isEqual:profile.path])) ||
+    BOOL usesView = reimport || bundledEce;
+    if ((!usesView && (![view isEqual:game.path] || ![active isEqual:profile.path])) ||
+        (usesView && ([view isEqual:game.path] || [active isEqual:profile.path])) ||
         ![[NSData dataWithContentsOfURL:plugins] isEqual:[NSData dataWithContentsOfURL:baseline]]) {
         [NSException raise:NSInternalInconsistencyException format:@"Unexpected game, profile or baseline plugin list"];
     }

@@ -95,7 +95,7 @@ elif sys.argv[4] == "dll-probe":
 elif sys.argv[4] == "native-menu":
     required = {"native-menu-compact"}
 elif sys.argv[4] == "ece-presets":
-    required = ece
+    required = ece | {"ece-bundled-arabic", "ece-bundled-japanese"}
 elif sys.argv[4] == "enb-preset":
     required = {"enb-preset-archive", "enb-preset-folder", "enb-preset-restart"}
 elif os.environ.get("SKYRIM_IOS_SKSE_DLL_PROBE") == "1":
