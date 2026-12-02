@@ -10,7 +10,7 @@
 
 /* Include after the runtime's x86.h, which declares CPU. */
 
-enum { CLASSIC_VALUES_FUNCTIONS = 16, CLASSIC_VALUES_DEFAULT_FUNCTIONS = 24,
+enum { CLASSIC_VALUES_FUNCTIONS = 16, CLASSIC_VALUES_DEFAULT_FUNCTIONS = 34,
        CLASSIC_VALUES_ARGS = 4, CLASSIC_VALUES_STRING_BYTES = 512 };
 typedef enum {
     CLASSIC_VALUE_PROVIDER_DEFAULT, CLASSIC_VALUE_PROVIDER_HIGHHEELS,
@@ -57,6 +57,9 @@ typedef struct {
     /* Copy an allowable Form or ObjectReference identity for the current
      * invocation using the appropriate stock type conversion. */
     bool (*copy_form_id)(void *, CPU *, const ClassicValueFrame *, uint32_t value_address, uint32_t *identity);
+    /* StorageUtil globals use a null first Form. Failed conversions of
+     * non-null objects must never be interpreted as global keys. */
+    bool allow_none_form;
     /* Attest the exact frame and its VM-owned storage. The provider keeps
      * this scope alive and exclusively owned until Run returns. */
     bool (*owns_frame)(void *, CPU *, uint64_t epoch, const ClassicValueFrame *);

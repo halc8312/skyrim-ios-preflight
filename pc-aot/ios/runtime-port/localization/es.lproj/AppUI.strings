@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+"StorageUtil is prepared for numbers and text per save (None only)." = "StorageUtil está listo para guardar números y texto por partida (solo con None como destino).";
+"For StorageUtil, select the game text language and restart the app." = "Para usar StorageUtil, elige el idioma de los textos del juego y reinicia la app.";
+"StorageUtil could not prepare per-save storage at startup." = "Al iniciarse, StorageUtil no pudo preparar el almacenamiento por partida.";
+"For per-save values, check that this mod's StorageUtil.pex is present and wins conflicts." = "Para guardar valores por partida, comprueba que el archivo StorageUtil.pex de este mod esté presente y tenga prioridad en caso de conflicto.";
 "Requires a named profile and matching StorageUtil.dll and JsonUtil.pex in one enabled mod. SkyUI is optional." = "Requiere un perfil con nombre y archivos StorageUtil.dll y JsonUtil.pex compatibles en el mismo mod activo. SkyUI es opcional.";
 "Settings functions prepared at startup." = "Las funciones de ajustes se prepararon al iniciar.";
 "PapyrusUtil 3.3 (partial)" = "PapyrusUtil 3.3 (parcial)";

@@ -9,7 +9,13 @@
 #include <string.h>
 #include <time.h>
 
-enum { STORAGE_GET = SKYRIM_PAPYRUSUTIL_FUNCTIONS + 1, STORAGE_SET, UTIL_FIRST };
+enum { STORAGE_GET = SKYRIM_PAPYRUSUTIL_FUNCTIONS + 1, STORAGE_SET,
+#ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
+       UTIL_FIRST = STORAGE_GET + SKSE_GLOBAL_METHOD_LIMIT
+#else
+       UTIL_FIRST
+#endif
+};
 
 /* Types: 2 string, 3 int, 4 float, 5 bool (classic_settings signatures). */
 static const ClassicValueFunction functions[] = {
@@ -31,6 +37,16 @@ static const ClassicValueFunction functions[] = {
     {"StorageUtil", "GetIntValue", STORAGE_GET, 3, 3, {CLASSIC_VALUES_FORM, 2, 3}},
     {"StorageUtil", "SetIntValue", STORAGE_SET, 3, 3, {CLASSIC_VALUES_FORM, 2, 3}},
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
+    {"StorageUtil", "HasIntValue", STORAGE_GET + SKSE_GLOBAL_HAS_INT, 5, 2, {CLASSIC_VALUES_FORM, 2}},
+    {"StorageUtil", "UnsetIntValue", STORAGE_GET + SKSE_GLOBAL_UNSET_INT, 5, 2, {CLASSIC_VALUES_FORM, 2}},
+    {"StorageUtil", "GetFloatValue", STORAGE_GET + SKSE_GLOBAL_GET_FLOAT, 4, 3, {CLASSIC_VALUES_FORM, 2, 4}},
+    {"StorageUtil", "SetFloatValue", STORAGE_GET + SKSE_GLOBAL_SET_FLOAT, 4, 3, {CLASSIC_VALUES_FORM, 2, 4}},
+    {"StorageUtil", "HasFloatValue", STORAGE_GET + SKSE_GLOBAL_HAS_FLOAT, 5, 2, {CLASSIC_VALUES_FORM, 2}},
+    {"StorageUtil", "UnsetFloatValue", STORAGE_GET + SKSE_GLOBAL_UNSET_FLOAT, 5, 2, {CLASSIC_VALUES_FORM, 2}},
+    {"StorageUtil", "GetStringValue", STORAGE_GET + SKSE_GLOBAL_GET_STRING, 2, 3, {CLASSIC_VALUES_FORM, 2, 2}},
+    {"StorageUtil", "SetStringValue", STORAGE_GET + SKSE_GLOBAL_SET_STRING, 2, 3, {CLASSIC_VALUES_FORM, 2, 2}},
+    {"StorageUtil", "HasStringValue", STORAGE_GET + SKSE_GLOBAL_HAS_STRING, 5, 2, {CLASSIC_VALUES_FORM, 2}},
+    {"StorageUtil", "UnsetStringValue", STORAGE_GET + SKSE_GLOBAL_UNSET_STRING, 5, 2, {CLASSIC_VALUES_FORM, 2}},
     {"PapyrusUtil", "GetVersion", UTIL_FIRST + SKSE_UTIL_GET_VERSION, 3, 0, {0}},
     {"PapyrusUtil", "ClampInt", UTIL_FIRST + SKSE_UTIL_CLAMP_INT, 3, 3, {3, 3, 3}},
     {"PapyrusUtil", "ClampFloat", UTIL_FIRST + SKSE_UTIL_CLAMP_FLOAT, 4, 3, {4, 4, 4}},
@@ -46,21 +62,26 @@ static ClassicValueFunction selected[ALL_FUNCTIONS];
 
 static SkyrimPapyrusUtilBackend backend;
 static bool util_enabled;
+static unsigned settings_count;
 static atomic_ullong published, calls, refused_stale, commits, discards, errors;
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
+_Static_assert(SKSE_GLOBAL_GET_INT == 0 && SKSE_GLOBAL_SET_INT == 1 &&
+               UTIL_FIRST - 1 + SKSE_UTIL_METHOD_LIMIT == ALL_FUNCTIONS, "settings method ranges");
 static bool settings_has_util(const SkyrimPapyrusUtilBackend *);
+static bool settings_has_globals(const SkyrimPapyrusUtilBackend *);
 static uint64_t provider_epoch;
 static atomic_uint_fast64_t awaiting_storage_world;
 
-/* Only a selected save load has companion state to resolve. A different VM
- * generation (such as a fresh game) retains its normal startup behavior. */
+/* A load can fail before the observer obtains a ticket. Only the initial
+ * world is known clean without an authenticated restore or reset. */
 void skyrim_papyrusutil_expect_storage(const SkyrimVmScope *scope) {
     uint_fast64_t seen = atomic_load(&awaiting_storage_world);
     while (seen < scope->epoch && !atomic_compare_exchange_weak(&awaiting_storage_world, &seen, scope->epoch)) {}
 }
 
 static bool storage_ready(const SkyrimPapyrusUtilSettings *settings, uint64_t epoch) {
-    return atomic_load(&awaiting_storage_world) != epoch || settings->storage_world == epoch;
+    return epoch && (settings->storage_world == epoch ||
+                     (epoch == 1 && !atomic_load(&awaiting_storage_world)));
 }
 static atomic_uint lantern_reports;
 
@@ -131,9 +152,8 @@ static bool owns_frame(void *context, CPU *c, uint64_t epoch, const ClassicValue
 static bool invoke(void *context, uint64_t epoch, uint32_t function, const ClassicValue *args, size_t count,
                    ClassicValue *result, char *text, size_t capacity) {
     (void)context; (void)epoch;
-    const unsigned supported = backend.copy_form_id ? STORAGE_SET : SKYRIM_PAPYRUSUTIL_FUNCTIONS;
     if (!call.active || call.ticketed || !function ||
-        (function > supported && !(util_enabled && function >= UTIL_FIRST && function <= ALL_FUNCTIONS)))
+        (function > settings_count && !(util_enabled && function >= UTIL_FIRST && function <= ALL_FUNCTIONS)))
         return false;
     atomic_fetch_add_explicit(&calls, 1, memory_order_relaxed);
     uint64_t ticket = 0;
@@ -147,7 +167,7 @@ static bool invoke(void *context, uint64_t epoch, uint32_t function, const Class
 }
 
 static bool commit(void *context, uint64_t epoch, uint32_t function) {
-    (void)context; (void)epoch;
+    (void)context; (void)epoch; (void)function;
     if (!call.active || !call.ticketed) return false;
     if (!skyrim_vm_commit_begin(&call.scope)) {
         /* Reverted since the call began: write neither the result nor the file. */
@@ -162,12 +182,6 @@ static bool commit(void *context, uint64_t epoch, uint32_t function) {
     call.ticketed = false;
     call.committing = true;  /* held until the result is written (finished) */
     atomic_fetch_add_explicit(&commits, 1, memory_order_relaxed);
-#ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
-    if (function == STORAGE_GET || function == STORAGE_SET)
-        call.lantern = function == STORAGE_GET ? SKYRIM_LANTERN_GET : SKYRIM_LANTERN_SET;
-#else
-    (void)function;
-#endif
     return true;
 }
 
@@ -184,7 +198,7 @@ static void finished(void *context, uint64_t epoch) {
     if (call.ticketed) discard(NULL, 0);  /* a path that never reached commit or discard */
     if (call.committing) skyrim_vm_commit_end();
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
-    if (call.lantern) skyrim_papyrusutil_report_lantern(call.lantern, true);
+    if (call.committing && call.lantern) skyrim_papyrusutil_report_lantern(call.lantern, true);
 #endif
     memset(&call, 0, sizeof call);
 }
@@ -193,23 +207,30 @@ int skyrim_papyrusutil_publish(const SkyrimPapyrusUtilBackend *source, uint64_t 
     if (!source || !source->invoke || !source->commit || !source->discard || !source->read_guest
             || !source->copy_string || !values_epoch || backend.invoke) return -1;
     backend = *source;
-    size_t count = backend.copy_form_id ? STORAGE_SET : SKYRIM_PAPYRUSUTIL_FUNCTIONS;
+    bool globals = false;
+#ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
+    globals = settings_has_globals(source);
+#endif
+    settings_count = globals ? UTIL_FIRST - 1 : backend.copy_form_id ? STORAGE_SET : SKYRIM_PAPYRUSUTIL_FUNCTIONS;
+    size_t count = settings_count;
     memcpy(selected, functions, count * sizeof *selected);
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
     util_enabled = settings_has_util(source);
     if (util_enabled) {
-        memcpy(selected + count, functions + STORAGE_SET, SKSE_UTIL_METHOD_LIMIT * sizeof *selected);
+        memcpy(selected + count, functions + UTIL_FIRST - 1, SKSE_UTIL_METHOD_LIMIT * sizeof *selected);
         count += SKSE_UTIL_METHOD_LIMIT;
     }
 #endif
     const ClassicValueRequest request = {
         .epoch = values_epoch, .functions = selected, .count = count,
         .read_guest = read_guest, .copy_string = copy_string,
-        .copy_form_id = backend.copy_form_id ? copy_form_id : NULL, .owns_frame = owns_frame, .invoke = invoke,
+        .copy_form_id = backend.copy_form_id ? copy_form_id : NULL, .allow_none_form = globals,
+        .owns_frame = owns_frame, .invoke = invoke,
         .commit = commit, .discard = discard, .finished = finished, .context = &backend
     };
     if (!skse_classic_values_request(&request)) {
         util_enabled = false;
+        settings_count = 0;
         backend = (SkyrimPapyrusUtilBackend){0};
         atomic_fetch_add_explicit(&errors, 1, memory_order_relaxed);
         return -1;
@@ -308,9 +329,12 @@ static bool bind_wearable_keyword(SkyrimPapyrusUtilSettings *scope, uint64_t wor
 static bool settings_invoke(void *context, unsigned method, const ClassicValue *args, size_t count,
                             ClassicValue *result, char *text, size_t capacity, uint64_t *ticket) {
     SkyrimPapyrusUtilSettings *scope = context;
-    if (method == STORAGE_GET || method == STORAGE_SET) {
-        if (!storage_ready(scope, call.scope.epoch)) return false;
-        if (count != 3 || args[0].type != CLASSIC_VALUES_FORM || scope->keyword_world != call.scope.epoch ||
+    const bool storage = method >= STORAGE_GET && method < UTIL_FIRST;
+    if (storage && (!count || args[0].type != CLASSIC_VALUES_FORM ||
+                    !storage_ready(scope, call.scope.epoch))) return false;
+    if (storage && args[0].bits) {
+        if ((method != STORAGE_GET && method != STORAGE_SET) || count != 3 ||
+            scope->keyword_world != call.scope.epoch ||
             args[0].bits != scope->keyword_id || args[1].type != CLASSIC_VALUES_STRING || !args[1].string ||
             args[2].type != CLASSIC_VALUES_INT) return false;
         const SkseClassicFormSnapshot keyword = {.id = args[0].bits, .type = FORM_KEYWORD,
@@ -321,6 +345,7 @@ static bool settings_invoke(void *context, unsigned method, const ClassicValue *
                 &keyword, args[1].string, strlen(args[1].string) + 1, args[2].bits, scope->uptime_ms,
                 &value, ticket, NULL) != SKSE_SETTINGS_OK) return false;
         *result = (ClassicValue){.type = value.type, .bits = value.bits};
+        call.lantern = method == STORAGE_GET ? SKYRIM_LANTERN_GET : SKYRIM_LANTERN_SET;
         return true;
     }
     SkseClassicScalar scalars[CLASSIC_VALUES_ARGS];
@@ -334,7 +359,12 @@ static bool settings_invoke(void *context, unsigned method, const ClassicValue *
     }
     SkseClassicScalarResult value;
     SkseSettingsStatus status;
-    if (method >= UTIL_FIRST) {
+    if (storage) {
+        scalars[0].type = SKSE_CLASSIC_CATALOG_FORM;
+        status = skse_classic_storage_invoke_global(scope->settings, scope->epoch,
+            (SkseStorageGlobalMethod)(method - STORAGE_GET), scalars, count, scope->uptime_ms,
+            &value, ticket, NULL);
+    } else if (method >= UTIL_FIRST) {
         SkseX86Result trace;
         status = skse_classic_settings_invoke_util(scope->settings, scope->epoch,
             (SkseUtilMethod)(method - UTIL_FIRST), scalars, count, scope->uptime_ms, &value, ticket, &trace);
@@ -349,7 +379,10 @@ static bool settings_invoke(void *context, unsigned method, const ClassicValue *
     *result = (ClassicValue){.type = value.type, .bits = value.type == CLASSIC_VALUES_STRING ? 0 : value.bits};
     if (value.type == CLASSIC_VALUES_STRING) {
         const size_t length = strnlen(value.text, sizeof value.text);
-        if (!text || length >= capacity || length == sizeof value.text) return false;
+        if (!text || length >= capacity || length == sizeof value.text) {
+            skse_classic_settings_discard(scope->settings, scope->epoch, *ticket);
+            return false;
+        }
         memcpy(text, value.text, length + 1);
     }
     return true;
@@ -358,6 +391,11 @@ static bool settings_invoke(void *context, unsigned method, const ClassicValue *
 static bool settings_has_util(const SkyrimPapyrusUtilBackend *source) {
     const SkyrimPapyrusUtilSettings *scope = source->context;
     return source->invoke == settings_invoke && scope && skse_classic_settings_has_util(scope->settings, scope->epoch);
+}
+
+static bool settings_has_globals(const SkyrimPapyrusUtilBackend *source) {
+    const SkyrimPapyrusUtilSettings *scope = source->context;
+    return source->invoke == settings_invoke && scope && skse_classic_storage_has_globals(scope->settings, scope->epoch);
 }
 
 static bool settings_commit(void *context, uint64_t ticket) {
@@ -382,8 +420,9 @@ static bool settings_copy_form(void *context, CPU *c, const ClassicValueFrame *f
 }
 
 void skyrim_papyrusutil_settings_backend(SkyrimPapyrusUtilSettings *scope, SkyrimPapyrusUtilBackend *out) {
+    const bool storage = scope->storage_pex || skse_classic_storage_has_globals(scope->settings, scope->epoch);
     *out = (SkyrimPapyrusUtilBackend){settings_invoke, settings_commit, settings_discard, classic_guest_read,
-                                      classic_guest_copy_string, scope, scope->storage_pex ? settings_copy_form : NULL};
+                                      classic_guest_copy_string, scope, storage ? settings_copy_form : NULL};
 }
 
 typedef struct {
@@ -399,8 +438,13 @@ static bool current_capture(const StorageCapture *capture) {
            current.registry == capture->expected.registry;
 }
 
+unsigned skyrim_papyrusutil_storage_count(void) {
+    if (!atomic_load(&published) || backend.copy_form_id != settings_copy_form) return 0;
+    return settings_count - SKYRIM_PAPYRUSUTIL_FUNCTIONS;
+}
+
 bool skyrim_papyrusutil_needs_initial_catalog(void) {
-    return backend.copy_form_id == settings_copy_form;
+    return skyrim_papyrusutil_storage_count() && ((SkyrimPapyrusUtilSettings *)backend.context)->storage_pex;
 }
 
 static bool bind_initial_catalog(void *context) {
@@ -444,7 +488,7 @@ static bool capture_storage(void *context) {
 
 bool skyrim_papyrusutil_capture_storage(const SkyrimVmScope *scope, const SkseLoadedMod *mods,
                                        size_t count, SksePluginRecordSet **out) {
-    if (!scope || !out || *out || backend.invoke != settings_invoke) return false;
+    if (!scope || !out || *out || !skyrim_papyrusutil_storage_count()) return false;
     StorageCapture capture = {*scope, mods, count, out};
     return skse_classic_values_with_provider(provider_epoch, scope->registry, capture_storage, &capture);
 }
@@ -475,7 +519,7 @@ static bool apply_storage(void *context) {
 
 bool skyrim_papyrusutil_apply_storage(const SkyrimVmScope *scope, const SkseLoadedMod *mods, size_t count,
                                      const SksePluginRecordSet *records, const SkseSerialResolvers *resolvers) {
-    if (!scope || (records && !resolvers) || backend.invoke != settings_invoke) return false;
+    if (!scope || (records && !resolvers) || !skyrim_papyrusutil_storage_count()) return false;
     StorageLoad load = {*scope, mods, count, records, resolvers};
     return skse_classic_values_with_provider(provider_epoch, scope->registry, apply_storage, &load);
 }

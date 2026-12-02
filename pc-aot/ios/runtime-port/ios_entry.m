@@ -149,8 +149,14 @@ static void publish_papyrusutil(void) {
     papyrusutil_scope = (SkyrimPapyrusUtilSettings){
         .settings = settings, .epoch = inputs.epoch, .uptime_ms = inputs.uptime_ms, .game_fd = -1
     };
-    const bool lantern_assets = (pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_FRESH_LOAD) &&
-        wearable_profile_assets(&selected);
+    const bool save_hooks = (pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_FRESH_LOAD) != 0;
+    if (save_hooks && selected.storage_pex_owned) {
+        const SkseSettingsStatus result = skse_classic_storage_enable_globals(settings, inputs.epoch,
+            selected.storage_pex, selected.storage_pex_size);
+        if (result != SKSE_SETTINGS_OK)
+            fprintf(stderr, "IOS_PAPYRUSUTIL_STORAGE skipped=%u\n", (unsigned)result);
+    }
+    const bool lantern_assets = save_hooks && wearable_profile_assets(&selected);
     if (selected.wearable_plugin) skyrim_papyrusutil_report_lantern(SKYRIM_LANTERN_ASSETS, lantern_assets);
     if (lantern_assets) {
         papyrusutil_scope.storage_pex = selected.storage_pex;

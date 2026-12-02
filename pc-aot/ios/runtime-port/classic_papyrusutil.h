@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * PapyrusUtil 3.3 JsonUtil natives during play (plan P3-2). The declarations
  * cover Wearable Lanterns 4.0.2's configuration and startup compatibility
- * check from ebf678e, the selected static Keyword used by StorageUtil,
+ * check from ebf678e, StorageUtil globals and the selected static Keyword,
  * and optional scalar PapyrusUtil calls from the matching package.
  *
  * A call's result and its settings file change are published only in the VM
@@ -52,7 +52,7 @@ typedef struct {
     SkseClassicSettings *settings;
     uint64_t epoch;
     uint32_t uptime_ms;
-    uint8_t *storage_pex;
+    uint8_t *storage_pex; /* Retained only for verified Wearable Lanterns assets. */
     size_t storage_pex_size;
     int game_fd;
     uint64_t keyword_world, storage_world;
@@ -63,6 +63,8 @@ enum SkyrimLanternDiagnostic {
 };
 void skyrim_papyrusutil_report_lantern(enum SkyrimLanternDiagnostic, bool accepted);
 void skyrim_papyrusutil_settings_backend(SkyrimPapyrusUtilSettings *, SkyrimPapyrusUtilBackend *out);
+/* Immutable startup selection. Zero means no provider for save-bound values. */
+unsigned skyrim_papyrusutil_storage_count(void);
 bool skyrim_papyrusutil_needs_initial_catalog(void);
 bool skyrim_papyrusutil_initial_catalog(const SkyrimVmScope *, const SkseLoadedMod *, size_t count);
 void skyrim_papyrusutil_expect_storage(const SkyrimVmScope *);

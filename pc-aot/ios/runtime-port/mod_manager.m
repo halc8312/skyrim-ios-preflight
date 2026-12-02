@@ -954,7 +954,7 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     if (PrepareRaceMenuPreset(profile)) hooked |= 1u << SKYRIM_FEATURE_RACEMENU;
     const BOOL inventoryFit = ![profile[@"inventoryFit"] isEqual:@NO];
     NSString *saveProfile = nil;
-    if (!launchWithoutMods && !launchPluginListFailed && skyrim_mobile_verbose() &&
+    if (!launchWithoutMods && !launchPluginListFailed &&
         [activeProfile isEqual:profile[@"id"]] && ![activeProfile isEqual:@"default"] &&
         FeatureSelected(profile, SKYRIM_FEATURE_PAPYRUSUTIL) && !reasons[SKYRIM_FEATURE_PAPYRUSUTIL])
         saveProfile = ProfileDir(profile);
@@ -3544,6 +3544,23 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
                 : launchPluginListFailed ? T(@"The startup plugin list could not be verified.", @"起動時のプラグイン一覧を確認できませんでした。")
                 : T(@"Settings unavailable this session. Check the profile and both files.", @"今回は設定用の関数を使用できません。プロファイルと両方のファイルを確認してください。");
             status = [status stringByAppendingFormat:@"\n%@", current];
+            if (settingsStaged) {
+                NSString *storage;
+                if (skyrim_save_app_globals_prepared()) {
+                    storage = T(@"StorageUtil is prepared for numbers and text per save (None only).",
+                                @"StorageUtilでセーブごとに数値と文字列を扱う準備ができました（対象がNoneの場合）。");
+                } else if (!skyrim_mobile_classic_text_language()) {
+                    storage = T(@"For StorageUtil, select the game text language and restart the app.",
+                                @"StorageUtilを使うには、ゲームの文字言語を選んでアプリを起動し直してください。");
+                } else if (!(pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_FRESH_LOAD)) {
+                    storage = T(@"StorageUtil could not prepare per-save storage at startup.",
+                                @"起動時にStorageUtilのセーブ別の保存機能を準備できませんでした。");
+                } else {
+                    storage = T(@"For per-save values, check that this mod's StorageUtil.pex is present and wins conflicts.",
+                                @"セーブ別の値を扱うには、このMODのStorageUtil.pexがあり、競合で優先されているか確認してください。");
+                }
+                status = [status stringByAppendingFormat:@"\n%@", storage];
+            }
         }
     } else
 #endif

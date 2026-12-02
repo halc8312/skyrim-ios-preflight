@@ -18,7 +18,7 @@ enum {
     STACK = FIXTURE_ORIGIN + 0x600, RESULT = STACK + 0x2c, BASE = STACK + 0x38,
     STATE = STACK + 0x180, LIST = STACK + 0x1c0, ARGS = STACK + 0x200, FIXTURE_RUN_RETURN = 0xc46e61,
     FILE_TEXT = STACK + 0x300, KEY_TEXT = STACK + 0x380, INPUT_TEXT_BYTES = 128, GUEST_HEAP = FIXTURE_ORIGIN + 0x1000,
-    STRING_POOL = FIXTURE_ORIGIN + 0x3000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 32,
+    STRING_POOL = FIXTURE_ORIGIN + 0x3000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 40,
     FIXTURE_FORM_VALUE = FIXTURE_ORIGIN + 0x10020, FIXTURE_FORM_CLASS = 0x111100, FIXTURE_KEYWORD_CLASS = 0x124800,
     FIXTURE_KEYWORD = 0x128000, FIXTURE_KEYWORD_RECORD = 0x138000,
     FIXTURE_REFERENCE_CLASS = 0x166000, FIXTURE_REFERENCE = 0x167000,
@@ -411,6 +411,96 @@ static uint32_t run_values(uint32_t thunk, uint32_t self, uint32_t registry, uin
 #include "classic_papyrusutil.h"
 uint8_t *MEM = (uint8_t *)memory;
 
+static bool storage_call(SkseStorageGlobalMethod method) {
+    const uint32_t object = objects[1 + SKYRIM_PAPYRUSUTIL_FUNCTIONS + method];
+    assert(M32(M32(object + 0x18) + 4) == FIXTURE_FORM_CLASS);
+    return run_values(M32(M32(object) + RUN_SLOT * 4), object, REGISTRY, RESULT) != 0;
+}
+
+static void check_staged_storage(bool keyword) {
+    static const SkseLoadedMod mods[] = {
+        {(const uint8_t *)"Skyrim.esm", sizeof "Skyrim.esm" - 1, 0, SKSE_LOADED_CLASSIC},
+        {(const uint8_t *)"Update.esm", sizeof "Update.esm" - 1, 1, SKSE_LOADED_CLASSIC},
+        {(const uint8_t *)"Example1.esp", sizeof "Example1.esp" - 1, 2, SKSE_LOADED_CLASSIC},
+        {(const uint8_t *)"Example2.esp", sizeof "Example2.esp" - 1, 3, SKSE_LOADED_CLASSIC},
+        {(const uint8_t *)"Chesko_WearableLantern.esp", sizeof "Chesko_WearableLantern.esp" - 1, 4, SKSE_LOADED_CLASSIC}
+    };
+    size_t count = keyword ? 5 : 4;
+    SkyrimVmScope world;
+    assert(skyrim_vm_scope_current(&world) && world.epoch == 1);
+    assert(skyrim_papyrusutil_needs_initial_catalog() == keyword);
+    if (keyword) assert(skyrim_papyrusutil_initial_catalog(&world, mods, count));
+    form_argument = true;
+    M32(STATE) = LIST;
+    memcpy(GPTR(KEY_TEXT), "fixture_key", sizeof "fixture_key");
+    argument(1, 2, KEY_TEXT);
+    argument(2, 3, 17);
+    /* None is allowed only with a null payload and the explicit None or
+     * registered Form tag. Unknown objects never select the global key. */
+    const uint32_t invalid[][2] = {{0, 1}, {3, 0}, {FIXTURE_KEYWORD_CLASS, 0},
+                                   {FIXTURE_FORM_CLASS | 1, 0}, {FIXTURE_FORM_CLASS, FIXTURE_KEYWORD}};
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        argument(0, invalid[i][0], invalid[i][1]);
+        assert(!storage_call(SKSE_GLOBAL_SET_INT));
+    }
+    argument(0, 0, 0);
+    assert(storage_call(SKSE_GLOBAL_HAS_INT) && !M32(RESULT + 4));
+    assert(storage_call(SKSE_GLOBAL_SET_INT) && M32(RESULT + 4) == 17);
+    argument(0, FIXTURE_FORM_CLASS, 0);
+    assert(storage_call(SKSE_GLOBAL_HAS_INT) && M32(RESULT + 4) == 1);
+    if (keyword) {
+        argument(0, FIXTURE_KEYWORD_CLASS, FIXTURE_KEYWORD);
+        argument(2, 3, 28);
+        assert(storage_call(SKSE_GLOBAL_SET_INT) && M32(RESULT + 4) == 28);
+        assert(!storage_call(SKSE_GLOBAL_UNSET_INT)); /* only get/set for the verified keyword */
+        argument(0, 0, 0);
+    }
+    assert(storage_call(SKSE_GLOBAL_GET_INT) && M32(RESULT + 4) == 17);
+    argument(2, 4, 0x3fc00000);
+    assert(storage_call(SKSE_GLOBAL_SET_FLOAT) && M32(RESULT + 4) == 0x3fc00000);
+    memcpy(GPTR(FILE_TEXT), "value", sizeof "value");
+    argument(2, 2, FILE_TEXT);
+    assert(storage_call(SKSE_GLOBAL_SET_STRING) && !strcmp(GSTR(M32(RESULT + 4)), "value"));
+    SksePluginRecordSet *records = NULL;
+    assert(skyrim_papyrusutil_capture_storage(&world, mods, count, &records) && records);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        /* A missing load ticket on the first pass must still fence off old
+         * values. A confirmed absence resets them. The second load restores. */
+        skyrim_vm_epoch_before_revert(1);
+        assert(skyrim_vm_scope_pending_load(&world));
+        if (pass) skyrim_papyrusutil_expect_storage(&world);
+        skyrim_vm_epoch_after_load(1);
+        SksePluginRecordSet *blocked = NULL;
+        assert(!skyrim_papyrusutil_capture_storage(&world, mods, count, &blocked) && !blocked);
+        assert(!storage_call(SKSE_GLOBAL_HAS_INT));
+        const SkseSerialResolvers resolvers = {0};
+        assert(skyrim_papyrusutil_apply_storage(&world, mods, count, pass ? records : NULL,
+                                               pass ? &resolvers : NULL));
+        assert(storage_call(SKSE_GLOBAL_HAS_INT) && M32(RESULT + 4) == pass);
+    }
+    skse_plugin_record_set_close(records);
+    argument(2, 3, 0);
+    assert(storage_call(SKSE_GLOBAL_GET_INT) && M32(RESULT + 4) == 17);
+    if (keyword) {
+        argument(0, FIXTURE_KEYWORD_CLASS, FIXTURE_KEYWORD);
+        assert(storage_call(SKSE_GLOBAL_GET_INT) && M32(RESULT + 4) == 28);
+        argument(0, 0, 0);
+    }
+    argument(2, 4, 0);
+    assert(storage_call(SKSE_GLOBAL_GET_FLOAT) && M32(RESULT + 4) == 0x3fc00000);
+    memcpy(GPTR(FILE_TEXT), "missing", sizeof "missing");
+    argument(2, 2, FILE_TEXT);
+    assert(storage_call(SKSE_GLOBAL_GET_STRING) && !strcmp(GSTR(M32(RESULT + 4)), "value"));
+    const SkseStorageGlobalMethod has[] = {SKSE_GLOBAL_HAS_INT, SKSE_GLOBAL_HAS_FLOAT, SKSE_GLOBAL_HAS_STRING};
+    const SkseStorageGlobalMethod unset[] = {SKSE_GLOBAL_UNSET_INT, SKSE_GLOBAL_UNSET_FLOAT, SKSE_GLOBAL_UNSET_STRING};
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(storage_call(has[i]) && M32(RESULT + 4) == 1);
+        assert(storage_call(unset[i]) && M32(RESULT + 4) == 1);
+        assert(storage_call(has[i]) && M32(RESULT + 4) == 0);
+    }
+    form_argument = false;
+}
+
 void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool enabled,
                          uint8_t *storage, size_t storage_size) {
     SkyrimPapyrusUtilSettings scope = {.settings = settings, .epoch = epoch, .uptime_ms = 4300,
@@ -421,7 +511,18 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
     register_functions();
     skyrim_vm_epoch_registered(REGISTRY);
     check_builtin();
-    assert(registrations == 1u + SKYRIM_PAPYRUSUTIL_FUNCTIONS + (storage ? 2u : 0u) + enabled * SKSE_UTIL_METHOD_LIMIT);
+    const bool globals = skse_classic_storage_has_globals(settings, epoch);
+    const unsigned storage_count = globals ? SKSE_GLOBAL_METHOD_LIMIT : storage ? 2u : 0u;
+    assert(skyrim_papyrusutil_storage_count() == storage_count);
+    if (!storage_count) {
+        SkyrimVmScope world;
+        assert(skyrim_vm_scope_current(&world));
+        const SkseLoadedMod base = {(const uint8_t *)"Skyrim.esm", 10, 0, SKSE_LOADED_CLASSIC};
+        SksePluginRecordSet *records = NULL;
+        assert(!skyrim_papyrusutil_capture_storage(&world, &base, 1, &records) && !records);
+        assert(!skyrim_papyrusutil_apply_storage(&world, &base, 1, NULL, NULL));
+    }
+    assert(registrations == 1u + SKYRIM_PAPYRUSUTIL_FUNCTIONS + storage_count + enabled * SKSE_UTIL_METHOD_LIMIT);
     assert(!strcmp(class_names[1], "JsonUtil") && !strcmp(function_names[1], "GetIntValue"));
     if (enabled) {
         if (storage)
@@ -462,6 +563,7 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
         skyrim_papyrusutil_stats(&stats);
         assert(stats.calls == SKSE_UTIL_METHOD_LIMIT + 1 && stats.commits == stats.calls && !stats.errors);
     }
+    if (globals) check_staged_storage(storage != NULL);
     M32(STATE) = LIST;
     memcpy(GPTR(FILE_TEXT), "sample/config", sizeof "sample/config");
     memcpy(GPTR(KEY_TEXT), "test_key", sizeof "test_key");

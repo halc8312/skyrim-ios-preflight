@@ -75,12 +75,12 @@ class ClassicInt0StagingTests(unittest.TestCase):
             flags += ["-fno-pie", "-no-pie"]
         return flags
 
-    def run_fixture(self, binary, *args):
+    def run_fixture(self, binary, *args, extra_events=()):
         env = {**os.environ, "LB_SKSE_SELFTEST": "0"}
         result = subprocess.run([binary, *args], capture_output=True, text=True, timeout=10, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr.splitlines(), ["IOS_CLASSIC_VM registered=1 primitive_passed=0",
-                                                      "IOS_CLASSIC_RELEASE value=48"])
+                                                      "IOS_CLASSIC_RELEASE value=48", *extra_events])
 
     @unittest.skipUnless(os.name == "posix", "needs a POSIX C compiler for the staged engine fixture")
     def test_generic_dlls_share_gameplay_dispatch(self):
@@ -255,6 +255,12 @@ class ClassicInt0StagingTests(unittest.TestCase):
         for mode in ("disabled", "enable", scripts / "StorageUtil.pex"):
             self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "util",
                              scripts / "PapyrusUtil.pex", mode)
+        for mode in ("global-only", "global-util", "global-combo"):
+            with self.subTest(mode=mode):
+                phases = (1, 3, 2) if mode == "global-combo" else ()
+                self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, mode,
+                                 scripts / "PapyrusUtil.pex", scripts / "StorageUtil.pex",
+                                 extra_events=[f"IOS_CLASSIC_LANTERN schema=1 phase={p} accepted=1" for p in phases])
 
     @unittest.skipUnless(os.name == "posix", "needs a POSIX C compiler for the staged engine fixture")
     def test_staged_engine_returns_the_verified_owned_papyrus_version(self):

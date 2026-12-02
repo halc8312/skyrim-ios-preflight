@@ -223,9 +223,18 @@ static void check_storage_globals(SkseSettingsInputs inputs, uint8_t *pex, size_
         expect_global(settings, epoch, cases[i].set, args, 3, args[2]);
         expect_global(settings, epoch, cases[i].has, args, 2, scalar(5, 1));
     }
+    /* The same key can belong to both a profile JSON and a saved world.
+     * Loading earlier world records must leave the newer profile setting alone. */
+    SkseClassicScalar json[] = {string("worldcheck"), args[1], scalar(3, 81)};
+    const SkseClassicScalar save[] = {json[0], scalar(5, 0)};
+    assert(call(settings, epoch, SKSE_SETTINGS_SET_INT, json, 3).bits == 81);
+    assert(call(settings, epoch, SKSE_SETTINGS_SAVE, save, 2).bits == 1);
     SksePluginRecordSet *records = NULL;
     assert(skse_classic_storage_capture(settings, epoch, &base, 1, 4560, &records) == SKSE_SETTINGS_OK);
     assert(skse_plugin_record_set_uid(records) == SKSE_CLASSIC_STORAGE_UID && skse_plugin_record_set_count(records) == 4);
+    json[2] = scalar(3, 82);
+    assert(call(settings, epoch, SKSE_SETTINGS_SET_INT, json, 3).bits == 82);
+    assert(call(settings, epoch, SKSE_SETTINGS_SAVE, save, 2).bits == 1);
     assert(skse_classic_storage_reset(settings, epoch, &base, 1, 4560) == SKSE_SETTINGS_OK);
     for (unsigned i = 0; i < types; ++i)
         expect_global(settings, epoch, cases[i].has, args, 2, scalar(5, 0));
@@ -237,6 +246,8 @@ static void check_storage_globals(SkseSettingsInputs inputs, uint8_t *pex, size_
     assert(skse_classic_storage_restore(settings, epoch, &base, 1, 4560, records, NULL) == SKSE_SETTINGS_OK);
     skse_plugin_record_set_close(records);
     records = NULL;
+    json[2] = scalar(3, 0);
+    assert(call(settings, epoch, SKSE_SETTINGS_GET_INT, json, 3).bits == 82);
     args[1] = string("ClassicValue"); // The DLL treats key names case-insensitively.
     for (unsigned i = 0; i < types; ++i) {
         args[2] = cases[i].fallback;

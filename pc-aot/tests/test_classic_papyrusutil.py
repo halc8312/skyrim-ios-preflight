@@ -48,6 +48,21 @@ class PapyrusUtilTests(unittest.TestCase):
         self.assertEqual([(n, r, c, a) for n, _id, r, c, a in ours], theirs)
         self.assertEqual([int(i) for _n, i, *_ in ours], list(range(1, len(ours) + 1)))
 
+    def test_storage_signatures_match_even_without_owned_mod_files(self):
+        source = (PORT / "classic_papyrusutil.c").read_text()
+        settings = (ROOT / "experiments/skse-plugin-vm/classic_settings.c.in").read_text()
+        guest = re.findall(
+            r'\{"StorageUtil", "(\w+)", ([A-Z_ +]+), (\d), (\d), \{CLASSIC_VALUES_FORM, ([\d, ]+)\}\}', source)
+        dll = re.findall(
+            r'\[(SKSE_GLOBAL_\w+)\] = \{"(\w+)", (\d), (\d), \{SKSE_CLASSIC_CATALOG_FORM, ([\d, ]+)\}\}', settings)
+        self.assertEqual(len(guest), 12)
+        self.assertEqual(len(dll), 12)
+        for i, ((name, ident, *signature), (method, native, *expected)) in enumerate(zip(guest, dll)):
+            self.assertEqual(ident, ("STORAGE_GET", "STORAGE_SET")[i] if i < 2 else "STORAGE_GET + " + method)
+            self.assertEqual((name, signature), (native, expected))
+        self.assertEqual({r[0] for r in guest}, {op + kind + "Value" for kind in ("Int", "Float", "String")
+                                                 for op in ("Get", "Set", "Has", "Unset")})
+
 
 if __name__ == "__main__":
     unittest.main()

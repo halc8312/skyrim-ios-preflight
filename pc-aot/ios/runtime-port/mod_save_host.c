@@ -267,8 +267,12 @@ static void close_load(void) {
     memset(&load_attempt, 0, sizeof load_attempt);
 }
 
+bool skyrim_save_app_globals_prepared(void) {
+    return skyrim_papyrusutil_storage_count() == SKSE_GLOBAL_METHOD_LIMIT;
+}
+
 static uint64_t begin_load(const struct CPU *cpu) {
-    if (!storage.queue || !cpu || cpu != rt_current_cpu()) return 0;
+    if (!storage.queue || !skyrim_papyrusutil_storage_count() || !cpu || cpu != rt_current_cpu()) return 0;
     if (load_attempt.bridge) {
         /* A nested call invalidates the prior proof without changing the guest. */
         (void)classic_native_load_enter(cpu);
@@ -427,7 +431,7 @@ static void publication(void *unused, int directory, const char *leaf, int ess,
     (void)unused;
     fputs("IOS_CLASSIC_FRESH_SAVE published=1\n", stderr);
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
-    if (storage.handoff) {
+    if (storage.handoff && skyrim_papyrusutil_storage_count()) {
         skse_save_handoff_expect(storage.handoff, directory, leaf, ess);
         observe_storage_records(directory, leaf, ess, scope, slot);
     }
@@ -442,6 +446,9 @@ static void publication(void *unused, int directory, const char *leaf, int ess,
 
 static uint64_t begin_save(const struct CPU *cpu, uint32_t stack, uint32_t path) {
     if (launch_profile < 0 || current_directory >= 0) return 0;
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    if (!skyrim_papyrusutil_storage_count()) return 0;
+#endif
     const int saved = errno;
     const int directory = open_saves();
     const uint64_t ticket = directory < 0 ? 0 : classic_save_attempt_begin_guest(
