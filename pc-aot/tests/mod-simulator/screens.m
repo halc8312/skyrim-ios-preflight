@@ -634,6 +634,16 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self findRow:@"セーブの確認"];
     [self capture:@"mod-hub-japanese"];
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+    [[self findRow:@"MODの機能"] tap];
+    XCUIElement *ece = self.app.cells[@"mod-ece-preview"];
+    XCTAssertTrue([ece waitForExistenceWithTimeout:8]);
+    XCTAssertEqual(ece.switches.count, 0u);
+    [ece tap];
+    XCTAssertTrue([self.app.staticTexts[@"スロット1 · 鼻の高さ -0.250000"] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(self.app.staticTexts[@"スロット40 · このバージョンのプリセットには未対応です"].exists);
+    [self capture:@"ece-slot-preview"];
+    [self goBackFrom:@"Enhanced Character Edit"];
+    [self goBackFrom:@"MODの機能"];
     [[self findRow:@"セーブの確認"] tap];
     [[self findRow:@"Authored Save"] tap];
     XCUIElement *japaneseCompanion = self.app.alerts[@"SKSE追加セーブ"];

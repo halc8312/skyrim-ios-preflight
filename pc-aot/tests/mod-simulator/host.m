@@ -241,6 +241,8 @@ static void copyFixture(NSURL *source, NSURL *destination) {
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
         copyFixture([fixtures URLByAppendingPathComponent:@"Authored Save.skse"],
             [profile URLByAppendingPathComponent:@"Documents/My Games/Skyrim/Saves/Authored Save.skse"]);
+        copyFixture([fixtures URLByAppendingPathComponent:@"FacePresets"],
+            [profile URLByAppendingPathComponent:@"Documents/My Games/Skyrim/CME_save"]);
 #endif
         copyFixture(baseline, plugins);
         copyFixture([fixtures URLByAppendingPathComponent:@"initial-mod-state.json"],

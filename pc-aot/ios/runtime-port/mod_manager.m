@@ -38,6 +38,7 @@
 #include "inspect.h"
 #include "mod_requirements.h"
 #include "mod_features.h"
+#include "mod_ece_slot.h"
 #ifdef SKYRIM_IOS_ENB
 #include "enb_preset.h"
 #endif
@@ -2172,6 +2173,17 @@ static void ImportRaceMenuPreset(NSString *path, NSString *name, NSString *diges
     PublishStaged(staging, package, targetProfileID);
 }
 
+static int OpenEceProfileDirectory(NSString *directory) {
+    if (!directory.length) { errno = ENOENT; return -1; }
+    int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+#ifdef O_NOFOLLOW_ANY
+    flags |= O_NOFOLLOW_ANY;
+#else
+    flags |= O_NOFOLLOW;
+#endif
+    return open(directory.fileSystemRepresentation, flags);
+}
+
 static void ImportEceSlot(NSString *staged, NSString *name, NSString *targetProfileID) {
     // The serial import queue copied the file into Inbox first. Hold the main
     // queue only for profile lookup and the final metadata-only publication.
@@ -2179,13 +2191,7 @@ static void ImportEceSlot(NSString *staged, NSString *name, NSString *targetProf
         EnsureState();
         NSDictionary *profile = ProfileById(targetProfileID);
         NSString *directory = CanonicalSupportPath(ProfileDir(profile));
-        int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-#ifdef O_NOFOLLOW_ANY
-        flags |= O_NOFOLLOW_ANY;
-#else
-        flags |= O_NOFOLLOW;
-#endif
-        int fd = directory ? open(directory.fileSystemRepresentation, flags) : -1;
+        int fd = OpenEceProfileDirectory(directory);
         if (fd < 0) {
             Notice(T(@"The selected profile is unavailable.", @"選んだプロファイルを開けませんでした。"));
             return;
@@ -2202,8 +2208,8 @@ static void ImportEceSlot(NSString *staged, NSString *name, NSString *targetProf
         } else if (error) {
             Notice(T(@"Could not prepare the ECE slot.", @"ECEスロットを用意できませんでした。"));
         } else {
-            Notice([NSString stringWithFormat:T(@"Stored ECE slot %u in %@. Applying it in character creation is under verification.",
-                @"ECEスロット%uを「%@」に保存しました。キャラクター作成画面での反映は検証中です。"), slot, ProfileName(profile)]);
+            Notice([NSString stringWithFormat:T(@"Stored ECE slot %u in %@. Your character is unchanged.",
+                @"ECEスロット%uを「%@」に保存しました。キャラクターの外見は変わっていません。"), slot, ProfileName(profile)]);
         }
     });
 }
@@ -3519,10 +3525,37 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
 @property(nonatomic) SkyrimFeatureScan scan;
 @property(nonatomic, strong) NSArray<NSNumber *> *found;
 @property(nonatomic, copy) NSString *nioverrideDetails;
-#if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
 @property(nonatomic, copy) NSString *shownProfileID;
-#endif
 @end
+
+/* Read one bounded snapshot at a time on explicit request. No slot byte,
+ * visible coefficient or diagnostic observation can arm a guest write. */
+typedef struct {
+    uint64_t slots;
+    int error;
+    SkyrimEceSlotStatus status[40];
+    float value[40];
+} EcePreviews;
+
+static EcePreviews InspectEceSlots(NSString *directory, BOOL values) {
+    EcePreviews result = {0};
+    int fd = OpenEceProfileDirectory(directory);
+    if (fd < 0) { result.error = errno; return result; }
+    result.error = skyrim_mod_list_ece_slots(fd, &result.slots);
+    if (result.error == ENOENT) result.error = 0;  // No slots stored yet.
+    for (unsigned i = 0; values && !result.error && i < 40; ++i) {
+        if (!(result.slots & (UINT64_C(1) << i))) continue;
+        uint8_t *bytes = NULL;
+        size_t length = 0;
+        int error = skyrim_mod_read_ece_slot(fd, i + 1, &bytes, &length);
+        result.status[i] = error ? SKYRIM_ECE_SLOT_MALFORMED :
+            skyrim_ece_slot_stock_nose_height((const char *)bytes, length, &result.value[i]);
+        free(bytes);
+    }
+    close(fd);
+    return result;
+}
+
 @implementation SKFeatures
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = T(@"MOD features", @"MODの機能");
@@ -3533,9 +3566,7 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
     BOOL firstIsOriginal;
     NSDictionary *profile = SelectedProfile();
-#if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
     self.shownProfileID = profile[@"id"];
-#endif
     NSArray<NSString *> *roots = DataRootsFor(EnabledPackageIds(profile), labels, &firstIsOriginal);
     SkyrimFeatureScan scan = FeatureScanRoots(roots, firstIsOriginal);
     self.scan = scan;
@@ -3573,6 +3604,20 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
 #endif
     self.found = found;
     [self.tableView reloadData];
+    // Numbered slots can be imported without installing an ESP.
+    if (![found containsObject:@(SKYRIM_FEATURE_ECE)]) {
+        NSString *path = CanonicalSupportPath(ProfileDir(profile));
+        NSString *pid = self.shownProfileID;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            EcePreviews names = InspectEceSlots(path, NO);
+            if (!names.slots || names.error) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self.found != found || ![SelectedProfile()[@"id"] isEqual:pid]) return;
+                self.found = [found arrayByAddingObject:@(SKYRIM_FEATURE_ECE)];
+                [self.tableView reloadData];
+            });
+        });
+    }
 }
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { (void)t; (void)s; return self.found.count ? (NSInteger)self.found.count : 1; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
@@ -3590,6 +3635,14 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
     }
     unsigned f = self.found[p.row].unsignedIntValue;
     c.textLabel.text = FeatureName(f);
+    if (f == SKYRIM_FEATURE_ECE) {
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        c.accessibilityIdentifier = @"mod-ece-preview";
+        c.selectionStyle = UITableViewCellSelectionStyleDefault;
+        c.detailTextLabel.text = T(@"View Nose Height from numbered presets (.slot). Applying presets and extra sliders are unavailable.",
+                                   @"番号付きプリセット（.slot）の鼻の高さを表示します。顔への反映と追加スライダーは未対応です。");
+        return c;
+    }
 #if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
     if (f == SKYRIM_FEATURE_HDT_HIGHHEELS) {
         c.textLabel.text = T(@"HDT High Heels (player third-person trial)", @"HDT High Heels（プレイヤー三人称の試験）");
@@ -3698,6 +3751,55 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
     skyrim_mobile_show_notice(T(@"Saved for the next launch.", @"次回起動から反映するよう保存しました。"));
 }
 #endif
+- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p {
+    [t deselectRowAtIndexPath:p animated:YES];
+    if ((NSUInteger)p.row >= self.found.count || self.found[p.row].unsignedIntValue != SKYRIM_FEATURE_ECE) return;
+    NSString *pid = self.shownProfileID;
+    if (![SelectedProfile()[@"id"] isEqual:pid]) { [self reload]; return; }
+    NSString *path = CanonicalSupportPath(ProfileDir(ProfileById(pid)));
+    SKListController *preview = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    preview.title = @"Enhanced Character Edit";
+    preview.lines = @[T(@"Reading presets…", @"プリセットを読み込み中…")];
+    preview.footer = T(@"Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged.",
+                       @"鼻の高さを標準の範囲（−1〜+1）で表示します。キャラクターの外見やセーブは変更しません。");
+    [self.navigationController pushViewController:preview animated:YES];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        EcePreviews result = InspectEceSlots(path, YES);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (preview.navigationController.topViewController != preview) return;
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            if (![SelectedProfile()[@"id"] isEqual:pid] || !ProfileById(pid) || result.error) {
+                [lines addObject:T(@"Could not check the presets in this profile.", @"このプロファイルのプリセットを確認できませんでした。")];
+            } else {
+#ifdef SKYRIM_IOS_MOD_HOOKS
+                if ([pid isEqual:activeProfile] && (pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE)) {
+                    [lines addObject:skyrim_ece_nose_app_observed()
+                        ? T(@"A female Nord nose adjustment matched the ECE head and shape data during play.",
+                            @"プレイ中、ノルド女性の鼻を調整した際に、頭部とECEの形状データの一致を確認しました。")
+                        : T(@"No matching female Nord nose adjustment has been observed.",
+                            @"ノルド女性の鼻を調整した際の形状データはまだ確認できていません。")];
+                }
+#endif
+                if (!result.slots) [lines addObject:T(@"No numbered presets. Import a file such as _1_commonTriRaces.slot (1–40).",
+                                                      @"番号付きプリセットはありません。_1_commonTriRaces.slot のようなファイル（1〜40番）を追加します。")];
+                for (unsigned i = 0; i < 40; ++i) {
+                    if (!(result.slots & (UINT64_C(1) << i))) continue;
+                    NSString *value;
+                    if (result.status[i] == SKYRIM_ECE_SLOT_OK)
+                        value = [NSString stringWithFormat:T(@"Nose Height %.6f", @"鼻の高さ %.6f"), (double)result.value[i]];
+                    else if (result.status[i] == SKYRIM_ECE_SLOT_NO_NOSE_HEIGHT)
+                        value = T(@"No Nose Height value", @"鼻の高さの値がありません");
+                    else if (result.status[i] == SKYRIM_ECE_SLOT_UNSUPPORTED_VERSION)
+                        value = T(@"Unsupported preset version", @"このバージョンのプリセットには未対応です");
+                    else value = T(@"Could not verify this preset", @"このプリセットを確認できませんでした");
+                    [lines addObject:[NSString stringWithFormat:T(@"Slot %u · %@", @"スロット%u · %@"), i + 1, value]];
+                }
+            }
+            preview.lines = lines;
+            [preview.tableView reloadData];
+        });
+    });
+}
 - (void)toggled:(UISwitch *)toggle {
     NSMutableDictionary *profile = SelectedProfile();
     NSString *key = @(skyrim_feature_key((unsigned)toggle.tag) ?: "");

@@ -153,6 +153,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
     set(skse_vm_source "${SKYRIM_IOS_ROOT}/experiments/skse-plugin-vm")
     target_sources(skyrim_ios_runtime PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_requirements.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_features.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_slot.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/enb_ini.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_fx.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_preset.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_fuz.c"
         "${skse_vm_source}/classic_pex.c")
     target_include_directories(skyrim_ios_runtime PRIVATE "${skse_vm_source}")

@@ -144,6 +144,11 @@ def fixtures(directory):
     if os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1":
         companion = b"SKSE" + struct.pack("<10I", 1, 0x01070030, 0x09200000, 1, 0x4242, 1, 13, 0x41544144, 1, 1)
         (directory / "Authored Save.skse").write_bytes(companion + b"X")
+        slots = directory / "FacePresets"
+        slots.mkdir()
+        header = b"# CharacterMakingExtender face data\n# 'uniqueID, value' pair\n"
+        (slots / "_1_commonTriRaces.slot").write_bytes(header + b"# version: 2.0\n12, -0.25\n")
+        (slots / "_40_commonTriRaces.slot").write_bytes(header + b"# version: 9.0\n12, 0.75\n")
 
 
 def stable_id(name):
@@ -249,7 +254,7 @@ def project(work, sdl_prefix, archive_prefix):
         app_sources.append("mod_hook_catalog.c")
     classic_enabled = os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1"
     if classic_enabled:
-        app_sources.extend(("mod_requirements.c", "mod_features.c"))
+        app_sources.extend(("mod_requirements.c", "mod_features.c", "mod_ece_slot.c"))
     enb_enabled = os.environ.get("SKYRIM_IOS_ENB") == "1"
     if enb_enabled:
         if not classic_enabled:
@@ -360,6 +365,8 @@ def verify_original(container, assets, summary):
     companion = assets / "Authored Save.skse"
     if companion.is_file():
         assert (base/"Profile/Documents/My Games/Skyrim/Saves/Authored Save.skse").read_bytes() == companion.read_bytes()
+        for slot in (assets / "FacePresets").iterdir():
+            assert (base/"Profile/Documents/My Games/Skyrim/CME_save"/slot.name).read_bytes() == slot.read_bytes()
     return base
 
 
