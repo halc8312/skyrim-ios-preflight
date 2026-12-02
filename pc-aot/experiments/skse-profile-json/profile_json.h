@@ -43,17 +43,21 @@ typedef enum {
  * until publishing. The application owns the identities and access grants.
  * Calls may run concurrently within one process. Close after all use ends. */
 SkseProfileJsonResult skse_profile_json_open(int app_dir, const SkseProfileJsonGrant *, SkseProfileJsonStore **);
+/* The two normalized prefixes must be distinct siblings. Both use the same
+ * identity, lease and quota. Their parent grants no additional file access. */
+SkseProfileJsonResult skse_profile_json_open_pair(int app_dir, const SkseProfileJsonGrant *grant,
+                                                  const char *second_prefix, SkseProfileJsonStore **out);
 void skse_profile_json_close(SkseProfileJsonStore *);
 bool skse_profile_json_matches(const SkseProfileJsonStore *, const SkseProfileJsonIdentity *);
 
-/* The normalized virtual prefix and its ancestors are mounted directories.
+/* Each normalized virtual prefix and its ancestors are mounted directories.
  * Other existing entries must resolve beneath the same private store. */
 bool skse_profile_json_allows(const SkseProfileJsonStore *, const SkseProfileJsonIdentity *, const char *path);
 SkseProfileJsonResult skse_profile_json_attributes(const SkseProfileJsonStore *, const SkseProfileJsonIdentity *,
                                                   const char *path, int *is_directory);
 
 /* Copy closed virtual output bytes. The normalized ASCII relative JSON path
- * must be inside this store's granted prefix. The source identity is mandatory. */
+ * must be inside a granted prefix. The source identity is mandatory. */
 SkseProfileJsonResult skse_profile_json_capture(const SkseProfileJsonStore *, const SkseProfileJsonIdentity *,
                                                const char *path, const uint8_t *bytes, size_t length,
                                                SkseProfileJsonSnapshot **);

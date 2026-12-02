@@ -26,7 +26,7 @@ struct SkseProfileJsonStore {
     int root;
     struct stat root_info;
     SkseProfileJsonIdentity identity;
-    char profile[35], owner[67], prefix[PATH_BYTES];
+    char profile[35], owner[67], prefixes[2][PATH_BYTES];
     uint64_t lease;
     size_t file_bytes, total_bytes;
     unsigned files;
@@ -86,6 +86,21 @@ bool skse_profile_json_matches(const SkseProfileJsonStore *store, const SkseProf
         !memcmp(store->identity.owner, identity->owner, sizeof identity->owner);
 }
 
+typedef enum { OUTSIDE_GRANT, MOUNTED_DIRECTORY, BENEATH_PREFIX } PathScope;
+
+static PathScope path_scope(const SkseProfileJsonStore *store, const char *path) {
+    size_t n = strlen(path);
+    for (unsigned i = 0; i < 2 && store->prefixes[i][0]; ++i) {
+        const char *prefix = store->prefixes[i];
+        size_t p = strlen(prefix);
+        if (n <= p && !strncmp(path, prefix, n) && (!prefix[n] || prefix[n] == '/'))
+            return MOUNTED_DIRECTORY;
+        if (n > p && !strncmp(path, prefix, p) && path[p] == '/')
+            return BENEATH_PREFIX;
+    }
+    return OUTSIDE_GRANT;
+}
+
 static Result path_in_grant(const SkseProfileJsonStore *store, const SkseProfileJsonIdentity *identity,
                             const char *path, char normalized[PATH_BYTES]) {
     if (!store || !identity) return SKSE_PROFILE_JSON_ARGUMENT;
@@ -93,9 +108,7 @@ static Result path_in_grant(const SkseProfileJsonStore *store, const SkseProfile
     if (!normalize(path, normalized)) return SKSE_PROFILE_JSON_ARGUMENT;
     const char *slash = strrchr(normalized, '/');
     if (!json_name(slash ? slash + 1 : normalized)) return SKSE_PROFILE_JSON_ARGUMENT;
-    size_t prefix = strlen(store->prefix);
-    return !strncmp(normalized, store->prefix, prefix) && normalized[prefix] == '/' ?
-        SKSE_PROFILE_JSON_OK : SKSE_PROFILE_JSON_SCOPE;
+    return path_scope(store, normalized) == BENEATH_PREFIX ? SKSE_PROFILE_JSON_OK : SKSE_PROFILE_JSON_SCOPE;
 }
 
 bool skse_profile_json_allows(const SkseProfileJsonStore *store, const SkseProfileJsonIdentity *identity, const char *path) {
@@ -126,17 +139,29 @@ static bool private_file(const struct stat *s, const struct stat *root) {
     return S_ISREG(s->st_mode) && s->st_nlink == 1 && s->st_size >= 0 && private_object(s, root);
 }
 
-SkseProfileJsonResult skse_profile_json_open(int app_dir, const SkseProfileJsonGrant *grant, SkseProfileJsonStore **out) {
+static size_t parent_length(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? (size_t)(slash - path) : 0;
+}
+
+static Result open_store(int app_dir, const SkseProfileJsonGrant *grant, const char *second_prefix,
+                         SkseProfileJsonStore **out) {
     if (!out) return SKSE_PROFILE_JSON_ARGUMENT;
     *out = NULL;
     struct stat root;
-    char prefix[PATH_BYTES];
+    char prefixes[2][PATH_BYTES] = {{0}};
     int flags = fcntl(app_dir, F_GETFL);
     if (flags < 0 || (flags & O_ACCMODE) != O_RDONLY || fstat(app_dir, &root) || root.st_uid != geteuid() ||
-        !private_directory(&root, &root) || !grant || !normalize(grant->virtual_prefix, prefix) ||
+        !private_directory(&root, &root) || !grant || !normalize(grant->virtual_prefix, prefixes[0]) ||
         !grant->file_bytes || grant->file_bytes > SKSE_PROFILE_JSON_MAX_FILE ||
         grant->total_bytes < grant->file_bytes || grant->total_bytes > SKSE_PROFILE_JSON_MAX_TOTAL ||
         !grant->files || grant->files > SKSE_PROFILE_JSON_MAX_FILES) return SKSE_PROFILE_JSON_ARGUMENT;
+    if (second_prefix) {
+        size_t parent = parent_length(prefixes[0]);
+        if (!normalize(second_prefix, prefixes[1]) || parent_length(prefixes[1]) != parent ||
+            strncmp(prefixes[0], prefixes[1], parent) || !strcmp(prefixes[0], prefixes[1]))
+            return SKSE_PROFILE_JSON_ARGUMENT;
+    }
     SkseProfileJsonStore *store = calloc(1, sizeof(*store));
     if (!store) return SKSE_PROFILE_JSON_NO_MEMORY;
     store->root = fcntl(app_dir, F_DUPFD_CLOEXEC, 0);
@@ -158,9 +183,22 @@ SkseProfileJsonResult skse_profile_json_open(int app_dir, const SkseProfileJsonG
     store->files = grant->files;
     id_name(store->profile, 'p', store->identity.profile, sizeof store->identity.profile);
     id_name(store->owner, 'o', store->identity.owner, sizeof store->identity.owner);
-    memcpy(store->prefix, prefix, strlen(prefix) + 1);
+    memcpy(store->prefixes, prefixes, sizeof prefixes);
     *out = store;
     return SKSE_PROFILE_JSON_OK;
+}
+
+SkseProfileJsonResult skse_profile_json_open(int app_dir, const SkseProfileJsonGrant *grant, SkseProfileJsonStore **out) {
+    return open_store(app_dir, grant, NULL, out);
+}
+
+SkseProfileJsonResult skse_profile_json_open_pair(int app_dir, const SkseProfileJsonGrant *grant,
+                                                  const char *second_prefix, SkseProfileJsonStore **out) {
+    if (!second_prefix) {
+        if (out) *out = NULL;
+        return SKSE_PROFILE_JSON_ARGUMENT;
+    }
+    return open_store(app_dir, grant, second_prefix, out);
 }
 
 void skse_profile_json_close(SkseProfileJsonStore *store) {
@@ -337,12 +375,12 @@ SkseProfileJsonResult skse_profile_json_attributes(const SkseProfileJsonStore *s
     if (!skse_profile_json_matches(store, identity)) return SKSE_PROFILE_JSON_SCOPE;
     char normalized[PATH_BYTES];
     if (!normalize(path, normalized)) return SKSE_PROFILE_JSON_ARGUMENT;
-    size_t n = strlen(normalized), prefix = strlen(store->prefix);
-    if (n <= prefix && !strncmp(normalized, store->prefix, n) && (!store->prefix[n] || store->prefix[n] == '/')) {
+    PathScope scope = path_scope(store, normalized);
+    if (scope == MOUNTED_DIRECTORY) {
         *is_directory = 1;
         return SKSE_PROFILE_JSON_OK;
     }
-    if (n <= prefix || strncmp(normalized, store->prefix, prefix) || normalized[prefix] != '/') return SKSE_PROFILE_JSON_SCOPE;
+    if (scope != BENEATH_PREFIX) return SKSE_PROFILE_JSON_SCOPE;
     pthread_mutex_lock(&store_lock);
     Result result = stored_attributes(store, normalized, is_directory);
     pthread_mutex_unlock(&store_lock);

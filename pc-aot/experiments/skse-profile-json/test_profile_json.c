@@ -165,6 +165,73 @@ static void test_scope_and_atomic_replacement(int root) {
     skse_profile_json_close(wrong_grant);
 }
 
+static void test_sibling_grants(int root) {
+    SkseProfileJsonGrant a = grant(9, 1, 2, 32), b = a;
+    a.virtual_prefix = "Data/SKSE/Plugins/WearableLanternsData";
+    b.virtual_prefix = "data/skse/plugins/StorageUtilData";
+    const char *first = "data/skse/plugins/wearablelanternsdata/settings.json";
+    const char *second = "DATA/SKSE/PLUGINS/STORAGEUTILDATA/Nested/Settings.JSON";
+    SkseProfileJsonStore *one = open_store(root, &a);
+    SkseProfileJsonStore *two = open_store(root, &b);
+    const char *bad[] = {
+        NULL, "", "data/skse/plugins/wearablelanternsdata", "Data/SKSE/Plugins",
+        "Data/SKSE/Plugins/WearableLanternsData/Child", "Data/SKSE/Plugins/../StorageUtilData",
+        "Data/SKSE/Plugins/StorageUtilData/", "Data/SKSE/Configs/StorageUtilData"
+    };
+    SkseProfileJsonStore *pair = NULL;
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        pair = one;
+        assert(skse_profile_json_open_pair(root, &a, bad[i], &pair) == SKSE_PROFILE_JSON_ARGUMENT && !pair);
+    }
+    write_json(one, &a, first, initial, SKSE_PROFILE_JSON_OK);
+    write_json(two, &b, second, form, SKSE_PROFILE_JSON_OK);
+    read_error(one, &a, second, SIZE_MAX, SKSE_PROFILE_JSON_SCOPE);
+    assert(skse_profile_json_open_pair(root, &a, b.virtual_prefix, &pair) == SKSE_PROFILE_JSON_OK && pair);
+    reads(pair, &a, first, initial);
+    reads(pair, &a, second, form);
+    int dir;
+    const char *dirs[] = {"Data/SKSE/Plugins", a.virtual_prefix, b.virtual_prefix, "data/skse/plugins/storageutildata/nested"};
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i)
+        assert(skse_profile_json_attributes(pair, &a.identity, dirs[i], &dir) == SKSE_PROFILE_JSON_OK && dir);
+    assert(skse_profile_json_attributes(pair, &a.identity, second, &dir) == SKSE_PROFILE_JSON_OK && !dir);
+
+    const char *outside[] = {
+        "Data/SKSE/Plugins/settings.json", "Data/SKSE/Plugins/StorageUtilData2/settings.json",
+        "Data/SKSE/Plugins/WearableLanternsDataBackup/settings.json", SETTINGS
+    };
+    SkseProfileJsonSnapshot *snapshot = NULL;
+    for (size_t i = 0; i < sizeof outside / sizeof *outside; ++i) {
+        assert(!skse_profile_json_allows(pair, &a.identity, outside[i]));
+        assert(skse_profile_json_attributes(pair, &a.identity, outside[i], &dir) == SKSE_PROFILE_JSON_SCOPE);
+        assert(skse_profile_json_capture(pair, &a.identity, outside[i], NULL, 0, &snapshot) == SKSE_PROFILE_JSON_SCOPE);
+        read_error(pair, &a, outside[i], SIZE_MAX, SKSE_PROFILE_JSON_SCOPE);
+    }
+    assert(!skse_profile_json_allows(pair, &a.identity, "Data/SKSE/Plugins/StorageUtilData/../settings.json"));
+    assert(!skse_profile_json_allows(pair, &a.identity, "Data/SKSE/Plugins/StorageUtilData/settings.ini"));
+    SkseProfileJsonGrant wrong = grant(9, 2, 2, 32);
+    read_error(pair, &wrong, second, SIZE_MAX, SKSE_PROFILE_JSON_SCOPE);
+
+    // Replacing a file must fit the byte quota across both roots.
+    write_json(pair, &a, second, initial, SKSE_PROFILE_JSON_LIMIT);
+    reads(pair, &a, second, form);
+    write_json(pair, &a, first, form, SKSE_PROFILE_JSON_OK);
+    write_json(pair, &a, second, initial, SKSE_PROFILE_JSON_OK);
+    // This addition fits the byte quota but exceeds the combined file count.
+    write_json(pair, &a, "Data/SKSE/Plugins/StorageUtilData/Extra.json", form, SKSE_PROFILE_JSON_LIMIT);
+    reads(one, &a, first, form);
+    reads(two, &b, second, initial);
+    snapshot = capture(pair, &a, second, updated);
+    assert(skse_profile_json_publish(two, snapshot) == SKSE_PROFILE_JSON_SCOPE);
+    skse_profile_json_close(pair);
+    assert(skse_profile_json_open_pair(root, &b, a.virtual_prefix, &pair) == SKSE_PROFILE_JSON_OK && pair);
+    assert(skse_profile_json_publish(pair, snapshot) == SKSE_PROFILE_JSON_SCOPE);
+    reads(pair, &a, second, initial);
+    skse_profile_json_discard(snapshot);
+    skse_profile_json_close(pair);
+    skse_profile_json_close(two);
+    skse_profile_json_close(one);
+}
+
 static void test_path_and_links(int root, int outside) {
     const SkseProfileJsonGrant policy = grant(2, 2, 4, 96);
     SkseProfileJsonStore *store = open_store(root, &policy);
@@ -642,6 +709,7 @@ int main(int argc, char **argv) {
     int outside = openat(scratch, "other", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     assert(root >= 0 && outside >= 0);
     test_scope_and_atomic_replacement(root);
+    test_sibling_grants(root);
     test_path_and_links(root, outside);
     test_case_and_limits(root);
     test_concurrent_quota(root);
