@@ -110,8 +110,17 @@ class RaceMenuApplyTests(unittest.TestCase):
             entry.write_text("#include <face_morph_save.inc>\n", encoding="ascii")
             binary = directory / ("face-morph-save.exe" if os.name == "nt" else "face-morph-save")
             subprocess.run([self.compiler, *flags, "-isystem", directory, "-isystem", gen, "-isystem", runtime,
-                            entry, HERE / "test_face_morph_save.c", "-o", binary], check=True, timeout=60)
-            subprocess.run([binary], check=True, timeout=30)
+                            "-I", PORT, entry, HERE / "test_face_morph_save.c", PORT / "mod_ece_slot.c",
+                            "-o", binary], check=True, timeout=60)
+            example = directory / "example.slot"
+            example.write_bytes(b"# CharacterMakingExtender face data\n# 'uniqueID, value' pair\n12, -0.15\n")
+            slots = [example]
+            presets = os.environ.get("SKYRIM_TEST_ECE_RELEASE_PRESETS")
+            if presets:
+                for name in ("Nordpreset1.slot", "ygNordpreset1.slot", "ygNordpreset2.slot"):
+                    path, = Path(presets).rglob(name)
+                    slots.append(path)
+            subprocess.run([binary, *slots], check=True, timeout=30)
 
     def test_pinned_stage_preserves_stock_calls_and_compiles(self):
         generation = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")

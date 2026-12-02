@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "funcs_exe.h"
 #include "lift_prelude.h"
+#include "mod_ece_slot.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -109,12 +111,30 @@ static void check_roundtrip(uint32_t bits) {
     assert(M32(TARGET_MORPHS + (OPTIONS + PRESETS - 1) * 4) == 7);
 }
 
-int main(void) {
+static void check_slot(const char *path) {
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    char *data = malloc(SKYRIM_ECE_SLOT_LIMIT + 1);
+    assert(data);
+    const size_t n = fread(data, 1, SKYRIM_ECE_SLOT_LIMIT + 1, f);
+    assert(!ferror(f) && feof(f) && n <= SKYRIM_ECE_SLOT_LIMIT);
+    fclose(f);
+    float value = 0;
+    assert(skyrim_ece_slot_stock_nose_height(data, n, &value) == SKYRIM_ECE_SLOT_OK);
+    free(data);
+    uint32_t bits;
+    _Static_assert(sizeof value == sizeof bits, "The stock slider uses a 32-bit float");
+    memcpy(&bits, &value, sizeof bits);
+    check_roundtrip(bits);
+}
+
+int main(int argc, char **argv) {
     MEM = calloc(1, STACK + 0x200);
     assert(MEM);
     check_roundtrip(0x3EAAAAAB);
     check_roundtrip(0xBF100001);
     check_roundtrip(0x80000000); // Signed zero also survives byte-for-byte.
+    for (int i = 1; i < argc; ++i) check_slot(argv[i]);
 
     write_morphs(0x400);
     assert(!written);

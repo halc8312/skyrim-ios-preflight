@@ -155,6 +155,12 @@ morphs, it checks the exact Nose Height bits in a different NPC, together
 with nearby defaults and presets. It also checks the change bit on both
 sides and the absent record for a null or default FaceMorphs pointer.
 
+The same check reads an authored ECE slot through the app's coefficient
+converter. With `SKYRIM_TEST_ECE_RELEASE_PRESETS` set, it also reads
+the three Nord and ygNord presets used by `test_mod_ece_slot`. This
+tests persistence of their converted number. It does not validate the
+character's race, head selection or other fields of the preset.
+
 This test covers the FaceMorphs subrecord. Save completion and visible
 appearance after reloading still require the full game.
 
