@@ -89,22 +89,33 @@ void skse_classic_settings_discard(SkseClassicSettings *, uint64_t epoch, uint64
     X(SKSE_GLOBAL_##ID##_LIST_COUNT_VALUE, NAME "ListCountValue", 3, 4, T, 5) \
     X(SKSE_GLOBAL_##ID##_LIST_REMOVE,      NAME "ListRemove",     3, 4, T, 5) \
     X(SKSE_GLOBAL_##ID##_LIST_REMOVE_AT,   NAME "ListRemoveAt",   5, 3, 3, 0) \
-    X(SKSE_GLOBAL_##ID##_LIST_INSERT,      NAME "ListInsert",     5, 4, 3, T)
+    X(SKSE_GLOBAL_##ID##_LIST_INSERT,      NAME "ListInsert",     5, 4, 3, T) \
+    X(SKSE_GLOBAL_##ID##_LIST_PLUCK,       NAME "ListPluck",      T, 4, 3, T) \
+    X(SKSE_GLOBAL_##ID##_LIST_RESIZE,      NAME "ListResize",     3, 4, 3, T)
 
-#define SKSE_STORAGE_LIST_ROWS(X) \
+#define SKSE_STORAGE_EXTRA_ROWS(X) \
+    X(SKSE_GLOBAL_PLUCK_INT,    "PluckIntValue",    3, 3, 3, 0) \
+    X(SKSE_GLOBAL_PLUCK_FLOAT,  "PluckFloatValue",  4, 3, 4, 0) \
+    X(SKSE_GLOBAL_PLUCK_STRING, "PluckStringValue", 2, 3, 2, 0) \
+    X(SKSE_GLOBAL_ADJUST_INT,   "AdjustIntValue",   3, 3, 3, 0) \
+    X(SKSE_GLOBAL_ADJUST_FLOAT, "AdjustFloatValue", 4, 3, 4, 0) \
     SKSE_STORAGE_TYPED_LIST(X, INT,    "Int",    3) \
+    X(SKSE_GLOBAL_INT_LIST_ADJUST, "IntListAdjust", 3, 4, 3, 3) \
     SKSE_STORAGE_TYPED_LIST(X, FLOAT,  "Float",  4) \
+    X(SKSE_GLOBAL_FLOAT_LIST_ADJUST, "FloatListAdjust", 4, 4, 3, 4) \
     SKSE_STORAGE_TYPED_LIST(X, STRING, "String", 2)
 
 typedef enum {
     SKSE_GLOBAL_GET_INT, SKSE_GLOBAL_SET_INT, SKSE_GLOBAL_HAS_INT, SKSE_GLOBAL_UNSET_INT,
     SKSE_GLOBAL_GET_FLOAT, SKSE_GLOBAL_SET_FLOAT, SKSE_GLOBAL_HAS_FLOAT, SKSE_GLOBAL_UNSET_FLOAT,
     SKSE_GLOBAL_GET_STRING, SKSE_GLOBAL_SET_STRING, SKSE_GLOBAL_HAS_STRING, SKSE_GLOBAL_UNSET_STRING,
-#define SKSE_LIST_ID(ID, name, result, count, a, b) ID,
-    SKSE_STORAGE_LIST_ROWS(SKSE_LIST_ID)
-#undef SKSE_LIST_ID
+#define SKSE_STORAGE_ID(ID, name, result, count, a, b) ID,
+    SKSE_STORAGE_EXTRA_ROWS(SKSE_STORAGE_ID)
+#undef SKSE_STORAGE_ID
     SKSE_GLOBAL_METHOD_LIMIT
 } SkseStorageGlobalMethod;
+
+enum { SKSE_STORAGE_LIST_RESIZE_MAX = 128 };
 
 /* Before publication, verify the effective StorageUtil.pex from the DLL's
  * package. The bytes are borrowed only during verification. No Keyword

@@ -80,9 +80,9 @@ static const SettingsSignature storage_signatures[SKSE_GLOBAL_METHOD_LIMIT] = {
     [SKSE_GLOBAL_SET_STRING] = {"SetStringValue", 2, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 2}},
     [SKSE_GLOBAL_HAS_STRING] = {"HasStringValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}},
     [SKSE_GLOBAL_UNSET_STRING] = {"UnsetStringValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}},
-#define SKSE_LIST_SIGNATURE(ID, name, result, count, a, b) [ID] = {name, result, count, {SKSE_CLASSIC_CATALOG_FORM, 2, a, b}},
-    SKSE_STORAGE_LIST_ROWS(SKSE_LIST_SIGNATURE)
-#undef SKSE_LIST_SIGNATURE
+#define SKSE_STORAGE_SIGNATURE(ID, name, result, count, a, b) [ID] = {name, result, count, {SKSE_CLASSIC_CATALOG_FORM, 2, a, b}},
+    SKSE_STORAGE_EXTRA_ROWS(SKSE_STORAGE_SIGNATURE)
+#undef SKSE_STORAGE_SIGNATURE
 };
 
 struct SkseClassicSettings {
@@ -364,6 +364,10 @@ static SkseSettingsStatus settings_execute(SkseClassicSettings *settings, const 
     session->files.read_only = true;
     if (ran == SKSE_SCALAR_ARGUMENT) return SKSE_SETTINGS_ARGUMENT;
     if (ran != SKSE_SCALAR_OK) return settings_retire(settings, SKSE_SETTINGS_EXECUTION);
+    /* Finite adjustments can overflow. The DLL may already have stored
+     * the result, so neither this call nor a later Save may publish it. */
+    if (value.type == 4 && (value.bits & 0x7f800000u) == 0x7f800000u)
+        return settings_retire(settings, SKSE_SETTINGS_EXECUTION);
     if (!skse_win_profile_begin_call(&session->files)) return settings_retire(settings, SKSE_SETTINGS_STORAGE);
 
     SkseWinProfileOutputs closed;
@@ -516,6 +520,10 @@ static SkseSettingsStatus storage_invoke(SkseClassicSettings *settings, uint64_t
     const SkseClassicDeclaration *row = settings->globals[method];
     if (!row) return SKSE_SETTINGS_SIGNATURE;
     if (count != row->count || arguments[1].text_size < 2) return SKSE_SETTINGS_ARGUMENT;
+    /* Unsigned payload comparison also rejects negative Papyrus integers. */
+    if ((method == SKSE_GLOBAL_INT_LIST_RESIZE || method == SKSE_GLOBAL_FLOAT_LIST_RESIZE ||
+         method == SKSE_GLOBAL_STRING_LIST_RESIZE) && arguments[2].bits > SKSE_STORAGE_LIST_RESIZE_MAX)
+        return SKSE_SETTINGS_ARGUMENT;
     for (size_t i = 2; i < count; ++i)
         if (arguments[i].type == 4 && (arguments[i].bits & 0x7f800000u) == 0x7f800000u)
             return SKSE_SETTINGS_ARGUMENT;

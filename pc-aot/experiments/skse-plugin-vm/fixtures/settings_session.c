@@ -187,6 +187,77 @@ static void expect_global(SkseClassicSettings *settings, uint64_t epoch, SkseSto
     expect_storage(settings, epoch, method, NULL, args, count, expected);
 }
 
+static void check_storage_edits(SkseClassicSettings *settings, uint64_t epoch, const SkseLoadedMod *base) {
+    const struct {
+        SkseStorageGlobalMethod pluck, set, resize, list_pluck, count;
+        SkseClassicScalar stored, missing;
+    } cases[] = {
+        {SKSE_GLOBAL_PLUCK_INT, SKSE_GLOBAL_SET_INT, SKSE_GLOBAL_INT_LIST_RESIZE,
+         SKSE_GLOBAL_INT_LIST_PLUCK, SKSE_GLOBAL_INT_LIST_COUNT, scalar(3, 71), scalar(3, (uint32_t)-9)},
+        {SKSE_GLOBAL_PLUCK_FLOAT, SKSE_GLOBAL_SET_FLOAT, SKSE_GLOBAL_FLOAT_LIST_RESIZE,
+         SKSE_GLOBAL_FLOAT_LIST_PLUCK, SKSE_GLOBAL_FLOAT_LIST_COUNT, scalar(4, 0xc0200000), scalar(4, 0x3f800000)},
+        {SKSE_GLOBAL_PLUCK_STRING, SKSE_GLOBAL_SET_STRING, SKSE_GLOBAL_STRING_LIST_RESIZE,
+         SKSE_GLOBAL_STRING_LIST_PLUCK, SKSE_GLOBAL_STRING_LIST_COUNT, string(title), string("missing")}
+    };
+    SkseClassicScalar args[4] = {scalar(SKSE_CLASSIC_CATALOG_FORM, 0), string("edit")};
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        args[2] = cases[i].stored;
+        expect_global(settings, epoch, cases[i].set, args, 3, args[2]);
+        args[2] = cases[i].missing;
+        expect_global(settings, epoch, cases[i].pluck, args, 3, cases[i].stored);
+        expect_global(settings, epoch, cases[i].pluck, args, 3, cases[i].missing);
+        args[2] = scalar(3, SKSE_STORAGE_LIST_RESIZE_MAX);
+        args[3] = cases[i].stored;
+        expect_global(settings, epoch, cases[i].resize, args, 4, args[2]);
+        const uint32_t invalid[] = {SKSE_STORAGE_LIST_RESIZE_MAX + 1, UINT32_MAX};
+        for (unsigned j = 0; j < sizeof invalid / sizeof invalid[0]; ++j) {
+            args[2].bits = invalid[j];
+            SkseClassicScalarResult value = {.type = 3, .bits = 19};
+            uint64_t ticket = 42;
+            SkseX86Result trace;
+            assert(skse_classic_storage_invoke_global(settings, epoch, cases[i].resize, args, 4,
+                4560, &value, &ticket, &trace) == SKSE_SETTINGS_ARGUMENT);
+            assert(!trace.work && value.type == 3 && value.bits == 19 && ticket == 42);
+        }
+        expect_global(settings, epoch, cases[i].count, args, 2, scalar(3, SKSE_STORAGE_LIST_RESIZE_MAX));
+        args[2].bits = SKSE_STORAGE_LIST_RESIZE_MAX - 1;
+        args[3] = cases[i].missing;
+        expect_global(settings, epoch, cases[i].list_pluck, args, 4, cases[i].stored);
+        expect_global(settings, epoch, cases[i].list_pluck, args, 4, cases[i].missing);
+        expect_global(settings, epoch, cases[i].count, args, 2, args[2]);
+        args[2].bits = 1;
+        expect_global(settings, epoch, cases[i].resize, args, 4, scalar(3, (uint32_t)(2 - SKSE_STORAGE_LIST_RESIZE_MAX)));
+    }
+    args[2] = scalar(3, (uint32_t)-3);
+    expect_global(settings, epoch, SKSE_GLOBAL_ADJUST_INT, args, 3, args[2]);
+    expect_global(settings, epoch, SKSE_GLOBAL_ADJUST_INT, args, 3, scalar(3, (uint32_t)-6));
+    args[3] = args[2];
+    args[2] = scalar(3, 0);
+    expect_global(settings, epoch, SKSE_GLOBAL_INT_LIST_ADJUST, args, 4, scalar(3, 68));
+    args[2] = scalar(4, 0xbf000000); // -0.5
+    expect_global(settings, epoch, SKSE_GLOBAL_ADJUST_FLOAT, args, 3, args[2]);
+    expect_global(settings, epoch, SKSE_GLOBAL_ADJUST_FLOAT, args, 3, scalar(4, 0xbf800000));
+    args[3] = args[2];
+    args[2] = scalar(3, 0);
+    expect_global(settings, epoch, SKSE_GLOBAL_FLOAT_LIST_ADJUST, args, 4, scalar(4, 0xc0400000));
+    args[3] = scalar(3, 0);
+    expect_global(settings, epoch, SKSE_GLOBAL_INT_LIST_RESIZE, args, 4, scalar(3, (uint32_t)-1));
+    expect_global(settings, epoch, SKSE_GLOBAL_INT_LIST_COUNT, args, 2, scalar(3, 0));
+
+    /* Arbitrary finite operands need not have a finite sum. Reject the
+     * native's result and prevent the altered DLL state from being saved. */
+    args[2] = scalar(4, 0x7f7fffff);
+    expect_global(settings, epoch, SKSE_GLOBAL_SET_FLOAT, args, 3, args[2]);
+    SkseClassicScalarResult value = {.type = 3, .bits = 19};
+    uint64_t ticket = 42;
+    SkseX86Result trace;
+    assert(skse_classic_storage_invoke_global(settings, epoch, SKSE_GLOBAL_ADJUST_FLOAT, args, 3,
+        4560, &value, &ticket, &trace) == SKSE_SETTINGS_EXECUTION);
+    assert(trace.status == SKSE_X86_OK && trace.work && value.type == 3 && value.bits == 19 && ticket == 42);
+    SksePluginRecordSet *partial = NULL;
+    assert(skse_classic_storage_capture(settings, epoch, base, 1, 4560, &partial) == SKSE_SETTINGS_RETIRED && !partial);
+}
+
 /* Exercise the DLL itself, including its duplicate rules. This 3.3 binary
  * returns the new element from ListSet. All three lists share a key. */
 static void check_storage_lists(SkseSettingsInputs inputs, const uint8_t *pex, size_t size) {
@@ -250,6 +321,7 @@ static void check_storage_lists(SkseSettingsInputs inputs, const uint8_t *pex, s
         expect_global(settings, inputs.epoch, cases[i].clear, args, 2, scalar(3, 1));
         expect_global(settings, inputs.epoch, cases[i].count, args, 2, scalar(3, 0));
     }
+    check_storage_edits(settings, inputs.epoch, &base);
     skse_classic_settings_close(settings);
 }
 

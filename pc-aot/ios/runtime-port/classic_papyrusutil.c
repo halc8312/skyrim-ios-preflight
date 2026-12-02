@@ -49,9 +49,10 @@ static const ClassicValueFunction functions[] = {
     {"StorageUtil", "SetStringValue", STORAGE_GET + SKSE_GLOBAL_SET_STRING, 2, 3, {CLASSIC_VALUES_FORM, 2, 2}},
     {"StorageUtil", "HasStringValue", STORAGE_GET + SKSE_GLOBAL_HAS_STRING, 5, 2, {CLASSIC_VALUES_FORM, 2}},
     {"StorageUtil", "UnsetStringValue", STORAGE_GET + SKSE_GLOBAL_UNSET_STRING, 5, 2, {CLASSIC_VALUES_FORM, 2}},
-#define SKSE_LIST_NATIVE(ID, name, result, count, a, b) {"StorageUtil", name, STORAGE_GET + ID, result, count, {CLASSIC_VALUES_FORM, 2, a, b}},
-    SKSE_STORAGE_LIST_ROWS(SKSE_LIST_NATIVE)
-#undef SKSE_LIST_NATIVE
+#define SKSE_STORAGE_NATIVE(ID, name, result, count, a, b) \
+    {"StorageUtil", name, STORAGE_GET + ID, result, count, {CLASSIC_VALUES_FORM, 2, a, b}},
+    SKSE_STORAGE_EXTRA_ROWS(SKSE_STORAGE_NATIVE)
+#undef SKSE_STORAGE_NATIVE
     {"PapyrusUtil", "GetVersion", UTIL_FIRST + SKSE_UTIL_GET_VERSION, 3, 0, {0}},
     {"PapyrusUtil", "ClampInt", UTIL_FIRST + SKSE_UTIL_CLAMP_INT, 3, 3, {3, 3, 3}},
     {"PapyrusUtil", "ClampFloat", UTIL_FIRST + SKSE_UTIL_CLAMP_FLOAT, 4, 3, {4, 4, 4}},
@@ -64,21 +65,31 @@ static const ClassicValueFunction functions[] = {
 enum { ALL_FUNCTIONS = sizeof functions / sizeof functions[0] };
 _Static_assert((unsigned)ALL_FUNCTIONS <= CLASSIC_VALUES_DEFAULT_FUNCTIONS, "default provider capacity");
 static ClassicValueFunction selected[ALL_FUNCTIONS];
+static atomic_ullong published, calls, refused_stale, commits, discards, errors;
 
-bool skyrim_papyrusutil_models_method(const char *script, const char *name, unsigned arity) {
+static bool contains_method(const ClassicValueFunction *table, size_t count,
+                            const char *script, const char *name, unsigned arity) {
     if (!script || !name || arity > CLASSIC_VALUES_ARGS) return false;
-    for (size_t i = 0; i < ALL_FUNCTIONS; ++i) {
-        const ClassicValueFunction *row = &functions[i];
+    for (size_t i = 0; i < count; ++i) {
+        const ClassicValueFunction *row = &table[i];
         if (row->count == arity && !strcasecmp(row->class_name, script) && !strcasecmp(row->name, name))
             return true;
     }
     return false;
 }
 
+bool skyrim_papyrusutil_models_method(const char *script, const char *name, unsigned arity) {
+    return contains_method(functions, ALL_FUNCTIONS, script, name, arity);
+}
+
+bool skyrim_papyrusutil_requested_method(const char *script, const char *name, unsigned arity) {
+    return contains_method(selected, (size_t)atomic_load_explicit(&published, memory_order_acquire),
+                           script, name, arity);
+}
+
 static SkyrimPapyrusUtilBackend backend;
 static bool util_enabled;
 static unsigned settings_count;
-static atomic_ullong published, calls, refused_stale, commits, discards, errors;
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
 _Static_assert(SKSE_GLOBAL_GET_INT == 0 && SKSE_GLOBAL_SET_INT == 1 &&
                UTIL_FIRST - 1 + SKSE_UTIL_METHOD_LIMIT == ALL_FUNCTIONS, "settings method ranges");
@@ -87,6 +98,14 @@ static bool settings_has_globals(const SkyrimPapyrusUtilBackend *);
 static uint64_t provider_epoch;
 static atomic_uint_fast64_t awaiting_storage_world;
 static atomic_ullong storage_committed[2][2], storage_unverified;
+static atomic_bool storage_stopped;
+
+/* Only the serialized provider can query the DLL session. Expose a sticky
+ * fault bit to the UI without giving it access to the backend lifetime. */
+static void check_storage_after_failure(void) {
+    if (settings_count == UTIL_FIRST - 1 && !settings_has_globals(&backend))
+        atomic_store_explicit(&storage_stopped, true, memory_order_relaxed);
+}
 
 SkyrimStorageActivity skyrim_papyrusutil_storage_activity(void) {
     const unsigned long long global_lists = atomic_load_explicit(&storage_committed[0][1], memory_order_relaxed);
@@ -95,7 +114,8 @@ SkyrimStorageActivity skyrim_papyrusutil_storage_activity(void) {
         .global = global_lists + atomic_load_explicit(&storage_committed[0][0], memory_order_relaxed),
         .player = player_lists + atomic_load_explicit(&storage_committed[1][0], memory_order_relaxed),
         .lists = global_lists + player_lists,
-        .unverified = atomic_load_explicit(&storage_unverified, memory_order_relaxed)
+        .unverified = atomic_load_explicit(&storage_unverified, memory_order_relaxed),
+        .stopped = atomic_load_explicit(&storage_stopped, memory_order_relaxed)
     };
 }
 
@@ -229,6 +249,7 @@ static void finished(void *context, uint64_t epoch) {
     if (call.committing && call.lantern) skyrim_papyrusutil_report_lantern(call.lantern, true);
     if (call.committing && call.storage_counter)
         atomic_fetch_add_explicit(call.storage_counter, 1, memory_order_relaxed);
+    if (!call.committing) check_storage_after_failure();
 #endif
     memset(&call, 0, sizeof call);
 }
@@ -525,8 +546,10 @@ static bool capture_storage(void *context) {
     if (!classic_uptime(&uptime)) return false;
     SksePluginRecordSet *records = NULL;
     if (skse_classic_storage_capture(scope->settings, scope->epoch, capture->mods, capture->count,
-                                     uptime, &records) != SKSE_SETTINGS_OK)
+                                     uptime, &records) != SKSE_SETTINGS_OK) {
+        check_storage_after_failure();
         return false;
+    }
     if (!current_capture(capture)) {
         skse_plugin_record_set_close(records);
         return false;
@@ -566,6 +589,7 @@ static bool apply_storage(void *context) {
             uptime, load->records, load->resolvers, grant_player ? &player : NULL, grant_player ? 1 : 0) :
         skse_classic_storage_reset(scope->settings, scope->epoch, load->mods, load->count, uptime);
     if (status == SKSE_SETTINGS_OK) scope->storage_world = load->vm.epoch;
+    else check_storage_after_failure();
     skyrim_vm_commit_end();
     return status == SKSE_SETTINGS_OK;
 }

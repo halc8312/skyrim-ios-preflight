@@ -18,7 +18,7 @@ enum {
     STACK = FIXTURE_ORIGIN + 0x600, RESULT = STACK + 0x2c, BASE = STACK + 0x38,
     STATE = STACK + 0x180, LIST = STACK + 0x1c0, ARGS = STACK + 0x200, FIXTURE_RUN_RETURN = 0xc46e61,
     FILE_TEXT = STACK + 0x300, KEY_TEXT = STACK + 0x380, INPUT_TEXT_BYTES = 128, GUEST_HEAP = FIXTURE_ORIGIN + 0x1000,
-    STRING_POOL = FIXTURE_ORIGIN + 0x5000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 80,
+    STRING_POOL = FIXTURE_ORIGIN + 0x6000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 96,
     FIXTURE_FORM_VALUE = FIXTURE_ORIGIN + 0x10020, FIXTURE_FORM_CLASS = 0x111100, FIXTURE_KEYWORD_CLASS = 0x124800,
     FIXTURE_KEYWORD = 0x128000, FIXTURE_KEYWORD_RECORD = 0x138000,
     FIXTURE_REFERENCE_CLASS = 0x166000, FIXTURE_REFERENCE = 0x167000,
@@ -546,6 +546,25 @@ static void check_staged_storage(bool keyword) {
     argument(0, FIXTURE_ACTOR_CLASS, FIXTURE_PLAYER);
     assert(storage_call(SKSE_GLOBAL_GET_INT) && M32(RESULT + 4) == 39);
     assert(storage_call(SKSE_GLOBAL_INT_LIST_GET) && M32(RESULT + 4) == (uint32_t)-39);
+    argument(2, 3, (uint32_t)-35);
+    assert(storage_call(SKSE_GLOBAL_ADJUST_INT) && M32(RESULT + 4) == 4);
+    assert(storage_call(SKSE_GLOBAL_PLUCK_INT) && M32(RESULT + 4) == 4);
+    assert(storage_call(SKSE_GLOBAL_PLUCK_INT) && M32(RESULT + 4) == (uint32_t)-35);
+    argument(2, 3, 0);
+    argument(3, 3, 4);
+    assert(storage_call(SKSE_GLOBAL_INT_LIST_ADJUST) && M32(RESULT + 4) == (uint32_t)-35);
+    argument(2, 3, SKSE_STORAGE_LIST_RESIZE_MAX + 1);
+    const SkyrimStorageActivity before_resize = skyrim_papyrusutil_storage_activity();
+    assert(!storage_call(SKSE_GLOBAL_INT_LIST_RESIZE));
+    assert(skyrim_papyrusutil_storage_activity().player == before_resize.player);
+    argument(2, 3, 2);
+    argument(3, 3, 25);
+    assert(storage_call(SKSE_GLOBAL_INT_LIST_RESIZE) && M32(RESULT + 4) == 1);
+    argument(2, 3, 1);
+    argument(3, 3, 0);
+    assert(storage_call(SKSE_GLOBAL_INT_LIST_PLUCK) && M32(RESULT + 4) == 25);
+    argument(2, 3, 0);
+    assert(storage_call(SKSE_GLOBAL_INT_LIST_GET) && M32(RESULT + 4) == (uint32_t)-35);
     argument(0, 0, 0);
     assert(storage_call(SKSE_GLOBAL_INT_LIST_GET) && M32(RESULT + 4) == 17);
     assert(storage_call(SKSE_GLOBAL_GET_INT) && M32(RESULT + 4) == 17);
@@ -575,6 +594,7 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
                                        .storage_pex = storage, .storage_pex_size = storage_size};
     SkyrimPapyrusUtilBackend backend;
     skyrim_papyrusutil_settings_backend(&scope, &backend);
+    assert(!skyrim_papyrusutil_requested_method("JsonUtil", "GetIntValue", 3));
     assert(!skyrim_papyrusutil_publish(&backend, FIXTURE_EPOCH));
     register_functions();
     skyrim_vm_epoch_registered(REGISTRY);
@@ -590,6 +610,11 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
     assert(!skyrim_papyrusutil_models_method(NULL, NULL, 0));
     const unsigned storage_count = globals ? SKSE_GLOBAL_METHOD_LIMIT : storage ? 2u : 0u;
     assert(skyrim_papyrusutil_storage_count() == storage_count);
+    assert(skyrim_papyrusutil_requested_method("JsonUtil", "GetIntValue", 3));
+    assert(skyrim_papyrusutil_requested_method("StorageUtil", "GetIntValue", 3) == (storage_count != 0));
+    assert(skyrim_papyrusutil_requested_method("storageutil", "IntListAdd", 4) == globals);
+    assert(!skyrim_papyrusutil_requested_method("StorageUtil", "IntListAdd", 3));
+    assert(skyrim_papyrusutil_requested_method("PapyrusUtil", "GetVersion", 0) == enabled);
     if (!storage_count) {
         SkyrimVmScope world;
         assert(skyrim_vm_scope_current(&world));
@@ -653,6 +678,21 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
         const uint32_t object = objects[i];
         assert(run_values(M32(M32(object) + RUN_SLOT * 4), object, REGISTRY, RESULT));
         assert(M32(RESULT) == 5 && M32(RESULT + 4) == (i == SKSE_SETTINGS_HAS_INT));
+    }
+    if (globals) {
+        /* A refused target or list length leaves the DLL running. A fault
+         * after the DLL changed a value retires it and must be visible. */
+        assert(!skyrim_papyrusutil_storage_activity().stopped);
+        form_argument = true;
+        argument(0, FIXTURE_ACTOR_CLASS, FIXTURE_PLAYER);
+        argument(1, 2, KEY_TEXT);
+        argument(2, 4, 0x7f7fffffu);
+        assert(storage_call(SKSE_GLOBAL_SET_FLOAT));
+        const SkyrimStorageActivity before = skyrim_papyrusutil_storage_activity();
+        assert(!storage_call(SKSE_GLOBAL_ADJUST_FLOAT));
+        const SkyrimStorageActivity after = skyrim_papyrusutil_storage_activity();
+        assert(after.stopped && after.player == before.player);
+        form_argument = false;
     }
     assert(skse_classic_values_retire(FIXTURE_EPOCH));
 }
