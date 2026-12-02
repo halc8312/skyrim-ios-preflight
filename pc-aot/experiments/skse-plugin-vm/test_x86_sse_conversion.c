@@ -124,9 +124,12 @@ static void convert(Conversion operation, bool memory, const uint64_t input[2], 
 static void check_comiss(void) {
     uint8_t bytes[] = {
         0xf3, 0x0f, 0x10, 0x44, 0x24, 0x04, // MOVSS xmm0, [esp+4]
-        0x68, 0xd5, 0x08, 0, 0, 0x9d,       // set all six arithmetic flags
-        0x0f, 0x2f, 0x44, 0x24, 0x08,       // COMISS xmm0, [esp+8]
-        0x9c, 0x58, 0xc3                     // PUSHFD, POP eax, RET
+        0x68, 0xd5, 0x0c, 0, 0, 0x9d,       // set all six arithmetic flags and DF
+        0xb8, 0x12, 0x34, 0x56, 0x78,       // MOV eax, 0x78563412
+        0x9f, 0xa3, 0x00, 0x00, 0x20, 0x00, // LAHF, MOV [scratch], eax
+        0x0f, 0x2f, 0x44, 0x24, 0x08,       // [U]COMISS xmm0, [esp+8]
+        0x9f, 0xa3, 0x04, 0x00, 0x20, 0x00, // LAHF, MOV [scratch+4], eax
+        0x9c, 0x58, 0xfc, 0xc3               // PUSHFD, POP eax, CLD, RET
     };
     SksePeImage image = {.base = IMAGE, .size = sizeof bytes, .bytes = bytes, .section_count = 1,
                          .sections = {{0, sizeof bytes, SKSE_PE_READ | SKSE_PE_EXEC}}};
@@ -135,10 +138,16 @@ static void check_comiss(void) {
         {0xff800000, 0x7f800000, 1}, {0x7f800000, 0x7f800000, 0x40},
         {0, 0x7fc00000, 0x45}, {0xff800001, 0, 0x45}
     };
-    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
-        SkseX86Result result = skse_x86_call(&image, IMAGE, (SkseX86Scratch){SCRATCH, scratch, sizeof scratch},
-                                            cases[i], 2, 30, (SkseX86Services){0}, SKSE_X86_CDECL);
-        assert(result.status == SKSE_X86_OK && (result.eax & 0x8d5) == cases[i][2]);
+    for (unsigned op = 0x2e; op <= 0x2f; ++op) {
+        bytes[24] = (uint8_t)op;
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+            SkseX86Result result = skse_x86_call(&image, IMAGE, (SkseX86Scratch){SCRATCH, scratch, sizeof scratch},
+                                                cases[i], 2, 30, (SkseX86Services){0}, SKSE_X86_CDECL);
+            assert(result.status == SKSE_X86_OK && (result.eax & 0xcd5) == (0x400 | cases[i][2]));
+            uint32_t flags[2];
+            memcpy(flags, scratch, sizeof flags);
+            assert(flags[0] == 0x7856d712 && flags[1] == (0x78560212 | cases[i][2] << 8));
+        }
     }
 }
 

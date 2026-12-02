@@ -2313,7 +2313,8 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
         operation = opcode == 0x28 ? VECTOR_LOAD : VECTOR_STORE;
         aligned_access = true;
         break;
-    case 0x2f: // COMISS xmm, xmm/m32
+    case 0x2e: // UCOMISS and COMISS set identical flags with masked exceptions.
+    case 0x2f:
         if (prefix) return false;
         operation = VECTOR_COMPARE_FLOAT;
         width = 4;
@@ -2942,6 +2943,9 @@ static void step(Vm *vm) {
         if (word != 4) break;
         // The guest only changes modeled user flags. ID stays clear: CPUID is unsupported.
         vm->flags = pop(vm) & USER_FLAGS;
+        return;
+    case 0x9f: // LAHF: AH receives SF:ZF:0:AF:0:PF:1:CF. Flags are unchanged.
+        write_operand(vm, reg(4), 1, (vm->flags & (SF | ZF | AF | PF | CF)) | 2u);
         return;
     case 0xa0:
     case 0xa1:
