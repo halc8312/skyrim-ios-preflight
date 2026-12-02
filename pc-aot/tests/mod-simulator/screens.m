@@ -486,8 +486,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
                                : @"スロット40 · このバージョンのプリセットには未対応です";
     XCTAssertTrue([self.app.staticTexts[nose] waitForExistenceWithTimeout:8]);
     XCTAssertTrue(self.app.staticTexts[unknown].exists);
-    XCTAssertFalse([self.app.staticTexts matchingPredicate:
-                    [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"Nordpreset1.slot"]].firstMatch.exists);
+    NSPredicate *bundled = [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"Nordpreset1.slot"];
+    XCTAssertFalse([self.app.staticTexts matchingPredicate:bundled].firstMatch.exists);
     [self capture:arabic ? @"ece-slot-preview-arabic" : @"ece-slot-preview"];
     [self goBackFrom:@"Enhanced Character Edit"];
     [self goBackFrom:features];
@@ -502,8 +502,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     NSString *expected = arabic ? @"\u2066Nordpreset1.slot\u2069 · ارتفاع الأنف \u200e-0.750000"
                                 : @"Nordpreset1.slot · 鼻の高さ -0.750000";
     XCTAssertTrue([self.app.staticTexts[expected] waitForExistenceWithTimeout:8]);
-    XCTAssertFalse([self.app.staticTexts matchingPredicate:
-                    [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"0.250000"]].firstMatch.exists);
+    NSPredicate *shadowed = [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"0.250000"];
+    XCTAssertFalse([self.app.staticTexts matchingPredicate:shadowed].firstMatch.exists);
     [self capture:arabic ? @"ece-bundled-arabic" : @"ece-bundled-japanese"];
     [self goBackFrom:@"Enhanced Character Edit"];
     [self goBackFrom:features];
