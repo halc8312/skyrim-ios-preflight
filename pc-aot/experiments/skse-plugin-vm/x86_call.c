@@ -2085,7 +2085,8 @@ static void branch(Vm *vm, uint32_t address, bool tail) {
 typedef enum {
     VECTOR_LOAD, VECTOR_STORE, VECTOR_FROM_GPR, VECTOR_TO_GPR,
     VECTOR_AND, VECTOR_OR, VECTOR_XOR, VECTOR_EQUAL, VECTOR_SIGN_BITS, VECTOR_SHUFFLE, VECTOR_UNPACK_LOW,
-    VECTOR_WIDEN_FLOAT, VECTOR_NARROW_FLOAT, VECTOR_NARROW_PAIR, VECTOR_COMPARE_FLOAT, VECTOR_MULTIPLY_FLOAT
+    VECTOR_WIDEN_FLOAT, VECTOR_NARROW_FLOAT, VECTOR_WIDEN_PAIR, VECTOR_NARROW_PAIR,
+    VECTOR_COMPARE_FLOAT, VECTOR_MULTIPLY_FLOAT
 } VectorOp;
 
 /* Scalar IEEE-754 conversions with the guest's default rounding mode.
@@ -2228,7 +2229,7 @@ static void x87_instruction(Vm *vm, uint32_t opcode) {
         return;
     }
     const unsigned group = (modrm >> 3) & 7;
-    const bool arithmetic = opcode == 0xdc;
+    const bool arithmetic = opcode == 0xdc || opcode == 0xd8; // m64real / m32real
     const bool transfer = opcode == 0xd9 || opcode == 0xdd;
     const bool integer_load = opcode == 0xdb && group == 0; // FILD m32
     const bool supported = integer_load || (arithmetic && (group <= 1 || group >= 4)) ||
@@ -2239,7 +2240,7 @@ static void x87_instruction(Vm *vm, uint32_t opcode) {
     }
     const Operand operand = decode_rm(vm, modrm);
     if (vm->status != SKSE_X86_OK) return;
-    const unsigned width = opcode == 0xd9 || integer_load ? 4 : 8;
+    const unsigned width = opcode == 0xd8 || opcode == 0xd9 || integer_load ? 4 : 8;
     const bool store = transfer && group != 0;
     if ((arithmetic || store) && !vm->x87_depth) {
         fail(vm, SKSE_X86_UNSUPPORTED_INSTRUCTION);
@@ -2323,7 +2324,10 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
         width = 4;
         break;
     case 0x5a:
-        if (prefix == REPEAT) {
+        if (!prefix) {
+            operation = VECTOR_WIDEN_PAIR; // CVTPS2PD xmm, xmm/m64
+            width = 8;
+        } else if (prefix == REPEAT) {
             operation = VECTOR_WIDEN_FLOAT;
             width = 4;
         } else if (prefix == SCALAR_DOUBLE) {
@@ -2471,6 +2475,10 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
         write_bits(xmm, 8, widen_float(little_endian(other, 4)));
     } else if (operation == VECTOR_NARROW_FLOAT) {
         write_bits(xmm, 4, narrow_float(little_quad(other)));
+    } else if (operation == VECTOR_WIDEN_PAIR) {
+        const uint64_t first = widen_float(little_endian(other, 4)), second = widen_float(little_endian(other + 4, 4));
+        write_bits(xmm, 8, first);
+        write_bits(xmm + 8, 8, second);
     } else if (operation == VECTOR_NARROW_PAIR) {
         const uint32_t first = narrow_float(little_quad(other)), second = narrow_float(little_quad(other + 8));
         write_bits(xmm, 4, first);
@@ -2994,6 +3002,7 @@ static void step(Vm *vm) {
         else vm->ip += offset;
         return;
     }
+    case 0xd8:
     case 0xd9:
     case 0xda:
     case 0xdb:

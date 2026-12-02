@@ -64,6 +64,25 @@ static void status_and_precision(void) {
     assert(guest_binary(7, one, UINT64_C(0x4008000000000000)) == UINT64_C(0x4008000000000000));
     assert(run(cancel, sizeof cancel, big, one).status == SKSE_X86_OK && quad(scratch) == one);
 
+    /* ST(0) is 1.0 and m32real is -2.0 in the final four readable bytes. */
+    uint8_t single[] = {0xdd, 0x05, 0, 0, 0, 0, 0xd8, 0x05, 0, 0, 0, 0, 0xdd, 0x1d, 0, 0, 0, 0, 0xc3};
+    const uint64_t answers[8] = {
+        UINT64_C(0xbff0000000000000), UINT64_C(0xc000000000000000), 0, 0, // FADD, FMUL
+        UINT64_C(0x4008000000000000), UINT64_C(0xc008000000000000),       // FSUB, FSUBR
+        UINT64_C(0xbfe0000000000000), UINT64_C(0xc000000000000000)        // FDIV, FDIVR
+    };
+    word(single + 2, 4, Values);
+    word(single + 8, 4, Values + 12);
+    word(single + 14, 4, Scratch);
+    for (unsigned g = 0; g < 8; ++g) {
+        if (!answers[g]) continue;
+        single[7] = (uint8_t)(0x05 | g << 3);
+        assert(run(single, sizeof single, one, UINT64_C(0xc000000000000000)).status == SKSE_X86_OK);
+        assert(quad(scratch) == answers[g]);
+    }
+    word(single + 8, 4, Values + 13);
+    assert(run(single, sizeof single, one, 0).status == SKSE_X86_MEMORY_FAULT);
+
     uint8_t compare[] = {0xdd, 0x05, 0, 0, 0, 0, 0xdd, 0x05, 0, 0, 0, 0, 0xda, 0xe9, 0xdf, 0xe0, 0xc3};
     word(compare + 2, 4, Values + 8);
     word(compare + 8, 4, Values);

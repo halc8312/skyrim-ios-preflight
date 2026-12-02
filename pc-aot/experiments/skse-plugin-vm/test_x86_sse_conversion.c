@@ -15,9 +15,9 @@
 #include "x86_call.h"
 #endif
 
-typedef enum { WIDEN, NARROW, PACKED } Conversion;
+typedef enum { WIDEN, NARROW, NARROW_PAIR, WIDEN_PAIR } Conversion;
 
-static const char *const mnemonics[] = {"CVTSS2SD", "CVTSD2SS", "CVTPD2PS"};
+static const char *const mnemonics[] = {"CVTSS2SD", "CVTSD2SS", "CVTPD2PS", "CVTPS2PD"};
 static const uint32_t initial[] = {0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff};
 
 static const uint32_t singles[] = {
@@ -60,7 +60,8 @@ static void convert(Conversion operation, bool memory, const uint64_t input[2], 
     switch (operation) {
     case WIDEN: CONVERT_MODE(cvtss2sd); break;
     case NARROW: CONVERT_MODE(cvtsd2ss); break;
-    case PACKED: CONVERT_MODE(cvtpd2ps); break;
+    case NARROW_PAIR: CONVERT_MODE(cvtpd2ps); break;
+    case WIDEN_PAIR: CONVERT_MODE(cvtps2pd); break;
     }
 #undef CONVERT_MODE
 #undef RUN_SSE
@@ -72,7 +73,7 @@ enum { IMAGE = 0x00100000, SCRATCH = 0x00200000, DATA_OFFSET = 0x80, OUTPUT_OFFS
 
 static void instruction(uint8_t *bytes, size_t *used, uint8_t prefix, uint8_t opcode,
                         uint8_t operand, uint32_t address) {
-    bytes[(*used)++] = prefix;
+    if (prefix) bytes[(*used)++] = prefix;
     bytes[(*used)++] = 0x0f;
     bytes[(*used)++] = opcode;
     bytes[(*used)++] = operand;
@@ -82,14 +83,15 @@ static void instruction(uint8_t *bytes, size_t *used, uint8_t prefix, uint8_t op
 }
 
 static SkseX86Result interpreted(Conversion operation, bool memory, const uint64_t input[2], bool truncated) {
-    static const uint8_t prefixes[] = {0xf3, 0xf2, 0x66};
-    static const uint32_t widths[] = {4, 8, 16};
+    static const uint8_t prefixes[] = {0xf3, 0xf2, 0x66, 0};
+    static const uint32_t widths[] = {4, 8, 16, 8};
     uint8_t image_bytes[DATA_OFFSET + 16] = {0};
     size_t used = 0;
     instruction(image_bytes, &used, 0xf3, 0x6f, 0x05, SCRATCH); // MOVDQU xmm0, [initial]
+    const unsigned source = operation == WIDEN_PAIR ? 0 : 1; // CVTPS2PD xmm0, xmm0 aliases both input lanes.
     if (!memory)
-        instruction(image_bytes, &used, 0xf3, 0x6f, 0x0d, SCRATCH + 16); // MOVDQU xmm1, [input]
-    instruction(image_bytes, &used, prefixes[operation], 0x5a, memory ? 0x05 : 0xc1, IMAGE + DATA_OFFSET);
+        instruction(image_bytes, &used, 0xf3, 0x6f, 0x05 + 8 * source, SCRATCH + 16);
+    instruction(image_bytes, &used, prefixes[operation], 0x5a, memory ? 0x05 : 0xc0 + source, IMAGE + DATA_OFFSET);
     instruction(image_bytes, &used, 0xf3, 0x7f, 0x05, SCRATCH + OUTPUT_OFFSET); // MOVDQU [output], xmm0
     image_bytes[used++] = 0xc3; // RET
 
@@ -167,7 +169,7 @@ static void check_boundaries(void) {
     check_comiss();
     check_mulss();
     const uint64_t input[] = {UINT64_C(0x3ff0000030000000), UINT64_C(0xb690000000000000)};
-    for (Conversion operation = WIDEN; operation <= PACKED; ++operation) {
+    for (Conversion operation = WIDEN; operation <= WIDEN_PAIR; ++operation) {
         SkseX86Result result = interpreted(operation, true, input, true);
         assert(result.status == SKSE_X86_MEMORY_FAULT && result.fault_address == IMAGE + DATA_OFFSET);
         for (unsigned i = 0; i < 16; ++i) assert(scratch[OUTPUT_OFFSET + i] == 0xa5);
@@ -182,9 +184,13 @@ static void check_boundaries(void) {
     convert(NARROW, true, input, out);
     memcpy(lanes, out, sizeof lanes);
     assert(lanes[0] == 0x3f800002);
-    convert(PACKED, true, input, out);
+    convert(NARROW_PAIR, true, input, out);
     memcpy(lanes, out, sizeof lanes);
     assert(lanes[0] == 0x3f800002 && lanes[1] == 0x80000000 && lanes[2] == 0 && lanes[3] == 0);
+    const uint64_t pair[] = {UINT64_C(0x800000003f800000), 0};
+    convert(WIDEN_PAIR, false, pair, out);
+    memcpy(lanes, out, sizeof lanes);
+    assert(lanes[0] == 0 && lanes[1] == 0x3ff00000 && lanes[2] == 0 && lanes[3] == 0x80000000);
 }
 #endif
 
@@ -193,8 +199,8 @@ static void sample(Conversion operation, const uint64_t input[2]) {
     for (unsigned memory = 0; memory <= 1; ++memory) {
         uint8_t out[16];
         convert(operation, memory, input, out);
-        if (operation == PACKED) assert(!memcmp(out + 8, packed_upper, sizeof packed_upper));
-        else {
+        if (operation == NARROW_PAIR) assert(!memcmp(out + 8, packed_upper, sizeof packed_upper));
+        else if (operation != WIDEN_PAIR) {
             unsigned converted = operation == WIDEN ? 2 : 1;
             assert(!memcmp(out + converted * 4, initial + converted, (4 - converted) * 4));
         }
@@ -209,15 +215,19 @@ int main(void) {
 #ifndef SKSE_NATIVE_SSE_REFERENCE
     check_boundaries();
 #endif
-    for (size_t i = 0; i < sizeof singles / sizeof singles[0]; ++i) {
-        _Alignas(16) const uint64_t input[2] = {UINT64_C(0x8765432100000000) | singles[i], UINT64_C(0x0123456789abcdef)};
+    const size_t single_count = sizeof singles / sizeof singles[0];
+    for (size_t i = 0; i < single_count; ++i) {
+        _Alignas(16) const uint64_t input[2] = {
+            (uint64_t)singles[single_count - i - 1] << 32 | singles[i], UINT64_C(0x0123456789abcdef)
+        };
         sample(WIDEN, input);
+        sample(WIDEN_PAIR, input);
     }
     size_t count = sizeof doubles / sizeof doubles[0];
     for (size_t i = 0; i < count; ++i) {
         _Alignas(16) const uint64_t input[2] = {doubles[i], doubles[count - i - 1]};
         sample(NARROW, input);
-        sample(PACKED, input);
+        sample(NARROW_PAIR, input);
     }
     return 0;
 }

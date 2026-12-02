@@ -32,7 +32,7 @@ class SseConversionTests(unittest.TestCase):
             source = "test_x86_sse_conversion.c"
             compile_interpreter(compiler, guest, source, flags)
             actual = run(guest, capture_output=True, text=True).stdout.splitlines()
-            for instruction in ("CVTSS2SD", "CVTSD2SS", "CVTPD2PS"):
+            for instruction in ("CVTSS2SD", "CVTSD2SS", "CVTPD2PS", "CVTPS2PD"):
                 for form in ("reg", "mem"):
                     self.assertTrue(any(row.startswith(f"{instruction} {form} ") for row in actual))
             if sys.platform == "win32":
