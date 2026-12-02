@@ -79,7 +79,10 @@ static const SettingsSignature storage_signatures[SKSE_GLOBAL_METHOD_LIMIT] = {
     [SKSE_GLOBAL_GET_STRING] = {"GetStringValue", 2, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 2}},
     [SKSE_GLOBAL_SET_STRING] = {"SetStringValue", 2, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 2}},
     [SKSE_GLOBAL_HAS_STRING] = {"HasStringValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}},
-    [SKSE_GLOBAL_UNSET_STRING] = {"UnsetStringValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}}
+    [SKSE_GLOBAL_UNSET_STRING] = {"UnsetStringValue", 5, 2, {SKSE_CLASSIC_CATALOG_FORM, 2}},
+#define SKSE_LIST_SIGNATURE(ID, name, result, count, a, b) [ID] = {name, result, count, {SKSE_CLASSIC_CATALOG_FORM, 2, a, b}},
+    SKSE_STORAGE_LIST_ROWS(SKSE_LIST_SIGNATURE)
+#undef SKSE_LIST_SIGNATURE
 };
 
 struct SkseClassicSettings {
@@ -495,20 +498,46 @@ bool skse_classic_storage_has_globals(const SkseClassicSettings *settings, uint6
     return settings && settings->epoch == epoch && !settings->retired && settings->globals[0] != NULL;
 }
 
-SkseSettingsStatus skse_classic_storage_invoke_global(SkseClassicSettings *settings, uint64_t epoch,
-    SkseStorageGlobalMethod method, const SkseClassicScalar *arguments, size_t count, uint32_t uptime_ms,
+enum { StoragePlayer = 0x14, StorageCharacter = 0x3e };
+
+static bool storage_actor_valid(const SkseClassicFormSnapshot *actor) {
+    return actor && actor->type == StorageCharacter && (actor->id & 0x00ffffffu) &&
+        (actor->id >> 24) < SKSE_CLASSIC_MOD_LIMIT &&
+        actor->handle == (UINT64_C(0xffff00000000) | actor->id);
+}
+
+static SkseSettingsStatus storage_invoke(SkseClassicSettings *settings, uint64_t epoch,
+    SkseStorageGlobalMethod method, const SkseClassicFormSnapshot *actor,
+    const SkseClassicScalar *arguments, size_t count, uint32_t uptime_ms,
     SkseClassicScalarResult *output, uint64_t *ticket, SkseX86Result *trace) {
     if (trace) *trace = (SkseX86Result){.status = SKSE_X86_BAD_ARGUMENT};
     if (!settings || settings->epoch != epoch || settings->pending || !arguments || !output || !ticket ||
         (unsigned)method >= SKSE_GLOBAL_METHOD_LIMIT) return SKSE_SETTINGS_ARGUMENT;
     const SkseClassicDeclaration *row = settings->globals[method];
     if (!row) return SKSE_SETTINGS_SIGNATURE;
-    if (count != row->count || arguments[1].text_size < 2 ||
-        (count == 3 && arguments[2].type == 4 && (arguments[2].bits & 0x7f800000u) == 0x7f800000u))
-        return SKSE_SETTINGS_ARGUMENT;
+    if (count != row->count || arguments[1].text_size < 2) return SKSE_SETTINGS_ARGUMENT;
+    for (size_t i = 2; i < count; ++i)
+        if (arguments[i].type == 4 && (arguments[i].bits & 0x7f800000u) == 0x7f800000u)
+            return SKSE_SETTINGS_ARGUMENT;
     /* The scalar frame requires exact types, an empty Form payload and
-     * bounded NUL-terminated strings. No identity is supplied for None. */
-    return settings_execute(settings, row, arguments, count, uptime_ms, false, NULL, NULL, output, ticket, trace);
+     * bounded NUL-terminated strings. Only the snapshot supplies an identity. */
+    return settings_execute(settings, row, arguments, count, uptime_ms, false, NULL, actor, output, ticket, trace);
+}
+
+SkseSettingsStatus skse_classic_storage_invoke_global(SkseClassicSettings *settings, uint64_t epoch,
+    SkseStorageGlobalMethod method, const SkseClassicScalar *arguments, size_t count, uint32_t uptime_ms,
+    SkseClassicScalarResult *output, uint64_t *ticket, SkseX86Result *trace) {
+    return storage_invoke(settings, epoch, method, NULL, arguments, count, uptime_ms, output, ticket, trace);
+}
+
+SkseSettingsStatus skse_classic_storage_invoke_actor(SkseClassicSettings *settings, uint64_t epoch,
+    SkseStorageGlobalMethod method, const SkseClassicFormSnapshot *actor, const SkseClassicScalar *arguments,
+    size_t count, uint32_t uptime_ms, SkseClassicScalarResult *output, uint64_t *ticket, SkseX86Result *trace) {
+    if (!storage_actor_valid(actor) || (settings && settings->storage_keyword_id == actor->id)) {
+        if (trace) *trace = (SkseX86Result){.status = SKSE_X86_BAD_ARGUMENT};
+        return SKSE_SETTINGS_ARGUMENT;
+    }
+    return storage_invoke(settings, epoch, method, actor, arguments, count, uptime_ms, output, ticket, trace);
 }
 
 static bool lantern_owner(const SkseLoadedMod *owner) {
@@ -553,7 +582,9 @@ SkseSettingsStatus skse_classic_storage_invoke_keyword(SkseClassicSettings *sett
                             NULL, keyword, output, ticket, trace);
 }
 
-enum { ClassicStorageWork = 250000 };
+/* Formatting and parsing mixed scalar/list records can exceed 500000
+ * work with two scopes and twelve mods. Only record I/O gets this budget. */
+enum { ClassicStorageRevertWork = 250000, ClassicStorageRecordWork = 750000 };
 
 static SkseSettingsStatus storage_views(SkseClassicSettings *settings, uint64_t epoch,
     const SkseLoadedMod *mods, size_t count, uint8_t singleton[4], SkseX86ReadView views[4]) {
@@ -601,27 +632,74 @@ static SkseSettingsStatus storage_views(SkseClassicSettings *settings, uint64_t 
     return SKSE_SETTINGS_OK;
 }
 
-static SkseSessionResult load_keyword_storage(SksePluginSession *session, uint32_t uptime_ms, uint32_t form_id) {
-    enum { KeywordView = 0x14009000, LookupFormByID = 0x00451a30, CatalogViewCount = 4 };
+typedef struct {
+    const SksePluginRecordSet *records;
+    const SkseSerialResolvers *resolvers;
+    const SkseClassicFormSnapshot *actors;
+    size_t actor_count;
+} StorageRestore;
+
+static int storage_form_order(const void *left, const void *right) {
+    const uint32_t a = ((const SkseClassicLoadForm *)left)->form_id, b = ((const SkseClassicLoadForm *)right)->form_id;
+    return (a > b) - (a < b);
+}
+
+/* Build the lookup table before Revert. Only the current host-supplied
+ * actors and the separately bound Keyword authorize a lookup. Place their
+ * read-only projections past the variable-sized DataHandler catalog. */
+static SkseSettingsStatus storage_load_forms(const SkseClassicSettings *settings, const StorageRestore *load,
+    const SkseLoadedMod *mods, size_t mod_count, uint32_t base, SkseClassicLoadForms *out, SkseX86ReadView *view) {
+    const uint32_t keyword = settings->storage_keyword_id;
+    if (load->actor_count > SKSE_CLASSIC_LOAD_FORMS_MAX - (size_t)(keyword != 0) ||
+        (load->actor_count && !load->actors)) return SKSE_SETTINGS_ARGUMENT;
+    if (load->actor_count && !settings->globals[0]) return SKSE_SETTINGS_SIGNATURE;
+    const size_t count = load->actor_count + (keyword != 0);
+    if (!count) return SKSE_SETTINGS_OK;
+    for (size_t i = 0; i < load->actor_count; ++i) {
+        const SkseClassicFormSnapshot *actor = &load->actors[i];
+        if (!storage_actor_valid(actor) || (actor->id >> 24) >= mod_count ||
+            (actor->id == StoragePlayer && skse_classic_mod_name_compare(mods[0].name, mods[0].length,
+                (const uint8_t *)"Skyrim.esm", sizeof "Skyrim.esm" - 1))) return SKSE_SETTINGS_ARGUMENT;
+    }
+    SkseClassicLoadForm *rows = calloc(count, sizeof *rows + SKSE_CLASSIC_FORM_VIEW_BYTES);
+    if (!rows) return SKSE_SETTINGS_MEMORY;
+    for (size_t i = 0; i < load->actor_count; ++i)
+        rows[i] = (SkseClassicLoadForm){.form_id = load->actors[i].id, .type = StorageCharacter};
+    if (keyword) rows[load->actor_count] = (SkseClassicLoadForm){.form_id = keyword, .type = LANTERN_KEYWORD_TYPE};
+    qsort(rows, count, sizeof *rows, storage_form_order);
+    uint8_t *bytes = (uint8_t *)(rows + count);
+    for (size_t i = 0; i < count; ++i) {
+        if (i && rows[i].form_id == rows[i - 1].form_id) {
+            free(rows);
+            return SKSE_SETTINGS_ARGUMENT;
+        }
+        const uint32_t offset = (uint32_t)i * SKSE_CLASSIC_FORM_VIEW_BYTES;
+        rows[i].view = base + offset;
+        write_word(bytes + offset + 0x0c, rows[i].form_id);
+        bytes[offset + 0x12] = rows[i].type;
+    }
+    *out = (SkseClassicLoadForms){.owner = 0, .forms = rows, .count = count};
+    *view = (SkseX86ReadView){base, bytes, count * SKSE_CLASSIC_FORM_VIEW_BYTES};
+    return SKSE_SETTINGS_OK;
+}
+
+static SkseSessionResult load_form_storage(SksePluginSession *session, uint32_t uptime_ms,
+                                           const SkseClassicLoadForms *forms, const SkseX86ReadView *view) {
+    enum { LookupFormByID = 0x00451a30, CatalogViewCount = 4 };
     SkseX86Services *services = &session->vm.services;
     const SkseX86ReadView *prior_views = services->read_views;
     const size_t prior_services = services->count;
     if (services->read_view_count != CatalogViewCount || services->entries != session->entries ||
         prior_services >= SKSE_X86_MAX_SERVICES || services->classic_load_forms) return SKSE_SESSION_UNAVAILABLE;
 
-    uint8_t body[SKSE_CLASSIC_FORM_VIEW_BYTES] = {0};
-    write_word(body + 0x0c, form_id);
-    body[0x12] = LANTERN_KEYWORD_TYPE;
     SkseX86ReadView views[CatalogViewCount + 1];
     memcpy(views, prior_views, CatalogViewCount * sizeof views[0]);
-    views[CatalogViewCount] = (SkseX86ReadView){KeywordView, body, sizeof body};
-    const SkseClassicLoadForm keyword = {form_id, KeywordView, LANTERN_KEYWORD_TYPE};
-    const SkseClassicLoadForms forms = {.owner = 0, .forms = &keyword, .count = 1};
+    views[CatalogViewCount] = *view;
     services->read_views = views;
     services->read_view_count = CatalogViewCount + 1;
-    services->classic_load_forms = &forms;
+    services->classic_load_forms = forms;
     session->entries[services->count++] = (SkseX86Service){LookupFormByID, 0, SKSE_X86_CLASSIC_LOOKUP_FORM};
-    const SkseSessionResult result = session_serialization(session, SKSE_SERIAL_LOAD, ClassicStorageWork, uptime_ms);
+    const SkseSessionResult result = session_serialization(session, SKSE_SERIAL_LOAD, ClassicStorageRecordWork, uptime_ms);
     services->classic_load_forms = NULL;
     services->read_views = prior_views;
     services->read_view_count = CatalogViewCount;
@@ -629,17 +707,16 @@ static SkseSessionResult load_keyword_storage(SksePluginSession *session, uint32
     return result;
 }
 
-static SkseSessionResult restore_storage(SksePluginSession *session, const SksePluginRecordSet *input,
-                                         const SkseSerialResolvers *resolvers, uint32_t uptime_ms,
-                                         uint32_t storage_keyword_id) {
+static SkseSessionResult restore_storage(SksePluginSession *session, const StorageRestore *load,
+    uint32_t uptime_ms, const SkseClassicLoadForms *forms, const SkseX86ReadView *view) {
     if (!session->serial.callbacks[SKSE_SERIAL_REVERT - SKSE_SERIAL_REVERT] ||
         !session->serial.callbacks[SKSE_SERIAL_LOAD - SKSE_SERIAL_REVERT]) return SKSE_SESSION_UNAVAILABLE;
-    if (!skse_x86_records_copy(&session->serial.records, &input->records)) return SKSE_SESSION_NO_MEMORY;
-    SkseSessionResult result = session_serialization(session, SKSE_SERIAL_REVERT, ClassicStorageWork, uptime_ms);
+    if (!skse_x86_records_copy(&session->serial.records, &load->records->records)) return SKSE_SESSION_NO_MEMORY;
+    SkseSessionResult result = session_serialization(session, SKSE_SERIAL_REVERT, ClassicStorageRevertWork, uptime_ms);
     if (result == SKSE_SESSION_OK) {
-        session->serial.resolvers = resolvers;
-        result = storage_keyword_id ? load_keyword_storage(session, uptime_ms, storage_keyword_id)
-                                    : session_serialization(session, SKSE_SERIAL_LOAD, ClassicStorageWork, uptime_ms);
+        session->serial.resolvers = load->resolvers;
+        result = forms->count ? load_form_storage(session, uptime_ms, forms, view)
+                              : session_serialization(session, SKSE_SERIAL_LOAD, ClassicStorageRecordWork, uptime_ms);
         session->serial.resolvers = NULL;
     }
     skse_x86_records_close(&session->serial.records);
@@ -648,11 +725,21 @@ static SkseSessionResult restore_storage(SksePluginSession *session, const SkseP
 
 static SkseSettingsStatus storage_run(SkseClassicSettings *settings, uint64_t epoch,
     const SkseLoadedMod *mods, size_t count, uint32_t uptime_ms,
-    const SksePluginRecordSet *input, const SkseSerialResolvers *resolvers, SksePluginRecordSet **out) {
+    const StorageRestore *load, SksePluginRecordSet **out) {
     uint8_t singleton[4];
     SkseX86ReadView views[4];
     SkseSettingsStatus status = storage_views(settings, epoch, mods, count, singleton, views);
     if (status != SKSE_SETTINGS_OK) return status;
+    SkseClassicLoadForms forms = {0};
+    SkseX86ReadView body = {0};
+    if (load) {
+        status = storage_load_forms(settings, load, mods, count, views[3].base + (uint32_t)views[3].length,
+                                    &forms, &body);
+        if (status != SKSE_SETTINGS_OK) {
+            free((void *)views[3].bytes);
+            return status;
+        }
+    }
 
     SksePluginSession *session = &settings->session;
     SkseX86Services *services = &session->vm.services;
@@ -661,18 +748,19 @@ static SkseSettingsStatus storage_run(SkseClassicSettings *settings, uint64_t ep
     services->read_views = views;
     services->read_view_count = sizeof views / sizeof views[0];
     SkseSessionResult result = SKSE_SESSION_UNAVAILABLE;
-    if (input) result = restore_storage(session, input, resolvers, uptime_ms, settings->storage_keyword_id);
-    else if (!out) result = session_serialization(session, SKSE_SERIAL_REVERT, ClassicStorageWork, uptime_ms);
+    if (load) result = restore_storage(session, load, uptime_ms, &forms, &body);
+    else if (!out) result = session_serialization(session, SKSE_SERIAL_REVERT, ClassicStorageRevertWork, uptime_ms);
     else if (session->serial.callbacks[SKSE_SERIAL_SAVE - SKSE_SERIAL_REVERT])
-        result = collect_session_records(session, ClassicStorageWork, uptime_ms, out);
+        result = collect_session_records(session, ClassicStorageRecordWork, uptime_ms, out);
     services->read_views = old_views;
     services->read_view_count = old_count;
+    free((void *)forms.forms);
     free((void *)views[3].bytes);
     if (result == SKSE_SESSION_NO_MEMORY) return SKSE_SETTINGS_MEMORY;
     if (result == SKSE_SESSION_FAULTED) {
         const SkseX86Result *fault = &session->result.serialization_fault;
         fprintf(stderr, "StorageUtil %s vm=%u ip=%08x address=%08x service=%08x work=%u\n",
-                input ? "restore" : out ? "capture" : "reset", (unsigned)fault->status, fault->instruction_va,
+                load ? "restore" : out ? "capture" : "reset", (unsigned)fault->status, fault->instruction_va,
                 fault->fault_address, fault->failed_service, fault->work);
     }
     return result == SKSE_SESSION_OK ? SKSE_SETTINGS_OK : settings_retire(settings, SKSE_SETTINGS_EXECUTION);
@@ -681,17 +769,25 @@ static SkseSettingsStatus storage_run(SkseClassicSettings *settings, uint64_t ep
 SkseSettingsStatus skse_classic_storage_capture(SkseClassicSettings *settings, uint64_t epoch,
     const SkseLoadedMod *mods, size_t count, uint32_t uptime_ms, SksePluginRecordSet **out) {
     if (!out || *out) return SKSE_SETTINGS_ARGUMENT;
-    return storage_run(settings, epoch, mods, count, uptime_ms, NULL, NULL, out);
+    return storage_run(settings, epoch, mods, count, uptime_ms, NULL, out);
 }
 
 SkseSettingsStatus skse_classic_storage_reset(SkseClassicSettings *settings, uint64_t epoch,
     const SkseLoadedMod *mods, size_t count, uint32_t uptime_ms) {
-    return storage_run(settings, epoch, mods, count, uptime_ms, NULL, NULL, NULL);
+    return storage_run(settings, epoch, mods, count, uptime_ms, NULL, NULL);
 }
 
 SkseSettingsStatus skse_classic_storage_restore(SkseClassicSettings *settings, uint64_t epoch,
     const SkseLoadedMod *mods, size_t count, uint32_t uptime_ms,
     const SksePluginRecordSet *input, const SkseSerialResolvers *resolvers) {
+    return skse_classic_storage_restore_actors(settings, epoch, mods, count, uptime_ms, input, resolvers, NULL, 0);
+}
+
+SkseSettingsStatus skse_classic_storage_restore_actors(SkseClassicSettings *settings, uint64_t epoch,
+    const SkseLoadedMod *mods, size_t count, uint32_t uptime_ms,
+    const SksePluginRecordSet *input, const SkseSerialResolvers *resolvers,
+    const SkseClassicFormSnapshot *actors, size_t actor_count) {
     if (skse_plugin_record_set_uid(input) != SKSE_CLASSIC_STORAGE_UID) return SKSE_SETTINGS_ARGUMENT;
-    return storage_run(settings, epoch, mods, count, uptime_ms, input, resolvers, NULL);
+    const StorageRestore load = {input, resolvers, actors, actor_count};
+    return storage_run(settings, epoch, mods, count, uptime_ms, &load, NULL);
 }

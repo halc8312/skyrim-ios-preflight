@@ -8,14 +8,20 @@
 #include <stdio.h>
 #include <string.h>
 
+#define GAME_SKYRIM 1
+#define SKYDREAM_SKSE 1
+#include "skse_compat.c"
+#include "classic_papyrus_int0.c.in"
+#include "classic_papyrus_values.c.in"
+
 enum {
-    SP = 0x2f00, ID_SP = 0x2d00, ACTOR = 0x2c00, IDENTIFIER = 0x2b00,
-    ACTOR_CLASS = 0x2a00, FORM_CLASS = 0x2a10, NATIVE = 0x2900, TABLE = 0x2800,
-    ENTRY = 0x2780, POLICY = 0x2600, POLICY_VTABLE = 0x2620, PAGE = 0x2400,
-    FRAME = PAGE + 0x10, FIRST_ARG = FRAME + 0x24, STACK = 0x2200, PAGES = 0x2260,
-    REGISTRY = 0x2110, FORM_ID = 0x0a012345, BASE_VALUE = FRAME + 0x14,
-    KEYWORD_CLASS = 0x2a20, KEYWORD_TYPE = 0x04, KEYWORD_ID = 0x4a01d9a9, OTHER_KEYWORD_ID = 0x4b01d9a9,
-    OTHER_KEYWORD = 0x2b80, OTHER_ENTRY = ENTRY + 12, STACK_ID = 9, RESULT = 0x2e00,
+    SP = 0x12f00, ID_SP = 0x12d00, ACTOR = 0x12c00, IDENTIFIER = 0x12b00,
+    ACTOR_CLASS = 0x12a00, FORM_CLASS = 0x12a10, REFERENCE_CLASS = 0x12a30, NATIVE = 0x12900, TABLE = 0x12800,
+    ENTRY = 0x12780, POLICY = 0x12600, POLICY_VTABLE = 0x10eba1c, PAGE = 0x12400,
+    FRAME = PAGE + 0x10, FIRST_ARG = FRAME + 0x24, STACK = 0x12200, PAGES = 0x12260,
+    REGISTRY = 0x12110, FORM_ID = 0x0a012345, BASE_VALUE = FRAME + 0x14,
+    KEYWORD_CLASS = 0x12a20, KEYWORD_TYPE = 0x04, KEYWORD_ID = 0x4a01d9a9, OTHER_KEYWORD_ID = 0x4b01d9a9,
+    OTHER_KEYWORD = 0x12b80, OTHER_ENTRY = ENTRY + 12, STACK_ID = 9, RESULT = 0x12e00,
     SCOPE_EPOCH = 17, AUDITED_LOOKUP = 0x10000,
     KEYWORD_TYPE_SELECTOR = 0x8b3d24, KEYWORD_TYPE_DESTINATION = 0x8b3d10, KEYWORD_TYPE_FALLBACK = 0x8b3c78,
     FORM_HIGH = 0xffff, DELETED = 1 << 21, FORM_TABLE_LOCK = 0x12e59e4,
@@ -24,6 +30,7 @@ enum {
     THREAD_IMPORT = 0x106b20c, DECREMENT_IMPORT = 0x106b154, CRC_TABLE = 0x110d240,
     INVALID_HANDLE = 0x8b4300, IS_TYPE = 0x8b3b20, IS_VALID = 0x8b3d60, RESOLVE = 0x8b3e30,
     HOST_CAS = 1, HOST_SLEEP = 2, HOST_THREAD = 3, HOST_DECREMENT = 4,
+    HOST_INCREMENT = 5, HOST_CLASS = 6, PLAYER_SLOT = 0x1b2e8e4, PLAYER_TABLE = 0x10d201c,
 };
 
 typedef enum FormResult { INVALID, NONE, RESOLVED_ACTOR, RESOLVED_KEYWORD } FormResult;
@@ -41,7 +48,7 @@ static EntrySample entries[5];
 static FormResult result;
 static uint32_t result_id, unpacked_type;
 static bool stock_resolved, replace_during_resolve;
-static bool keyword_trial, typed_keyword;
+static bool keyword_trial, typed_keyword, player_trial;
 static uint32_t scoped_value, scoped_epoch;
 
 void f_8F8120(CPU *);
@@ -53,6 +60,14 @@ void f_8B4300(CPU *);
 void f_8B3B20(CPU *);
 void f_8B3D60(CPU *);
 void f_8B3E30(CPU *);
+void f_8D8E30(CPU *);
+void f_8D8EA0(CPU *);
+void f_8C1B40(CPU *);
+void f_8D9510(CPU *);
+void f_8D9390(CPU *);
+void f_C307C0(CPU *);
+void f_C48B90(CPU *);
+void f_C707B0(CPU *);
 
 #define UNREACHABLE(name) \
     void name(CPU *cpu) { (void)cpu; assert(0 && "unexpected branch in stock Form argument"); }
@@ -62,6 +77,16 @@ UNREACHABLE(f_56B6C0)
 UNREACHABLE(f_5509E0)
 UNREACHABLE(f_663410)
 UNREACHABLE(f_F520BC)
+UNREACHABLE(f_C34ED0)
+UNREACHABLE(f_C30720)
+UNREACHABLE(f_C30E90)
+UNREACHABLE(f_C2BCD0)
+UNREACHABLE(f_A487B0)
+
+void f_C306A0(CPU *cpu) {
+    assert(player_trial && cpu->r[1] == IDENTIFIER);
+    cpu->r[4] += 4;
+}
 
 void rt_call(CPU *cpu, uint32_t target)
 {
@@ -87,6 +112,18 @@ void rt_call_ic(CPU *cpu, uint32_t target, const FnEntry **cache)
     case RESOLVE:
         f_8B3E30(cpu);
         return;
+    case 0xc707b0:
+        assert(player_trial && cpu->r[1] == ACTOR);
+        f_C707B0(cpu);
+        return;
+    case HOST_CLASS: {
+        const uint32_t type = M32(sp + 4);
+        assert(player_trial && cpu->r[1] == REGISTRY && (type == 0 || type == 0x3d || type == 0x3e));
+        M32(M32(sp + 8)) = type == 0x3e ? ACTOR_CLASS : type == 0x3d ? REFERENCE_CLASS : FORM_CLASS;
+        cpu->r[0] = 1;
+        cpu->r[4] += 12;
+        return;
+    }
     case HOST_THREAD:
         assert(cpu == invoker && site == 0xa4aee9 && !M32(FORM_TABLE_LOCK));
         if (++locks == 2 && replace_during_resolve)
@@ -94,7 +131,15 @@ void rt_call_ic(CPU *cpu, uint32_t target, const FnEntry **cache)
         cpu->r[0] = 1;
         cpu->r[4] += 4;
         return;
+    case HOST_INCREMENT:
     case HOST_DECREMENT:
+        if (player_trial && (M32(sp + 4) == ACTOR_CLASS || M32(sp + 4) == REFERENCE_CLASS ||
+                             M32(sp + 4) == FORM_CLASS)) {
+            cpu->r[0] = 1; /* The authored class metadata remains live. */
+            cpu->r[4] += 8;
+            return;
+        }
+        assert(target == HOST_DECREMENT);
         assert(cpu == invoker && site == 0xa4b0f7 && M32(sp + 4) == FORM_TABLE_LOCK);
         assert(M32(FORM_TABLE_LOCK) == 1);
         M32(FORM_TABLE_LOCK) = 0;
@@ -137,13 +182,19 @@ bool classic_engine_read_data(const CPU *cpu, uint32_t address, uint8_t *bytes, 
 
 void fixture_form_handle(const CPU *cpu, uint32_t low, uint32_t high)
 {
-    assert(cpu == invoker && handle_count < 2);
+    assert(cpu == invoker);
     assert(M32(IDENTIFIER + 0x18) == UINT32_C(0x80000002));
+    if (player_trial) return;
+    assert(handle_count < 2);
     handles[handle_count++] = (uint64_t)high << 32 | low;
 }
 
 void fixture_form_entry(const CPU *cpu, uint32_t site, uint32_t key, uint32_t form)
 {
+    if (player_trial) {
+        assert(cpu == invoker && M32(FORM_TABLE_LOCK) == 1 && key == 0x14 && form == ACTOR);
+        return;
+    }
     const uint32_t generic_sites[] = {0x8b3dbe, 0x8b3eb0, AUDITED_LOOKUP};
     const uint32_t typed_sites[] = {0x8b3c26, 0x8b3dbe, 0x8b3c26, 0x8b3eb0, AUDITED_LOOKUP};
     const unsigned max_reads = typed_keyword ? 5 : keyword_trial ? 3 : 2;
@@ -358,10 +409,114 @@ static void wearable_keyword_cases(void)
     run(&s);
 }
 
+/* Minimal guest dispatch for the production player's two identity queries. */
+CPU *rt_current_cpu(void) { return (CPU *)invoker; }
+uint32_t gmalloc(uint32_t n) { assert(n == 4); return RESULT; }
+void gfree(uint32_t address) { assert(address == RESULT); }
+
+uint32_t rt_invoke(CPU *cpu, uint32_t target, int argc, const uint32_t *args) {
+    assert(player_trial && cpu == invoker && cpu->r[4] == SP && argc >= 0 && argc <= 3);
+    M32(SP) = AUDITED_LOOKUP;
+    for (int i = 0; i < argc; ++i) M32(SP + 4 + 4 * i) = args[i];
+    switch (target) {
+    case 0x8c1b40: f_8C1B40(cpu); break;
+    case 0x8d8e30: f_8D8E30(cpu); break;
+    case 0x8d8ea0: f_8D8EA0(cpu); break;
+    case 0xc48b90: f_C48B90(cpu); break;
+    case 0xc307c0: f_C307C0(cpu); break;
+    case 0x8d9390: f_8D9390(cpu); break;
+    case 0x8d9510: f_8D9510(cpu); break;
+    case 0x451a30: f_451A30(cpu); break;
+    case IS_VALID: f_8B3D60(cpu); break;
+    case RESOLVE: f_8B3E30(cpu); break;
+    default: assert(0 && "unexpected player query");
+    }
+    return cpu->r[0];
+}
+
+static bool player_frame(void *context, CPU *cpu, uint64_t epoch, const ClassicValueFrame *frame) {
+    return cpu == invoker && epoch == scoped_epoch && frame == context;
+}
+
+static bool player_read(void *context, CPU *cpu, uint32_t address, void *bytes, size_t length) {
+    assert(context && cpu == invoker && address == FIRST_ARG && length == 8);
+    memcpy(bytes, MEM + address, length);
+    return true;
+}
+
+static bool no_plugin(void *p, uint64_t e, uint32_t m, const ClassicValue *a, size_t n,
+                      ClassicValue *v, char *s, size_t k) {
+    (void)p; (void)e; (void)m; (void)a; (void)n; (void)v; (void)s; (void)k;
+    assert(0 && "identity verification must not enter a plugin");
+    return false;
+}
+
+static void player_cases(void) {
+    (void)int0_publish;
+    (void)classic_values_publish;
+    CPU cpu = {.r = {0, NATIVE, 0, 0, SP}}, saved = cpu;
+    invoker = &cpu;
+    player_trial = true;
+    scoped_epoch = SCOPE_EPOCH;
+    M32(REGISTRY) = REGISTRY + 0x60;
+    M32(M32(REGISTRY) + 0x28) = HOST_CLASS;
+    M32(REGISTRY + 0x4c) = POLICY;
+    M32(0x106b150) = HOST_INCREMENT;
+    M32(PLAYER_SLOT) = ACTOR;
+    M32(ACTOR) = PLAYER_TABLE;
+    M32(PLAYER_TABLE + 0xb0) = 0xc707b0;
+    M32(ENTRY) = M32(ACTOR + 0xc) = 0x14;
+    M32(ENTRY + 8) = 1;
+    M8(ACTOR + 0x12) = 0x3e;
+    /* LE policy selector for ObjectReference accepts a Character via slot 44. */
+    M8(KEYWORD_TYPE_SELECTOR + 0x3d - 4) = 3;
+    M32(KEYWORD_TYPE_DESTINATION + 3 * 4) = 0x8b3c5c;
+    M32(IDENTIFIER + 4) = ACTOR_CLASS;
+    M32(IDENTIFIER + 0x10) = 0x14;
+    M32(IDENTIFIER + 0x14) = FORM_HIGH;
+    M32(IDENTIFIER + 0x18) = 2;
+    M32(ACTOR_CLASS + 8) = REFERENCE_CLASS;
+    M32(REFERENCE_CLASS + 8) = FORM_CLASS;
+    ClassicValueFrame frame = {.object = NATIVE, .sp = SP, .registry = REGISTRY};
+    values_publication.providers[0] = (ClassicValueRequest){.context = &frame, .epoch = SCOPE_EPOCH,
+        .invoke = no_plugin, .owns_frame = player_frame, .read_guest = player_read};
+    values_publication.registry = REGISTRY;
+    values_publication.form_type = value_class_type(&cpu, REGISTRY, 0x8c1b40);
+    values_publication.reference_type = value_class_type(&cpu, REGISTRY, 0x8d8ea0);
+    values_publication.actor_type = value_class_type(&cpu, REGISTRY, 0x8d8e30);
+    assert(values_publication.form_type == FORM_CLASS && values_publication.reference_type == REFERENCE_CLASS &&
+           values_publication.actor_type == ACTOR_CLASS);
+    assert(skse_classic_values_verify_player(&cpu, REGISTRY));
+    M32(FIRST_ARG) = ACTOR_CLASS;
+    M32(FIRST_ARG + 4) = IDENTIFIER;
+    assert(skse_classic_values_matches_player(&cpu, &frame, FIRST_ARG));
+    /* The stock registry upcast follows the class chain, retaining the same
+     * identifier. Supply its result as the Form-typed VM argument. */
+    M32(RESULT) = FORM_CLASS;
+    M32(RESULT + 4) = 0;
+    const uint32_t cast[] = {FIRST_ARG + 4, RESULT, RESULT + 4};
+    assert((uint8_t)skse_member(&cpu, 0xc48b90, REGISTRY, 3, cast) && M32(RESULT + 4) == IDENTIFIER);
+    memcpy(MEM + FIRST_ARG, MEM + RESULT, 8);
+    assert(skse_classic_values_matches_player(&cpu, &frame, FIRST_ARG));
+    M32(IDENTIFIER + 0x14) = 0x20014;
+    assert(!skse_classic_values_matches_player(&cpu, &frame, FIRST_ARG));
+    M32(IDENTIFIER + 0x14) = FORM_HIGH;
+    M32(ACTOR + 8) = DELETED;
+    assert(!skse_classic_values_matches_player(&cpu, &frame, FIRST_ARG) &&
+           !skse_classic_values_verify_player(&cpu, REGISTRY));
+    M32(ACTOR + 8) = 0;
+    M8(ACTOR + 0x12) = 0x3d;
+    assert(!skse_classic_values_matches_player(&cpu, &frame, FIRST_ARG) &&
+           !skse_classic_values_verify_player(&cpu, REGISTRY));
+    assert(!memcmp(&cpu, &saved, sizeof cpu) && !M32(FORM_TABLE_LOCK) && M32(IDENTIFIER + 0x18) == 2);
+    invoker = NULL;
+}
+
 int main(int argc, char **argv)
 {
     assert(gm_reserve(&space, NULL));
-    const uint32_t locations[] = {SP, CAS_IMPORT, POLICY_GLOBAL, FORM_TABLE_GLOBAL, CRC_TABLE, KEYWORD_TYPE_SELECTOR};
+    const uint32_t locations[] = {SP, CAS_IMPORT, POLICY_GLOBAL, POLICY_VTABLE, FORM_TABLE_GLOBAL, CRC_TABLE,
+                                  KEYWORD_TYPE_SELECTOR, PLAYER_SLOT, PLAYER_TABLE};
     for (size_t i = 0; i < sizeof locations / sizeof locations[0]; ++i) {
         uint32_t address = locations[i];
         if (!gm_pointer(&space, address, 4))
@@ -393,6 +548,12 @@ int main(int argc, char **argv)
      * stored form type has already failed the exact comparison. */
     M8(KEYWORD_TYPE_SELECTOR) = 0;
     M32(KEYWORD_TYPE_DESTINATION) = KEYWORD_TYPE_FALLBACK;
+    if (argc == 2 && !strcmp(argv[1], "player")) {
+        player_cases();
+        assert(gm_release(&space, NULL));
+        puts("Classic Actor and upcast Form verified against player and restore policy");
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "wearable-keyword") || !strcmp(argv[1], "wearable-typed-keyword"))) {
         typed_keyword = !strcmp(argv[1], "wearable-typed-keyword");
         wearable_keyword_cases();

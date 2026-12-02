@@ -156,19 +156,101 @@ static void check_storage_records(const SkseSettingsInputs *inputs) {
     skse_classic_settings_close(settings);
 }
 
-static void expect_global(SkseClassicSettings *settings, uint64_t epoch, SkseStorageGlobalMethod method,
-                          const SkseClassicScalar *args, size_t count, SkseClassicScalar expected) {
+static SkseClassicScalarResult call_storage(SkseClassicSettings *settings, uint64_t epoch,
+    SkseStorageGlobalMethod method, const SkseClassicFormSnapshot *actor, const SkseClassicScalar *args, size_t count) {
     SkseClassicScalarResult value;
     SkseX86Result trace;
     uint64_t ticket = 0;
-    SkseSettingsStatus status = skse_classic_storage_invoke_global(settings, epoch, method, args, count, 4560,
-        &value, &ticket, &trace);
+    SkseSettingsStatus status = actor ?
+        skse_classic_storage_invoke_actor(settings, epoch, method, actor, args, count, 4560, &value, &ticket, &trace) :
+        skse_classic_storage_invoke_global(settings, epoch, method, args, count, 4560, &value, &ticket, &trace);
     if (status) fprintf(stderr, "StorageUtil method=%u status=%u vm=%u ip=%08x address=%08x work=%u\n",
                         method, status, trace.status, trace.instruction_va, trace.fault_address, trace.work);
     assert(status == SKSE_SETTINGS_OK && trace.work && ticket);
+    assert(skse_classic_settings_commit(settings, epoch, ticket) == SKSE_SETTINGS_OK);
+    return value;
+}
+
+static void expect_storage(SkseClassicSettings *settings, uint64_t epoch, SkseStorageGlobalMethod method,
+                           const SkseClassicFormSnapshot *actor, const SkseClassicScalar *args, size_t count,
+                           SkseClassicScalar expected) {
+    SkseClassicScalarResult value = call_storage(settings, epoch, method, actor, args, count);
+    if (value.type != expected.type || value.bits != expected.bits)
+        fprintf(stderr, "StorageUtil method=%u got type=%u bits=%08x expected type=%u bits=%08x\n",
+                method, value.type, value.bits, expected.type, expected.bits);
     assert(value.type == expected.type && value.bits == expected.bits);
     if (expected.text) assert(!strcmp(value.text, expected.text));
-    assert(skse_classic_settings_commit(settings, epoch, ticket) == SKSE_SETTINGS_OK);
+}
+
+static void expect_global(SkseClassicSettings *settings, uint64_t epoch, SkseStorageGlobalMethod method,
+                          const SkseClassicScalar *args, size_t count, SkseClassicScalar expected) {
+    expect_storage(settings, epoch, method, NULL, args, count, expected);
+}
+
+/* Exercise the DLL itself, including its duplicate rules. This 3.3 binary
+ * returns the new element from ListSet. All three lists share a key. */
+static void check_storage_lists(SkseSettingsInputs inputs, const uint8_t *pex, size_t size) {
+    static const SkseLoadedMod base = {(const uint8_t *)"Skyrim.esm", 10, 0, SKSE_LOADED_CLASSIC};
+    const struct {
+        SkseStorageGlobalMethod add, count, get, set, clear, has, find, count_value, remove, remove_at, insert;
+        SkseClassicScalar first, second;
+    } cases[] = {
+#define LIST_CASE(T) SKSE_GLOBAL_##T##_LIST_ADD, SKSE_GLOBAL_##T##_LIST_COUNT, SKSE_GLOBAL_##T##_LIST_GET, \
+        SKSE_GLOBAL_##T##_LIST_SET, SKSE_GLOBAL_##T##_LIST_CLEAR, SKSE_GLOBAL_##T##_LIST_HAS, \
+        SKSE_GLOBAL_##T##_LIST_FIND, SKSE_GLOBAL_##T##_LIST_COUNT_VALUE, SKSE_GLOBAL_##T##_LIST_REMOVE, \
+        SKSE_GLOBAL_##T##_LIST_REMOVE_AT, SKSE_GLOBAL_##T##_LIST_INSERT
+        {LIST_CASE(INT), scalar(3, (uint32_t)-24), scalar(3, 42)},
+        {LIST_CASE(FLOAT), scalar(4, 0xc0200000), scalar(4, 0x3fc00000)},
+        {LIST_CASE(STRING), string(title), string("other")}
+#undef LIST_CASE
+    };
+    const unsigned types = sizeof cases / sizeof cases[0];
+    SkseClassicSettings *settings = open_settings(&inputs);
+    assert(skse_classic_storage_enable_globals(settings, inputs.epoch, pex, size) == SKSE_SETTINGS_OK);
+    SkseClassicScalar args[4] = {scalar(SKSE_CLASSIC_CATALOG_FORM, 0), string("listkey")};
+    for (unsigned i = 0; i < types; ++i) {
+        expect_global(settings, inputs.epoch, cases[i].count, args, 2, scalar(3, 0));
+        args[2] = cases[i].first;
+        args[3] = scalar(5, 0);
+        expect_global(settings, inputs.epoch, cases[i].add, args, 4, scalar(3, 0));
+        expect_global(settings, inputs.epoch, cases[i].add, args, 4, scalar(3, UINT32_MAX));
+        args[3] = scalar(5, 1);
+        expect_global(settings, inputs.epoch, cases[i].add, args, 4, scalar(3, 1));
+        args[3] = scalar(5, 0);
+        expect_global(settings, inputs.epoch, cases[i].count_value, args, 4, scalar(3, 2));
+        args[2] = scalar(3, 1);
+        args[3] = cases[i].second;
+        expect_global(settings, inputs.epoch, cases[i].set, args, 4, cases[i].second);
+        expect_global(settings, inputs.epoch, cases[i].insert, args, 4, scalar(5, 1));
+    }
+    SksePluginRecordSet *records = NULL;
+    assert(skse_classic_storage_capture(settings, inputs.epoch, &base, 1, 4560, &records) == SKSE_SETTINGS_OK);
+    skse_classic_settings_close(settings);
+    ++inputs.epoch;
+    settings = open_settings(&inputs);
+    assert(skse_classic_storage_enable_globals(settings, inputs.epoch, pex, size) == SKSE_SETTINGS_OK);
+    assert(skse_classic_storage_restore(settings, inputs.epoch, &base, 1, 4560, records, NULL) == SKSE_SETTINGS_OK);
+    skse_plugin_record_set_close(records);
+    for (unsigned i = 0; i < types; ++i) {
+        expect_global(settings, inputs.epoch, cases[i].count, args, 2, scalar(3, 3));
+        args[2] = scalar(3, 0);
+        expect_global(settings, inputs.epoch, cases[i].get, args, 3, cases[i].first);
+        args[2] = cases[i].second;
+        expect_global(settings, inputs.epoch, cases[i].has, args, 3, scalar(5, 1));
+        expect_global(settings, inputs.epoch, cases[i].find, args, 3, scalar(3, 1));
+        args[3] = scalar(5, 0);
+        /* With one removal from [first, second, second], the 3.3 string
+         * method reports 2. All three lists keep [first, second]. */
+        const bool strings = args[2].type == 2;
+        expect_global(settings, inputs.epoch, cases[i].remove, args, 4, scalar(3, strings ? 2 : 1));
+        expect_global(settings, inputs.epoch, cases[i].count, args, 2, scalar(3, 2));
+        args[2] = scalar(3, 0);
+        expect_global(settings, inputs.epoch, cases[i].remove_at, args, 3, scalar(5, 1));
+        expect_global(settings, inputs.epoch, cases[i].get, args, 3, cases[i].second);
+        expect_global(settings, inputs.epoch, cases[i].clear, args, 2, scalar(3, 1));
+        expect_global(settings, inputs.epoch, cases[i].count, args, 2, scalar(3, 0));
+    }
+    skse_classic_settings_close(settings);
 }
 
 static void check_storage_globals(SkseSettingsInputs inputs, uint8_t *pex, size_t size) {
@@ -266,6 +348,7 @@ static void check_storage_globals(SkseSettingsInputs inputs, uint8_t *pex, size_
     assert(skse_classic_storage_invoke_global(settings, epoch, SKSE_GLOBAL_GET_INT, args, 3, 4560,
         &value, &ticket, NULL) == SKSE_SETTINGS_RETIRED);
     skse_classic_settings_close(settings);
+    check_storage_lists(inputs, pex, size);
 }
 
 static uint32_t keyword_call(SkseClassicSettings *settings, uint64_t epoch, SkseStorageKeywordMethod method,
@@ -373,6 +456,175 @@ static void check_storage_keyword(SkseSettingsInputs inputs, uint8_t *storage_pe
         &moved, first, sizeof first, fallback, 4560, &value, &ticket, NULL) == SKSE_SETTINGS_RETIRED);
     skse_classic_settings_close(settings);
     skse_plugin_record_set_close(records);
+}
+
+static void actor_lists(SkseClassicSettings *settings, uint64_t epoch, const SkseClassicFormSnapshot *player,
+                        bool reading) {
+    const SkseStorageGlobalMethod add[] = {SKSE_GLOBAL_INT_LIST_ADD, SKSE_GLOBAL_FLOAT_LIST_ADD, SKSE_GLOBAL_STRING_LIST_ADD};
+    const SkseStorageGlobalMethod get[] = {SKSE_GLOBAL_INT_LIST_GET, SKSE_GLOBAL_FLOAT_LIST_GET, SKSE_GLOBAL_STRING_LIST_GET};
+    SkseClassicScalar args[] = {scalar(SKSE_CLASSIC_CATALOG_FORM, 0), string("actorvalue"), {0}, scalar(5, 0)};
+    for (unsigned scope = 0; scope < 2; ++scope) {
+        const SkseClassicFormSnapshot *actor = scope ? player : NULL;
+        for (unsigned i = 0; i < 4; ++i) {
+            char name[32];
+            snprintf(name, sizeof name, "list item %u.%u", scope, i);
+            const float fraction = (scope ? -54.25f : -81.25f) + i * 0.125f;
+            uint32_t bits;
+            memcpy(&bits, &fraction, sizeof bits);
+            const SkseClassicScalar items[] = {scalar(3, i + (scope ? 13 : 8)), scalar(4, bits), string(name)};
+            for (unsigned t = 0; t < 3; ++t) {
+                args[2] = reading ? scalar(3, i) : items[t];
+                if (!reading) expect_storage(settings, epoch, add[t], actor, args, 4, scalar(3, i));
+                else if (t == 1 && !i && !scope) {
+                    /* The DLL reads its decimal -81.25 one binary32 step toward zero. */
+                    SkseClassicScalarResult value = call_storage(settings, epoch, get[t], actor, args, 3);
+                    assert(value.type == 4 && value.bits >= bits - 1 && value.bits <= bits + 1);
+                } else expect_storage(settings, epoch, get[t], actor, args, 3, items[t]);
+            }
+        }
+    }
+}
+
+static void check_storage_actors(SkseSettingsInputs inputs, const uint8_t *pex, size_t size) {
+    static const char *const names[] = {
+        "Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm",
+        "ExampleA.esp", "ExampleB.esp", "ExampleC.esp", "ExampleD.esp", "ExampleE.esp",
+        "Chesko_WearableLantern.esp", "Actors.esp"
+    };
+    enum { ModCount = sizeof names / sizeof names[0] };
+    SkseLoadedMod mods[ModCount];
+    for (unsigned i = 0; i < ModCount; ++i)
+        mods[i] = (SkseLoadedMod){(const uint8_t *)names[i], strlen(names[i]), i, SKSE_LOADED_CLASSIC};
+    const SkseClassicFormSnapshot player = {0x14, 0x3e, UINT64_C(0xffff00000014)};
+    const SkseClassicFormSnapshot actor = {0x0b001234, 0x3e, UINT64_C(0xffff0b001234)};
+    const SkseClassicFormSnapshot keyword = {0x0a01d9a9, 4, UINT64_C(0xffff0a01d9a9)};
+    const SkseClassicFormSnapshot invalid[] = {
+        {0x14, 0x3d, UINT64_C(0xffff00000014)}, {0x14, 0x3e, UINT64_C(0xffff00000015)},
+        {0, 0x3e, UINT64_C(0xffff00000000)}, {0xff001234, 0x3e, UINT64_C(0xffffff001234)}
+    };
+    SkseClassicSettings *settings = open_settings(&inputs);
+    uint64_t epoch = inputs.epoch, ticket = 567;
+    SkseClassicScalarResult value = {.bits = 73};
+    SkseClassicScalar args[] = {scalar(SKSE_CLASSIC_CATALOG_FORM, 0), string("actorvalue"), scalar(3, 11)};
+    assert(skse_classic_storage_invoke_actor(settings, epoch, SKSE_GLOBAL_SET_INT, &player, args, 3, 4560,
+        &value, &ticket, NULL) == SKSE_SETTINGS_SIGNATURE);
+    assert(skse_classic_storage_enable_globals(settings, epoch, pex, size) == SKSE_SETTINGS_OK);
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i)
+        assert(skse_classic_storage_invoke_actor(settings, epoch, SKSE_GLOBAL_SET_INT, &invalid[i], args, 3, 4560,
+            &value, &ticket, NULL) == SKSE_SETTINGS_ARGUMENT);
+    args[0].bits = player.id;
+    assert(skse_classic_storage_invoke_actor(settings, epoch, SKSE_GLOBAL_SET_INT, &player, args, 3, 4560,
+        &value, &ticket, NULL) == SKSE_SETTINGS_ARGUMENT);
+    assert(value.bits == 73 && ticket == 567);
+    args[0].bits = 0;
+    expect_global(settings, epoch, SKSE_GLOBAL_SET_INT, args, 3, args[2]);
+    expect_storage(settings, epoch, SKSE_GLOBAL_HAS_INT, &player, args, 2, scalar(5, 0));
+    args[2] = scalar(3, (uint32_t)-731);
+    expect_storage(settings, epoch, SKSE_GLOBAL_SET_INT, &player, args, 3, args[2]);
+    args[2] = scalar(4, 0xc0200000);
+    expect_storage(settings, epoch, SKSE_GLOBAL_SET_FLOAT, &player, args, 3, args[2]);
+    args[2] = string(title);
+    expect_storage(settings, epoch, SKSE_GLOBAL_SET_STRING, &player, args, 3, args[2]);
+    actor_lists(settings, epoch, &player, false);
+    SksePluginRecordSet *records = NULL;
+    assert(skse_classic_storage_capture(settings, epoch, mods, ModCount, 4560, &records) == SKSE_SETTINGS_OK);
+    assert(skse_classic_storage_reset(settings, epoch, mods, ModCount, 4560) == SKSE_SETTINGS_OK);
+    expect_storage(settings, epoch, SKSE_GLOBAL_HAS_INT, &player, args, 2, scalar(5, 0));
+    skse_classic_settings_close(settings);
+
+    /* A fresh session can restore the player from a new independent proof. */
+    settings = open_settings(&inputs);
+    assert(skse_classic_storage_enable_globals(settings, epoch, pex, size) == SKSE_SETTINGS_OK);
+    assert(skse_classic_storage_restore_actors(settings, epoch, mods, ModCount, 4560,
+        records, NULL, &player, 1) == SKSE_SETTINGS_OK);
+    skse_plugin_record_set_close(records);
+    records = NULL;
+    args[2] = string("");
+    expect_storage(settings, epoch, SKSE_GLOBAL_GET_STRING, &player, args, 3, string(title));
+    args[2] = scalar(4, 0);
+    expect_storage(settings, epoch, SKSE_GLOBAL_GET_FLOAT, &player, args, 3, scalar(4, 0xc0200000));
+    args[2] = scalar(3, 0);
+    actor_lists(settings, epoch, &player, true);
+    expect_storage(settings, epoch, SKSE_GLOBAL_GET_INT, &player, args, 3, scalar(3, (uint32_t)-731));
+    expect_storage(settings, epoch, SKSE_GLOBAL_UNSET_STRING, &player, args, 2, scalar(5, 1));
+    expect_storage(settings, epoch, SKSE_GLOBAL_UNSET_FLOAT, &player, args, 2, scalar(5, 1));
+    assert(skse_classic_storage_enable_keyword(settings, epoch, pex, size, &mods[10]) == SKSE_SETTINGS_OK);
+    assert(keyword_call(settings, epoch, SKSE_STORAGE_KEYWORD_SET_INT, &keyword, args[1].text, 3) == 3);
+    args[2].bits = 42;
+    expect_storage(settings, epoch, SKSE_GLOBAL_SET_INT, &actor, args, 3, args[2]);
+    assert(skse_classic_storage_capture(settings, epoch, mods, ModCount, 4560, &records) == SKSE_SETTINGS_OK);
+    skse_classic_settings_close(settings);
+
+    /* The DLL remaps the NPC and Keyword. Supply current IDs in reverse
+     * order to exercise lookup sorting, and exclude any previous proofs. */
+    epoch = ++inputs.epoch;
+    settings = open_settings(&inputs);
+    SkseLoadedMod moved[ModCount];
+    memcpy(moved, mods, sizeof moved);
+    moved[10] = mods[11];
+    moved[11] = mods[10];
+    moved[10].index = 10;
+    moved[11].index = 11;
+    const SkseClassicFormSnapshot proofs[] = {{0x0a001234, 0x3e, UINT64_C(0xffff0a001234)}, player};
+    const SkseClassicFormSnapshot moved_keyword = {0x0b01d9a9, 4, UINT64_C(0xffff0b01d9a9)};
+    assert(skse_classic_storage_enable_globals(settings, epoch, pex, size) == SKSE_SETTINGS_OK);
+    assert(skse_classic_storage_enable_keyword(settings, epoch, pex, size, &moved[11]) == SKSE_SETTINGS_OK);
+    assert(skse_classic_storage_restore_actors(settings, epoch, moved, ModCount, 4560,
+        records, NULL, proofs, 2) == SKSE_SETTINGS_OK);
+    const SkseClassicFormSnapshot duplicate[] = {player, player};
+    const SkseClassicFormSnapshot unloaded = {0x0c001234, 0x3e, UINT64_C(0xffff0c001234)};
+    const SkseClassicFormSnapshot collision = {moved_keyword.id, 0x3e, moved_keyword.handle};
+    assert(skse_classic_storage_restore_actors(settings, epoch, moved, ModCount, 4560, records, NULL, duplicate, 2) ==
+           SKSE_SETTINGS_ARGUMENT);
+    assert(skse_classic_storage_restore_actors(settings, epoch, moved, ModCount, 4560, records, NULL, &unloaded, 1) ==
+           SKSE_SETTINGS_ARGUMENT);
+    assert(skse_classic_storage_restore_actors(settings, epoch, moved, ModCount, 4560, records, NULL, &collision, 1) ==
+           SKSE_SETTINGS_ARGUMENT);
+    assert(skse_classic_storage_restore_actors(settings, epoch, moved, ModCount, 4560, records, NULL, proofs,
+        SKSE_CLASSIC_LOAD_FORMS_MAX) == SKSE_SETTINGS_ARGUMENT); // No room for the bound Keyword.
+    moved[0] = (SkseLoadedMod){(const uint8_t *)"Other.esm", sizeof "Other.esm" - 1, 0, SKSE_LOADED_CLASSIC};
+    assert(skse_classic_storage_restore_actors(settings, epoch, moved, ModCount, 4560, records, NULL, proofs, 2) ==
+           SKSE_SETTINGS_ARGUMENT);
+    moved[0] = mods[0];
+    args[2].bits = 0;
+    expect_global(settings, epoch, SKSE_GLOBAL_GET_INT, args, 3, scalar(3, 11));
+    expect_storage(settings, epoch, SKSE_GLOBAL_GET_INT, &player, args, 3, scalar(3, (uint32_t)-731));
+    expect_storage(settings, epoch, SKSE_GLOBAL_GET_INT, proofs, args, 3, scalar(3, 42));
+    assert(keyword_call(settings, epoch, SKSE_STORAGE_KEYWORD_GET_INT, &moved_keyword, args[1].text, 0) == 3);
+    assert(skse_classic_storage_restore_actors(settings, epoch, moved, ModCount, 4560, records, NULL, &player, 1) ==
+           SKSE_SETTINGS_EXECUTION);
+    assert(!skse_classic_storage_has_globals(settings, epoch));
+    SksePluginRecordSet *partial = NULL;
+    assert(skse_classic_storage_capture(settings, epoch, moved, ModCount, 4560, &partial) == SKSE_SETTINGS_RETIRED && !partial);
+    skse_classic_settings_close(settings);
+
+    /* A failed Load cannot publish partial state or alter its input records. */
+    settings = open_settings(&inputs);
+    assert(skse_classic_storage_enable_globals(settings, epoch, pex, size) == SKSE_SETTINGS_OK);
+    assert(skse_classic_storage_enable_keyword(settings, epoch, pex, size, &moved[11]) == SKSE_SETTINGS_OK);
+    assert(skse_classic_storage_restore_actors(settings, epoch, moved, ModCount, 4560,
+        records, NULL, proofs, 2) == SKSE_SETTINGS_OK);
+    expect_storage(settings, epoch, SKSE_GLOBAL_GET_INT, proofs, args, 3, scalar(3, 42));
+    actor_lists(settings, epoch, &player, true);
+
+    /* Exceed the Save work limit. No replacement may escape, even when
+     * the callback already wrote some records into its private stream. */
+    SkseClassicScalar extra[] = {args[0], string("large"), scalar(4, 0xc2a28000), scalar(5, 1)};
+    for (unsigned i = 0; i < 256; ++i)
+        expect_storage(settings, epoch, SKSE_GLOBAL_FLOAT_LIST_ADD, &player, extra, 4, scalar(3, i));
+    assert(skse_classic_storage_capture(settings, epoch, moved, ModCount, 4560, &partial) ==
+           SKSE_SETTINGS_EXECUTION && !partial && !skse_classic_storage_has_globals(settings, epoch));
+    skse_classic_settings_close(settings);
+    settings = open_settings(&inputs);
+    assert(skse_classic_storage_enable_globals(settings, epoch, pex, size) == SKSE_SETTINGS_OK);
+    assert(skse_classic_storage_enable_keyword(settings, epoch, pex, size, &moved[11]) == SKSE_SETTINGS_OK);
+    assert(skse_classic_storage_restore_actors(settings, epoch, moved, ModCount, 4560,
+        records, NULL, proofs, 2) == SKSE_SETTINGS_OK);
+    expect_storage(settings, epoch, SKSE_GLOBAL_FLOAT_LIST_COUNT, &player, extra, 2, scalar(3, 0));
+    expect_storage(settings, epoch, SKSE_GLOBAL_GET_INT, &player, args, 3, scalar(3, (uint32_t)-731));
+    expect_storage(settings, epoch, SKSE_GLOBAL_GET_INT, proofs, args, 3, scalar(3, 42));
+    skse_plugin_record_set_close(records);
+    skse_classic_settings_close(settings);
 }
 
 static void check_startup_compatibility_list(const SkseSettingsInputs *inputs) {
@@ -592,7 +844,8 @@ static void check_bootstrap(const char *path, const char *sha, const uint8_t exp
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 9 || (argc == 10 && (!strcmp(argv[6], "keyword") || !strcmp(argv[6], "globals"))));
+    assert(argc == 9 || (argc == 10 && (!strcmp(argv[6], "keyword") || !strcmp(argv[6], "globals") ||
+                                       !strcmp(argv[6], "actors"))));
     SkseSettingsInputs inputs = {.epoch = 1, .profile = {1}, .uptime_ms = 4300};
     uint8_t *dll = read_file(argv[1], &inputs.dll_size);
     uint8_t *pex = read_file(argv[2], &inputs.pex_size);
@@ -666,10 +919,11 @@ int main(int argc, char **argv) {
         check_standard_settings(inputs);
     } else if (!strcmp(argv[6], "records")) {
         check_storage_records(&inputs);
-    } else if (!strcmp(argv[6], "keyword") || !strcmp(argv[6], "globals")) {
+    } else if (!strcmp(argv[6], "keyword") || !strcmp(argv[6], "globals") || !strcmp(argv[6], "actors")) {
         assert(argc == 10);
         uint8_t *storage_pex = read_file(argv[9], &size);
         if (!strcmp(argv[6], "keyword")) check_storage_keyword(inputs, storage_pex, size);
+        else if (!strcmp(argv[6], "actors")) check_storage_actors(inputs, storage_pex, size);
         else check_storage_globals(inputs, storage_pex, size);
         free(storage_pex);
     } else if (!strcmp(argv[6], "startup-list")) {

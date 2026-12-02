@@ -18,10 +18,12 @@ enum {
     STACK = FIXTURE_ORIGIN + 0x600, RESULT = STACK + 0x2c, BASE = STACK + 0x38,
     STATE = STACK + 0x180, LIST = STACK + 0x1c0, ARGS = STACK + 0x200, FIXTURE_RUN_RETURN = 0xc46e61,
     FILE_TEXT = STACK + 0x300, KEY_TEXT = STACK + 0x380, INPUT_TEXT_BYTES = 128, GUEST_HEAP = FIXTURE_ORIGIN + 0x1000,
-    STRING_POOL = FIXTURE_ORIGIN + 0x3000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 40,
+    STRING_POOL = FIXTURE_ORIGIN + 0x5000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 80,
     FIXTURE_FORM_VALUE = FIXTURE_ORIGIN + 0x10020, FIXTURE_FORM_CLASS = 0x111100, FIXTURE_KEYWORD_CLASS = 0x124800,
     FIXTURE_KEYWORD = 0x128000, FIXTURE_KEYWORD_RECORD = 0x138000,
     FIXTURE_REFERENCE_CLASS = 0x166000, FIXTURE_REFERENCE = 0x167000,
+    FIXTURE_ACTOR_CLASS = 0x168000, FIXTURE_PLAYER = 0x169000, FIXTURE_NPC = 0x16a000,
+    FIXTURE_POLICY = 0x16b000, FIXTURE_PLAYER_RECORD = 0x16c000,
 };
 #define THUNK_BASE UINT32_C(0xff000000)
 
@@ -34,12 +36,16 @@ typedef struct {
 static CPU cpu;
 static uint32_t memory[(FIXTURE_FORM_VALUE + 8) / 4];
 static uint32_t next_address = GUEST_HEAP;
-static Allocation allocations[128];
+static Allocation allocations[3 * FIXTURE_FUNCTIONS];
 static unsigned allocated, registrations, guest_attempts, result_deletions, form_deletions;
 static unsigned fail_guest;
 static bool fail_form;
 static bool no_form_class;
 static bool form_argument, other_static_form;
+static bool deny_player, mismatch_reference, replace_player;
+static uint32_t player_handle_high = 0xffff, player_handle_low = 0x14, player_form_type = 0x3e;
+static uint32_t player_slot = FIXTURE_PLAYER_RECORD, policy_slot = FIXTURE_POLICY, policy_table = 0x10eba1c;
+static uint32_t actor_tag = FIXTURE_ACTOR_CLASS, keyword_tag = FIXTURE_KEYWORD_CLASS;
 static unsigned fail_parameter_row;
 static uint32_t objects[FIXTURE_FUNCTIONS + 1];
 static uint32_t fixture_return_token = FIXTURE_RUN_RETURN, fixture_stack_id = 1;
@@ -56,6 +62,12 @@ void *fixture_span(uint32_t address) {
 
 uint32_t *fixture_word(uint32_t address) {
     assert(!(address & 3));
+    /* The player record itself is deliberately outside fixture_span. */
+    if (address == 0x1b2e8e4) return &player_slot;
+    if (address == 0x1ba7008) return &policy_slot;
+    if (address == FIXTURE_POLICY) return &policy_table;
+    if (address == FIXTURE_PLAYER + 4 || address == FIXTURE_NPC + 4) return &actor_tag;
+    if (address == FIXTURE_KEYWORD + 4) return &keyword_tag;
     return fixture_span(address);
 }
 
@@ -168,11 +180,36 @@ uint32_t rt_invoke(CPU *c, uint32_t address, int argc, const uint32_t *args) {
         assert(!self && argc == 2 && args[1] == REGISTRY && !M32(args[0]));
         M32(args[0]) = no_form_class ? 1 : FIXTURE_REFERENCE_CLASS;
         return args[0];
+    case 0x8d8e30:
+        assert(!self && argc == 2 && args[1] == REGISTRY && !M32(args[0]));
+        M32(args[0]) = FIXTURE_ACTOR_CLASS;
+        return args[0];
+    case 0xc307c0:
+        assert((self == FIXTURE_PLAYER || self == FIXTURE_NPC) && !argc);
+        c->r[2] = player_handle_high;
+        return self == FIXTURE_PLAYER ? player_handle_low : 0x12345;
+    case 0x8d9510:
+    case 0x8d9390:
+        assert(!self && argc == 2 && args[0] == FIXTURE_FORM_VALUE && args[1] == REGISTRY);
+        assert(M32(args[0] + 4) == FIXTURE_PLAYER);
+        if (deny_player || (address == 0x8d9510 && player_form_type != 0x3e)) return 0;
+        return FIXTURE_PLAYER_RECORD + (address == 0x8d9390 && mismatch_reference ? 4 : 0);
+    case 0x8b3d60:
+        assert(self == FIXTURE_POLICY && argc == 2 && args[0] == 0x14 && args[1] == 0xffff);
+        return !deny_player;
+    case 0x8b3e30:
+        assert(self == FIXTURE_POLICY && argc == 3 && args[0] == 0x3e && args[1] == 0x14 && args[2] == 0xffff);
+        return player_form_type == 0x3e ? FIXTURE_PLAYER_RECORD : 0;
     case 0x8e0040:
         assert(!self && argc == 2 && args[0] == FIXTURE_FORM_VALUE && args[1] == REGISTRY);
         return M32(args[0]) == FIXTURE_KEYWORD_CLASS && M32(args[0] + 4) == FIXTURE_KEYWORD ? FIXTURE_KEYWORD_RECORD : 0;
     case 0x451a30:
-        assert(!self && argc == 1 && args[0] == 0x0401d9a9);
+        assert(!self && argc == 1);
+        if (args[0] == 0x14) {
+            if (replace_player) player_slot += 4;
+            return FIXTURE_PLAYER_RECORD + (other_static_form ? 4 : 0);
+        }
+        assert(args[0] == 0x0401d9a9);
         return FIXTURE_KEYWORD_RECORD + (other_static_form ? 4 : 0);
     case REGISTRY_METHOD: {
         assert(self == REGISTRY && argc == 1 && registrations < sizeof objects / sizeof objects[0]);
@@ -409,6 +446,7 @@ static uint32_t run_values(uint32_t thunk, uint32_t self, uint32_t registry, uin
 
 #ifdef SKYRIM_TEST_PAPYRUSUTIL_SCALARS
 #include "classic_papyrusutil.h"
+#include "classic_papyrus_status.h"
 uint8_t *MEM = (uint8_t *)memory;
 
 static bool storage_call(SkseStorageGlobalMethod method) {
@@ -448,6 +486,25 @@ static void check_staged_storage(bool keyword) {
     assert(storage_call(SKSE_GLOBAL_SET_INT) && M32(RESULT + 4) == 17);
     argument(0, FIXTURE_FORM_CLASS, 0);
     assert(storage_call(SKSE_GLOBAL_HAS_INT) && M32(RESULT + 4) == 1);
+    argument(3, 5, 1);
+    assert(storage_call(SKSE_GLOBAL_INT_LIST_ADD) && M32(RESULT + 4) == 0);
+    const SkyrimStorageActivity before_player = skyrim_papyrusutil_storage_activity();
+    assert(before_player.global == 4 && !before_player.player && before_player.lists == 1);
+    argument(0, FIXTURE_ACTOR_CLASS, FIXTURE_NPC);
+    assert(!storage_call(SKSE_GLOBAL_SET_INT));
+    argument(0, FIXTURE_FORM_CLASS, FIXTURE_PLAYER);
+    deny_player = true;
+    assert(!storage_call(SKSE_GLOBAL_SET_INT));
+    deny_player = false;
+    assert(storage_call(SKSE_GLOBAL_HAS_INT) && !M32(RESULT + 4));
+    argument(2, 3, 39);
+    assert(storage_call(SKSE_GLOBAL_SET_INT) && M32(RESULT + 4) == 39);
+    argument(2, 3, (uint32_t)-39);
+    assert(storage_call(SKSE_GLOBAL_INT_LIST_ADD) && M32(RESULT + 4) == 0);
+    const SkyrimStorageActivity activity = skyrim_papyrusutil_storage_activity();
+    assert(activity.global == 4 && activity.player == 3 && activity.lists == 2 &&
+           activity.unverified == before_player.unverified + 2);
+    argument(0, 0, 0);
     if (keyword) {
         argument(0, FIXTURE_KEYWORD_CLASS, FIXTURE_KEYWORD);
         argument(2, 3, 28);
@@ -473,13 +530,24 @@ static void check_staged_storage(bool keyword) {
         SksePluginRecordSet *blocked = NULL;
         assert(!skyrim_papyrusutil_capture_storage(&world, mods, count, &blocked) && !blocked);
         assert(!storage_call(SKSE_GLOBAL_HAS_INT));
+        argument(0, FIXTURE_FORM_CLASS, FIXTURE_PLAYER);
+        assert(!storage_call(SKSE_GLOBAL_INT_LIST_COUNT));
         const SkseSerialResolvers resolvers = {0};
         assert(skyrim_papyrusutil_apply_storage(&world, mods, count, pass ? records : NULL,
                                                pass ? &resolvers : NULL));
+        assert(storage_call(SKSE_GLOBAL_INT_LIST_COUNT) && M32(RESULT + 4) == pass);
+        assert(storage_call(SKSE_GLOBAL_HAS_INT) && M32(RESULT + 4) == pass);
+        argument(0, 0, 0);
+        assert(storage_call(SKSE_GLOBAL_INT_LIST_COUNT) && M32(RESULT + 4) == pass);
         assert(storage_call(SKSE_GLOBAL_HAS_INT) && M32(RESULT + 4) == pass);
     }
     skse_plugin_record_set_close(records);
     argument(2, 3, 0);
+    argument(0, FIXTURE_ACTOR_CLASS, FIXTURE_PLAYER);
+    assert(storage_call(SKSE_GLOBAL_GET_INT) && M32(RESULT + 4) == 39);
+    assert(storage_call(SKSE_GLOBAL_INT_LIST_GET) && M32(RESULT + 4) == (uint32_t)-39);
+    argument(0, 0, 0);
+    assert(storage_call(SKSE_GLOBAL_INT_LIST_GET) && M32(RESULT + 4) == 17);
     assert(storage_call(SKSE_GLOBAL_GET_INT) && M32(RESULT + 4) == 17);
     if (keyword) {
         argument(0, FIXTURE_KEYWORD_CLASS, FIXTURE_KEYWORD);
@@ -512,6 +580,14 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
     skyrim_vm_epoch_registered(REGISTRY);
     check_builtin();
     const bool globals = skse_classic_storage_has_globals(settings, epoch);
+    /* The advisory should describe available methods even in a session
+     * where a package was disabled or shadowed by another script. */
+    assert(skyrim_papyrusutil_models_method("sTorageutIl", "intLIstget", 3));
+    assert(skyrim_papyrusutil_models_method("StorageUtil", "StringListSet", 4));
+    assert(!skyrim_papyrusutil_models_method("StorageUtil", "IntListAdd", 3));
+    assert(!skyrim_papyrusutil_models_method("StorageUtil", "IntListToArray", 2));
+    assert(!skyrim_papyrusutil_models_method("JsonUtil", "StringListSet", 4));
+    assert(!skyrim_papyrusutil_models_method(NULL, NULL, 0));
     const unsigned storage_count = globals ? SKSE_GLOBAL_METHOD_LIMIT : storage ? 2u : 0u;
     assert(skyrim_papyrusutil_storage_count() == storage_count);
     if (!storage_count) {
@@ -876,9 +952,10 @@ static bool copy_form_id(void *context, CPU *owner, const ClassicValueFrame *fra
                          uint32_t *identity) {
     const ValueProvider *provider = context;
     assert(owner == &cpu && frame->argument_list == LIST && address == FIXTURE_FORM_VALUE);
-    if (provider->invalidate || !skse_classic_values_matches_static_form(owner, frame, address, 0x0401d9a9))
-        return false;
-    *identity = 0x0401d9a9;
+    if (provider->invalidate) return false;
+    if (skse_classic_values_matches_player(owner, frame, address)) *identity = 0x14;
+    else if (skse_classic_values_matches_static_form(owner, frame, address, 0x0401d9a9)) *identity = 0x0401d9a9;
+    else return false;
     return true;
 }
 
@@ -886,11 +963,58 @@ static bool invoke_form(void *context, uint64_t epoch, uint32_t method, const Cl
                         size_t count, ClassicValue *out, char *result_text, size_t result_capacity) {
     ValueProvider *provider = context;
     assert(epoch == FIXTURE_EPOCH && method == 9 && count == 2 && !result_text && !result_capacity);
-    assert(args[0].type == CLASSIC_VALUES_FORM && args[0].bits == 0x0401d9a9 && !args[0].string);
+    const uint32_t expected = M32(FIXTURE_FORM_VALUE + 4) == FIXTURE_PLAYER ? 0x14 : 0x0401d9a9;
+    assert(args[0].type == CLASSIC_VALUES_FORM && args[0].bits == expected && !args[0].string);
     assert(args[1].type == CLASSIC_VALUES_INT);
     ++provider->calls;
     *out = (ClassicValue){.type = CLASSIC_VALUES_INT, .bits = args[1].bits};
     return true;
+}
+
+static void check_player_identity(uint32_t run, uint32_t object) {
+    assert(skse_classic_values_verify_player(&cpu, REGISTRY));
+    assert(!skse_classic_values_verify_player(&cpu, REGISTRY + 4));
+    assert(!skse_classic_values_verify_player(NULL, REGISTRY));
+    const uint32_t tags[] = {FIXTURE_ACTOR_CLASS, FIXTURE_REFERENCE_CLASS, FIXTURE_FORM_CLASS};
+    for (size_t i = 0; i < sizeof tags / sizeof *tags; ++i) {
+        argument(0, tags[i], FIXTURE_PLAYER);
+        assert(run_values(run, object, REGISTRY, RESULT));
+    }
+    argument(0, FIXTURE_ACTOR_CLASS, FIXTURE_NPC);
+    assert(!run_values(run, object, REGISTRY, RESULT));
+    argument(0, FIXTURE_KEYWORD_CLASS, FIXTURE_PLAYER);
+    assert(!run_values(run, object, REGISTRY, RESULT));
+    argument(0, FIXTURE_FORM_CLASS, FIXTURE_PLAYER);
+    actor_tag = FIXTURE_REFERENCE_CLASS;
+    assert(!run_values(run, object, REGISTRY, RESULT));
+    actor_tag = FIXTURE_ACTOR_CLASS;
+    player_handle_low = 0xff000014;
+    assert(!run_values(run, object, REGISTRY, RESULT));
+    player_handle_low = 0x14;
+    player_handle_high = 0x20014;
+    assert(!run_values(run, object, REGISTRY, RESULT));
+    player_handle_high = 0xffff;
+    mismatch_reference = true;
+    assert(!run_values(run, object, REGISTRY, RESULT));
+    mismatch_reference = false;
+    player_form_type = 0x3d;
+    assert(!skse_classic_values_verify_player(&cpu, REGISTRY) && !run_values(run, object, REGISTRY, RESULT));
+    player_form_type = 0x3e;
+    deny_player = true;
+    assert(!skse_classic_values_verify_player(&cpu, REGISTRY) && !run_values(run, object, REGISTRY, RESULT));
+    deny_player = false;
+    other_static_form = true;
+    assert(!skse_classic_values_verify_player(&cpu, REGISTRY) && !run_values(run, object, REGISTRY, RESULT));
+    other_static_form = false;
+    replace_player = true;
+    assert(!run_values(run, object, REGISTRY, RESULT));
+    player_slot = FIXTURE_PLAYER_RECORD;
+    assert(!skse_classic_values_verify_player(&cpu, REGISTRY));
+    replace_player = false;
+    player_slot = FIXTURE_PLAYER_RECORD;
+    assert(run_values(run, object, REGISTRY, RESULT));
+    assert(skse_classic_values_retire(FIXTURE_EPOCH));
+    assert(!skse_classic_values_verify_player(&cpu, REGISTRY));
 }
 
 static void test_form_values(bool unavailable) {
@@ -931,6 +1055,8 @@ static void test_form_values(bool unavailable) {
     other_static_form = false;
     assert(run_values(run, object, REGISTRY, RESULT) && provider.calls == 1);
     assert(M32(RESULT) == CLASSIC_VALUES_INT && M32(RESULT + 4) == 17);
+    check_player_identity(run, object);
+    assert(provider.calls == 5);
 }
 
 static bool invoke_none_result(void *context, uint64_t epoch, uint32_t method, const ClassicValue *args,

@@ -74,10 +74,35 @@ SkseSettingsStatus skse_classic_settings_invoke(SkseClassicSettings *, uint64_t 
 SkseSettingsStatus skse_classic_settings_commit(SkseClassicSettings *, uint64_t epoch, uint64_t ticket);
 void skse_classic_settings_discard(SkseClassicSettings *, uint64_t epoch, uint64_t ticket);
 
+/* The same rows describe the DLL declarations and the game's native
+ * functions. Every row starts with Form, String. The remaining columns
+ * give result type, arity and up to two scalar arguments. No VM array or
+ * object-valued element crosses this boundary. */
+#define SKSE_STORAGE_TYPED_LIST(X, ID, NAME, T) \
+    X(SKSE_GLOBAL_##ID##_LIST_ADD,         NAME "ListAdd",        3, 4, T, 5) \
+    X(SKSE_GLOBAL_##ID##_LIST_COUNT,       NAME "ListCount",      3, 2, 0, 0) \
+    X(SKSE_GLOBAL_##ID##_LIST_GET,         NAME "ListGet",        T, 3, 3, 0) \
+    X(SKSE_GLOBAL_##ID##_LIST_SET,         NAME "ListSet",        T, 4, 3, T) \
+    X(SKSE_GLOBAL_##ID##_LIST_CLEAR,       NAME "ListClear",      3, 2, 0, 0) \
+    X(SKSE_GLOBAL_##ID##_LIST_HAS,         NAME "ListHas",        5, 3, T, 0) \
+    X(SKSE_GLOBAL_##ID##_LIST_FIND,        NAME "ListFind",       3, 3, T, 0) \
+    X(SKSE_GLOBAL_##ID##_LIST_COUNT_VALUE, NAME "ListCountValue", 3, 4, T, 5) \
+    X(SKSE_GLOBAL_##ID##_LIST_REMOVE,      NAME "ListRemove",     3, 4, T, 5) \
+    X(SKSE_GLOBAL_##ID##_LIST_REMOVE_AT,   NAME "ListRemoveAt",   5, 3, 3, 0) \
+    X(SKSE_GLOBAL_##ID##_LIST_INSERT,      NAME "ListInsert",     5, 4, 3, T)
+
+#define SKSE_STORAGE_LIST_ROWS(X) \
+    SKSE_STORAGE_TYPED_LIST(X, INT,    "Int",    3) \
+    SKSE_STORAGE_TYPED_LIST(X, FLOAT,  "Float",  4) \
+    SKSE_STORAGE_TYPED_LIST(X, STRING, "String", 2)
+
 typedef enum {
     SKSE_GLOBAL_GET_INT, SKSE_GLOBAL_SET_INT, SKSE_GLOBAL_HAS_INT, SKSE_GLOBAL_UNSET_INT,
     SKSE_GLOBAL_GET_FLOAT, SKSE_GLOBAL_SET_FLOAT, SKSE_GLOBAL_HAS_FLOAT, SKSE_GLOBAL_UNSET_FLOAT,
     SKSE_GLOBAL_GET_STRING, SKSE_GLOBAL_SET_STRING, SKSE_GLOBAL_HAS_STRING, SKSE_GLOBAL_UNSET_STRING,
+#define SKSE_LIST_ID(ID, name, result, count, a, b) ID,
+    SKSE_STORAGE_LIST_ROWS(SKSE_LIST_ID)
+#undef SKSE_LIST_ID
     SKSE_GLOBAL_METHOD_LIMIT
 } SkseStorageGlobalMethod;
 
@@ -92,6 +117,13 @@ bool skse_classic_storage_has_globals(const SkseClassicSettings *, uint64_t epoc
 SkseSettingsStatus skse_classic_storage_invoke_global(SkseClassicSettings *, uint64_t epoch,
     SkseStorageGlobalMethod, const SkseClassicScalar *, size_t count, uint32_t uptime_ms,
     SkseClassicScalarResult *, uint64_t *ticket, SkseX86Result *);
+/* The caller independently verifies the live Character reference for this
+ * call. Its copied, non-dynamic FormID and type (0x3e) use the isolated
+ * handle 0xffff00000000 | FormID. Argument zero still has an empty payload.
+ * The identity grants no authority to resolve a form during a later load. */
+SkseSettingsStatus skse_classic_storage_invoke_actor(SkseClassicSettings *, uint64_t epoch,
+    SkseStorageGlobalMethod, const SkseClassicFormSnapshot *, const SkseClassicScalar *, size_t count,
+    uint32_t uptime_ms, SkseClassicScalarResult *, uint64_t *ticket, SkseX86Result *);
 
 typedef enum {
     SKSE_STORAGE_KEYWORD_GET_INT = SKSE_GLOBAL_GET_INT, SKSE_STORAGE_KEYWORD_SET_INT = SKSE_GLOBAL_SET_INT,
@@ -124,4 +156,11 @@ SkseSettingsStatus skse_classic_storage_reset(SkseClassicSettings *, uint64_t ep
 SkseSettingsStatus skse_classic_storage_restore(SkseClassicSettings *, uint64_t epoch,
     const SkseLoadedMod *, size_t count, uint32_t uptime_ms,
     const SksePluginRecordSet *, const SkseSerialResolvers *);
+/* Supply only actors independently verified in the current world for this
+ * load. IDs use the current mod order. Snapshots are borrowed for this call
+ * only. Unlisted lookups fail. The bound includes the optional Keyword. */
+SkseSettingsStatus skse_classic_storage_restore_actors(SkseClassicSettings *, uint64_t epoch,
+    const SkseLoadedMod *, size_t count, uint32_t uptime_ms,
+    const SksePluginRecordSet *, const SkseSerialResolvers *,
+    const SkseClassicFormSnapshot *actors, size_t actor_count);
 #endif

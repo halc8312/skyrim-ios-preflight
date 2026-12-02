@@ -10,7 +10,7 @@
 
 /* Include after the runtime's x86.h, which declares CPU. */
 
-enum { CLASSIC_VALUES_FUNCTIONS = 16, CLASSIC_VALUES_DEFAULT_FUNCTIONS = 34,
+enum { CLASSIC_VALUES_FUNCTIONS = 16, CLASSIC_VALUES_DEFAULT_FUNCTIONS = 67,
        CLASSIC_VALUES_ARGS = 4, CLASSIC_VALUES_STRING_BYTES = 512 };
 typedef enum {
     CLASSIC_VALUE_PROVIDER_DEFAULT, CLASSIC_VALUE_PROVIDER_HIGHHEELS,
@@ -97,6 +97,12 @@ bool skse_classic_values_matches_published_object(ClassicValueProvider, uint64_t
  * only compares the engine's two references while the same frame is current. */
 bool skse_classic_values_matches_static_form(CPU *, const ClassicValueFrame *, uint32_t value_address,
                                              uint32_t expected);
+/* Only the pinned Character 0x14. During copy_form_id, require an Actor
+ * identifier and both stock conversions in the current VM frame. During
+ * with_provider, verify the same player independently for a co-save load.
+ * The caller must check its VM epoch again before committing. */
+bool skse_classic_values_matches_player(CPU *, const ClassicValueFrame *, uint32_t value_address);
+bool skse_classic_values_verify_player(CPU *, uint32_t registry);
 /* Nonblocking serialized access for the registered provider's save/load
  * records. The operation must return without entering a Papyrus native. */
 bool skse_classic_values_with_provider(uint64_t epoch, uint32_t registry,

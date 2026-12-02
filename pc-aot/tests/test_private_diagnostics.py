@@ -102,7 +102,7 @@ class ReceiverTests(unittest.TestCase):
             self.schema.line(f'IOS_CAMERA_BODY schema=1 slot={slot} arms={arms} body={body}')
         self.schema.line('IOS_CAMERA_RENDER schema=1 first=0 second=15')
         self.schema.line('IOS_MOD_FEATURE id=1 requested=1 available=1 enabled=0 reason=6')
-        for published in (12, 14, 19, 21, 15, 17, 22, 24, 27, 34):
+        for published in (12, 14, 19, 21, 15, 17, 22, 24, 27, 34, 60, 67):
             self.schema.line(f'IOS_PAPYRUSUTIL schema=1 published={published} calls=0 refused_stale=0 commits=0 discards=0 errors=0')
         self.schema.line('IOS_CAMERA_CULL schema=1 stages=7 producer=129,128,0 first=1,0,1 second=0,0,0')
         self.schema.line('IOS_CLASSIC_HIGHHEEL_SCENE schema=1 root=2 names=31 duplicate=0 limited=0')

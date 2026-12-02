@@ -314,18 +314,23 @@ def check_owned_settings_sequence(test, binary, dll, bootstrap, root, scripts, e
     base_file = game / "Data/SKSE/Plugins/WearableLanternsData/profile1.json"
     standard_file = game / "Data/SKSE/Plugins/StorageUtilData/profile1.json"
     base_bytes = b'{"int":{"brightness":208}}'
-    for phase in ("write", "records", "globals", "startup-list", "read", "keyword", "standard", "base"):
+    for phase in ("write", "records", "actors", "globals", "startup-list", "read", "keyword", "standard", "base"):
         if phase == "base":
             test.assertEqual(list(game.iterdir()), [])
             base_file.parent.mkdir(parents=True)
             base_file.write_bytes(base_bytes)
             standard_file.parent.mkdir()
             standard_file.write_bytes(base_bytes)
-        extra = [scripts / "StorageUtil.pex"] if phase in ("keyword", "globals") else []
+        extra = [scripts / "StorageUtil.pex"] if phase in ("keyword", "globals", "actors") else []
         result = subprocess.run([binary, dll, scripts / "JsonUtil.pex", bootstrap, game, store,
                                  phase, executable, owner_digest, *extra],
                                 capture_output=True, text=True, timeout=30)
         test.assertEqual(result.returncode, 0, result.stderr)
+        if phase == "actors":
+            # Only the omitted NPC and the over-budget Save should fault.
+            test.assertEqual(len(result.stderr.splitlines()), 2, result.stderr)
+            test.assertRegex(result.stderr, r"StorageUtil restore vm=6 .*service=00451a30 ")
+            test.assertRegex(result.stderr, r"StorageUtil capture vm=4 .*work=750000\b")
     test.assertEqual(base_file.read_bytes(), base_bytes)
     test.assertEqual(standard_file.read_bytes(), base_bytes)
     standard, = store.rglob("storageutildata/profile1.json")

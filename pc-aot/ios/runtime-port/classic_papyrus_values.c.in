@@ -15,7 +15,7 @@ static struct {
     ClassicValueBinding rows[CLASSIC_VALUES_DEFAULT_FUNCTIONS +
                              (CLASSIC_VALUE_PROVIDER_COUNT - 1) * CLASSIC_VALUES_FUNCTIONS];
     size_t count;
-    uint32_t registry, vtable, form_type;
+    uint32_t registry, vtable, form_type, reference_type, actor_type;
 } values_publication;
 static atomic_bool values_submitted;
 
@@ -187,6 +187,71 @@ bool skse_classic_values_matches_static_form(CPU *c, const ClassicValueFrame *fr
     return supplied == skse_member(c, 0x451a30u, 0, 1, &expected);
 }
 
+/* LE 1.9.32. Actor's typed unpacker (0x8D9510) asks policy slots 1, 2
+ * and 8 about the identifier's locked handle. Resolve rechecks IsType.
+ * Character 0x3e requires exact type equality, unlike ObjectReference 0x3d.
+ * Compare the engine's borrowed addresses without reading actor memory. */
+enum {
+    VALUE_PLAYER = 0x14, VALUE_CHARACTER = 0x3e, VALUE_FORM_HIGH = 0xffff,
+    VALUE_PLAYER_SLOT = 0x1b2e8e4, VALUE_POLICY_SLOT = 0x1ba7008, VALUE_POLICY_TABLE = 0x10eba1c
+};
+
+static bool value_player_scope(CPU *c, uint32_t registry, uint32_t *player, uint32_t *policy) {
+    if (!c || c != rt_current_cpu() || !registry || registry != values_publication.registry ||
+        !values_publication.actor_type || !values_publication.providers[CLASSIC_VALUE_PROVIDER_DEFAULT].invoke)
+        return false;
+    *player = M32(VALUE_PLAYER_SLOT);
+    *policy = M32(VALUE_POLICY_SLOT);
+    return *player >= 0x10000 && !(*player & 3u) && *policy >= 0x10000 && !(*policy & 3u) &&
+           M32(*policy) == VALUE_POLICY_TABLE;
+}
+
+static bool value_player_still_current(CPU *c, uint32_t player, uint32_t policy) {
+    const uint32_t id = VALUE_PLAYER;
+    return skse_member(c, 0x451a30u, 0, 1, &id) == player &&
+           M32(VALUE_PLAYER_SLOT) == player && M32(VALUE_POLICY_SLOT) == policy;
+}
+
+bool skse_classic_values_verify_player(CPU *c, uint32_t registry) {
+    uint32_t player, policy;
+    if (!value_player_scope(c, registry, &player, &policy)) return false;
+    const uint32_t args[] = {VALUE_CHARACTER, VALUE_PLAYER, VALUE_FORM_HIGH};
+    return (uint8_t)skse_member(c, 0x8b3d60u, policy, 2, args + 1) &&
+           skse_member(c, 0x8b3e30u, policy, 3, args) == player &&
+           value_player_still_current(c, player, policy);
+}
+
+bool skse_classic_values_matches_player(CPU *c, const ClassicValueFrame *frame, uint32_t address) {
+    uint32_t player, policy;
+    if (!frame || address < 0x10000 || (address & 3u) || address > UINT32_MAX - 7u ||
+        !value_player_scope(c, frame->registry, &player, &policy) ||
+        frame->object != c->r[1] || frame->sp != c->r[4]) return false;
+    const ClassicValueRequest *request = &values_publication.providers[CLASSIC_VALUE_PROVIDER_DEFAULT];
+    uint32_t words[2];
+    if (!request->owns_frame(request->context, c, request->epoch, frame) ||
+        !request->read_guest(request->context, c, address, words, sizeof words) ||
+        (words[0] != values_publication.actor_type && words[0] != values_publication.reference_type &&
+         words[0] != values_publication.form_type) ||
+        words[1] < 0x10000 || (words[1] & 3u) || words[1] > UINT32_MAX - 0x1bu ||
+        M32(words[1] + 4) != values_publication.actor_type) return false;
+
+    /* VMIdentifier::GetHandle returns EDX:EAX. A FormID alone aliases
+     * other handle kinds, including aliases and active magic effects. */
+    const CPU saved = *c;
+    c->r[1] = words[1];
+    const uint32_t low = rt_invoke(c, 0xc307c0u, 0, NULL), high = c->r[2];
+    *c = saved;
+    if (low != VALUE_PLAYER || high != VALUE_FORM_HIGH) return false;
+    const uint32_t args[] = {address, frame->registry};
+    uint32_t after[2];
+    return skse_member(c, 0x8d9510u, 0, 2, args) == player &&
+           skse_member(c, 0x8d9390u, 0, 2, args) == player &&
+           value_player_still_current(c, player, policy) &&
+           request->owns_frame(request->context, c, request->epoch, frame) &&
+           request->read_guest(request->context, c, address, after, sizeof after) &&
+           after[0] == words[0] && after[1] == words[1];
+}
+
 static bool value_read_arguments(CPU *c, const ClassicValueRequest *request, const ClassicValueFunction *fn,
                                  const ClassicValueFrame *frame,
                                  ClassicValue arguments[CLASSIC_VALUES_ARGS],
@@ -327,10 +392,7 @@ static uint32_t make_value_native(CPU *c, const ClassicValueFunction *fn, uint32
     return object;
 }
 
-static uint32_t value_class_type(CPU *c, uint32_t registry, uint8_t argument) {
-    /* Stock Classic signature helpers for Form (type 0) and
-     * ObjectReference (type 0x3d) respectively. */
-    const uint32_t helper = argument == CLASSIC_VALUES_FORM ? 0x8c1b40u : 0x8d8ea0u;
+static uint32_t value_class_type(CPU *c, uint32_t registry, uint32_t helper) {
     const uint32_t output = gmalloc(4);
     if (!output) return 0;
     M32(output) = 0;
@@ -361,7 +423,7 @@ static void classic_values_publish(CPU *c, uint32_t registry, uint32_t has_thunk
         for (unsigned j = 0; j < fn->count; ++j) {
             const uint8_t type = fn->arguments[j];
             if (argument_types[type]) continue;
-            argument_types[type] = value_class_type(c, registry, type);
+            argument_types[type] = value_class_type(c, registry, type == CLASSIC_VALUES_FORM ? 0x8c1b40u : 0x8d8ea0u);
             if (!argument_types[type]) {
                 int0_leave();
                 return;
@@ -405,6 +467,17 @@ static void classic_values_publish(CPU *c, uint32_t registry, uint32_t has_thunk
     }
     values_publication.vtable = vtable;
     values_publication.form_type = argument_types[CLASSIC_VALUES_FORM];
+    /* An unavailable or ambiguous class disables only the player check. */
+    if (values_publication.form_type && values_publication.providers[CLASSIC_VALUE_PROVIDER_DEFAULT].copy_form_id) {
+        const uint32_t actor = value_class_type(c, registry, 0x8d8e30u);
+        uint32_t reference = argument_types[CLASSIC_VALUES_OBJECT_REFERENCE];
+        if (!reference) reference = value_class_type(c, registry, 0x8d8ea0u);
+        if (actor && reference && actor != reference && actor != values_publication.form_type &&
+            reference != values_publication.form_type) {
+            values_publication.actor_type = actor;
+            values_publication.reference_type = reference;
+        }
+    }
     values_publication.registry = registry;
     atomic_store_explicit(&values_submitted, true, memory_order_release);
     int0_leave();

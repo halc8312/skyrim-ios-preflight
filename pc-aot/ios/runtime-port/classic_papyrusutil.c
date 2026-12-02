@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "x86.h"
 #include "classic_papyrusutil.h"
+#include "classic_papyrus_status.h"
 #include "classic_vm_epoch.h"
 
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 enum { STORAGE_GET = SKYRIM_PAPYRUSUTIL_FUNCTIONS + 1, STORAGE_SET,
@@ -47,6 +49,9 @@ static const ClassicValueFunction functions[] = {
     {"StorageUtil", "SetStringValue", STORAGE_GET + SKSE_GLOBAL_SET_STRING, 2, 3, {CLASSIC_VALUES_FORM, 2, 2}},
     {"StorageUtil", "HasStringValue", STORAGE_GET + SKSE_GLOBAL_HAS_STRING, 5, 2, {CLASSIC_VALUES_FORM, 2}},
     {"StorageUtil", "UnsetStringValue", STORAGE_GET + SKSE_GLOBAL_UNSET_STRING, 5, 2, {CLASSIC_VALUES_FORM, 2}},
+#define SKSE_LIST_NATIVE(ID, name, result, count, a, b) {"StorageUtil", name, STORAGE_GET + ID, result, count, {CLASSIC_VALUES_FORM, 2, a, b}},
+    SKSE_STORAGE_LIST_ROWS(SKSE_LIST_NATIVE)
+#undef SKSE_LIST_NATIVE
     {"PapyrusUtil", "GetVersion", UTIL_FIRST + SKSE_UTIL_GET_VERSION, 3, 0, {0}},
     {"PapyrusUtil", "ClampInt", UTIL_FIRST + SKSE_UTIL_CLAMP_INT, 3, 3, {3, 3, 3}},
     {"PapyrusUtil", "ClampFloat", UTIL_FIRST + SKSE_UTIL_CLAMP_FLOAT, 4, 3, {4, 4, 4}},
@@ -60,6 +65,16 @@ enum { ALL_FUNCTIONS = sizeof functions / sizeof functions[0] };
 _Static_assert((unsigned)ALL_FUNCTIONS <= CLASSIC_VALUES_DEFAULT_FUNCTIONS, "default provider capacity");
 static ClassicValueFunction selected[ALL_FUNCTIONS];
 
+bool skyrim_papyrusutil_models_method(const char *script, const char *name, unsigned arity) {
+    if (!script || !name || arity > CLASSIC_VALUES_ARGS) return false;
+    for (size_t i = 0; i < ALL_FUNCTIONS; ++i) {
+        const ClassicValueFunction *row = &functions[i];
+        if (row->count == arity && !strcasecmp(row->class_name, script) && !strcasecmp(row->name, name))
+            return true;
+    }
+    return false;
+}
+
 static SkyrimPapyrusUtilBackend backend;
 static bool util_enabled;
 static unsigned settings_count;
@@ -71,6 +86,18 @@ static bool settings_has_util(const SkyrimPapyrusUtilBackend *);
 static bool settings_has_globals(const SkyrimPapyrusUtilBackend *);
 static uint64_t provider_epoch;
 static atomic_uint_fast64_t awaiting_storage_world;
+static atomic_ullong storage_committed[2][2], storage_unverified;
+
+SkyrimStorageActivity skyrim_papyrusutil_storage_activity(void) {
+    const unsigned long long global_lists = atomic_load_explicit(&storage_committed[0][1], memory_order_relaxed);
+    const unsigned long long player_lists = atomic_load_explicit(&storage_committed[1][1], memory_order_relaxed);
+    return (SkyrimStorageActivity){
+        .global = global_lists + atomic_load_explicit(&storage_committed[0][0], memory_order_relaxed),
+        .player = player_lists + atomic_load_explicit(&storage_committed[1][0], memory_order_relaxed),
+        .lists = global_lists + player_lists,
+        .unverified = atomic_load_explicit(&storage_unverified, memory_order_relaxed)
+    };
+}
 
 /* A load can fail before the observer obtains a ticket. Only the initial
  * world is known clean without an authenticated restore or reset. */
@@ -105,6 +132,7 @@ static struct {
     uint64_t ticket;
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
     enum SkyrimLanternDiagnostic lantern;
+    atomic_ullong *storage_counter;
 #endif
 } call;
 
@@ -199,6 +227,8 @@ static void finished(void *context, uint64_t epoch) {
     if (call.committing) skyrim_vm_commit_end();
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
     if (call.committing && call.lantern) skyrim_papyrusutil_report_lantern(call.lantern, true);
+    if (call.committing && call.storage_counter)
+        atomic_fetch_add_explicit(call.storage_counter, 1, memory_order_relaxed);
 #endif
     memset(&call, 0, sizeof call);
 }
@@ -263,10 +293,16 @@ void skyrim_papyrusutil_report(void) {
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND
 #include "mod_plugins.h"
 #include "probe_asset_file.h"
+#include "rt.h"
 #include <stdlib.h>
 
 static const char wearable_owner[] = "Chesko_WearableLantern.esp";
 enum { LANTERN_LOCAL_KEYWORD = 0x01d9a9, FORM_KEYWORD = 4 };
+/* No live engine pointer enters the isolated DLL. Authorize this snapshot
+ * only after the stock VM binds the argument, and again on each load. */
+static const SkseClassicFormSnapshot player = {
+    .id = 0x14, .type = 0x3e, .handle = UINT64_C(0xffff00000014)
+};
 
 static bool is_wearable_owner(const uint8_t *name, size_t length) {
     return !skse_classic_mod_name_compare(name, length, (const uint8_t *)wearable_owner, sizeof wearable_owner - 1);
@@ -332,7 +368,8 @@ static bool settings_invoke(void *context, unsigned method, const ClassicValue *
     const bool storage = method >= STORAGE_GET && method < UTIL_FIRST;
     if (storage && (!count || args[0].type != CLASSIC_VALUES_FORM ||
                     !storage_ready(scope, call.scope.epoch))) return false;
-    if (storage && args[0].bits) {
+    const bool for_player = storage && args[0].bits == player.id;
+    if (storage && args[0].bits && !for_player) {
         if ((method != STORAGE_GET && method != STORAGE_SET) || count != 3 ||
             scope->keyword_world != call.scope.epoch ||
             args[0].bits != scope->keyword_id || args[1].type != CLASSIC_VALUES_STRING || !args[1].string ||
@@ -360,10 +397,14 @@ static bool settings_invoke(void *context, unsigned method, const ClassicValue *
     SkseClassicScalarResult value;
     SkseSettingsStatus status;
     if (storage) {
-        scalars[0].type = SKSE_CLASSIC_CATALOG_FORM;
-        status = skse_classic_storage_invoke_global(scope->settings, scope->epoch,
-            (SkseStorageGlobalMethod)(method - STORAGE_GET), scalars, count, scope->uptime_ms,
-            &value, ticket, NULL);
+        const SkseStorageGlobalMethod id = (SkseStorageGlobalMethod)(method - STORAGE_GET);
+        call.storage_counter = &storage_committed[for_player][id >= SKSE_GLOBAL_INT_LIST_ADD];
+        scalars[0] = (SkseClassicScalar){.type = SKSE_CLASSIC_CATALOG_FORM};
+        status = for_player
+            ? skse_classic_storage_invoke_actor(scope->settings, scope->epoch, id, &player, scalars, count,
+                                                 scope->uptime_ms, &value, ticket, NULL)
+            : skse_classic_storage_invoke_global(scope->settings, scope->epoch, id, scalars, count,
+                                                  scope->uptime_ms, &value, ticket, NULL);
     } else if (method >= UTIL_FIRST) {
         SkseX86Result trace;
         status = skse_classic_settings_invoke_util(scope->settings, scope->epoch,
@@ -413,10 +454,18 @@ static void settings_discard(void *context, uint64_t ticket) {
 static bool settings_copy_form(void *context, CPU *c, const ClassicValueFrame *frame, uint32_t address,
                                uint32_t *identity) {
     SkyrimPapyrusUtilSettings *scope = context;
-    if (scope->keyword_world != call.scope.epoch || !scope->keyword_id || !still_current() ||
-        !skse_classic_values_matches_static_form(c, frame, address, scope->keyword_id)) return false;
-    *identity = scope->keyword_id;
-    return true;
+    if (!still_current() || !storage_ready(scope, call.scope.epoch)) return false;
+    if (settings_count == UTIL_FIRST - 1 && skse_classic_values_matches_player(c, frame, address)) {
+        *identity = player.id;
+        return true;
+    }
+    if (scope->keyword_world == call.scope.epoch && scope->keyword_id &&
+        skse_classic_values_matches_static_form(c, frame, address, scope->keyword_id)) {
+        *identity = scope->keyword_id;
+        return true;
+    }
+    if (still_current()) atomic_fetch_add_explicit(&storage_unverified, 1, memory_order_relaxed);
+    return false;
 }
 
 void skyrim_papyrusutil_settings_backend(SkyrimPapyrusUtilSettings *scope, SkyrimPapyrusUtilBackend *out) {
@@ -507,10 +556,14 @@ static bool apply_storage(void *context) {
     SkyrimPapyrusUtilSettings *scope = backend.context;
     const bool had_keyword = scope->keyword_id != 0;
     const bool bound = bind_wearable_keyword(scope, load->vm.epoch, load->mods, load->count);
+    /* Resolve only on the loading CPU, outside the epoch lock. An absent
+     * player grant still permits records that need no actor lookup. */
+    const bool grant_player = load->records && settings_count == UTIL_FIRST - 1 &&
+        skse_classic_values_verify_player(rt_current_cpu(), load->vm.registry);
     if ((!bound && had_keyword) || !classic_uptime(&uptime) || !skyrim_vm_commit_begin(&load->vm)) return false;
     SkseSettingsStatus status = load->records ?
-        skse_classic_storage_restore(scope->settings, scope->epoch, load->mods, load->count,
-                                     uptime, load->records, load->resolvers) :
+        skse_classic_storage_restore_actors(scope->settings, scope->epoch, load->mods, load->count,
+            uptime, load->records, load->resolvers, grant_player ? &player : NULL, grant_player ? 1 : 0) :
         skse_classic_storage_reset(scope->settings, scope->epoch, load->mods, load->count, uptime);
     if (status == SKSE_SETTINGS_OK) scope->storage_world = load->vm.epoch;
     skyrim_vm_commit_end();

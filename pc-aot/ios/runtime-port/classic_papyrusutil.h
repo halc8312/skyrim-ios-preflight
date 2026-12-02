@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * PapyrusUtil 3.3 JsonUtil natives during play (plan P3-2). The declarations
  * cover Wearable Lanterns 4.0.2's configuration and startup compatibility
- * check from ebf678e, StorageUtil globals and the selected static Keyword,
+ * check from ebf678e, StorageUtil globals, the player and the selected static Keyword,
  * and optional scalar PapyrusUtil calls from the matching package.
  *
  * A call's result and its settings file change are published only in the VM
