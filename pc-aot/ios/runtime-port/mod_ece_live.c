@@ -242,8 +242,9 @@ bool skyrim_ece_live_notify(CPU *c, enum SkyrimEceCommitEvent event, uint32_t m,
         live.busy=false;
     }
     if (!ok && live.changed) { (void)ece_nose_edit_discard(); (void)report(SKYRIM_ECE_REPORT_UNCONFIRMED); }
-    if (event==SkyrimEceCommitFailed && !live.changed) (void)report(SKYRIM_ECE_REPORT_REFUSED);
-    if (event==SkyrimEceCommitEnd || event==SkyrimEceCommitFailed) {
+    bool refused_dispatch=event==SkyrimEceCommitDispatch && !ok;
+    if ((event==SkyrimEceCommitFailed || refused_dispatch) && !live.changed) (void)report(SKYRIM_ECE_REPORT_REFUSED);
+    if (event==SkyrimEceCommitEnd || event==SkyrimEceCommitFailed || refused_dispatch) {
         fprintf(stderr,"IOS_ECE_EDIT schema=1 status=%u\n",(unsigned)skyrim_ece_request_snapshot().status);
         if (live.marked) { close(live.marker); live.marked=false; }
         live.op.ticket=0; live.changed=false;

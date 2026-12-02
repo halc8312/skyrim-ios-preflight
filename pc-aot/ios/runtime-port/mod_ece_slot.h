@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -15,6 +16,17 @@ typedef enum {
     SKYRIM_ECE_SLOT_BAD_NOSE_HEIGHT,
     SKYRIM_ECE_SLOT_UNSUPPORTED_VERSION
 } SkyrimEceSlotStatus;
+
+/* Read-only correspondence between the default human ECE 1.59 slider
+ * definitions and the signed fields of the original player face. Other
+ * positive-ID rows are counted without claiming they can be applied. */
+enum { SKYRIM_ECE_STOCK_FIELDS = 18 };
+typedef struct {
+    uint32_t present, other_rows;
+    float value[SKYRIM_ECE_STOCK_FIELDS];
+} SkyrimEceStockFace;
+unsigned skyrim_ece_slot_field_id(unsigned index);
+SkyrimEceSlotStatus skyrim_ece_slot_face_preview(const char *slot, size_t length, SkyrimEceStockFace *out);
 
 /* Read the raw signed NoseUpDown value (ID 12) of an ECE LE face slot.
  * The caller retains the source. The output is written only on success.

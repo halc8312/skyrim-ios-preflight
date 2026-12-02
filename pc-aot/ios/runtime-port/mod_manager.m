@@ -3212,6 +3212,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #endif
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 @property(nonatomic, copy) NSDictionary<NSNumber *,void (^)(void)> *eceActions;
+@property(nonatomic, copy) NSDictionary<NSNumber *,void (^)(void)> *eceDetails;
 #endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 @property(nonatomic, copy) NSString *raceMenuPackage;
@@ -3298,6 +3299,13 @@ static UITableViewCell *ReusableCell(UITableView *t) {
     [self.navigationController pushViewController:check animated:YES];
 }
 #endif
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+- (void)tableView:(UITableView *)t accessoryButtonTappedForRowWithIndexPath:(NSIndexPath *)p {
+    (void)t;
+    void (^details)(void)=self.eceDetails[@((NSUInteger)p.row)];
+    if (details) details();
+}
+#endif
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s {
     (void)t; (void)s;
     NSInteger count = (NSInteger)self.lines.count;
@@ -3322,6 +3330,8 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
     void (^ece)(void)=self.eceActions[@(row)];
     if (ece) { ece(); return; }
+    void (^details)(void)=self.eceDetails[@(row)];
+    if (details) { details(); return; }
 #endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
     if (!self.raceMenuPackage || row != self.lines.count) return;
@@ -3380,9 +3390,10 @@ static UITableViewCell *ReusableCell(UITableView *t) {
     c.textLabel.text = self.lines[row]; c.textLabel.numberOfLines = 0;
     c.textLabel.font = [UIFont systemFontOfSize:14]; c.selectionStyle = UITableViewCellSelectionStyleNone;
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-    if (self.eceActions[@(row)]) {
+    if (self.eceActions[@(row)] || self.eceDetails[@(row)]) {
         c.selectionStyle=UITableViewCellSelectionStyleDefault;
-        c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+        c.accessoryType=self.eceDetails[@(row)] && self.eceActions[@(row)] ?
+            UITableViewCellAccessoryDetailButton : UITableViewCellAccessoryDisclosureIndicator;
         c.accessibilityTraits|=UIAccessibilityTraitButton;
     }
 #endif
@@ -3651,6 +3662,8 @@ typedef struct {
     float value[40];
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
     uint8_t digest[40][32];
+    SkyrimEceStockFace face[40];
+    bool face_ok[40];
 #endif
 } EcePreviews;
 
@@ -3686,6 +3699,7 @@ static EcePreviews InspectEcePresets(NSString *directory, BOOL bundled, BOOL val
         result.status[i] = error ? SKYRIM_ECE_SLOT_MALFORMED :
             skyrim_ece_slot_stock_nose_height((const char *)bytes, length, &result.value[i]);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        result.face_ok[i]=!error && skyrim_ece_slot_face_preview((const char *)bytes,length,&result.face[i])==SKYRIM_ECE_SLOT_OK;
         if (result.status[i]==SKYRIM_ECE_SLOT_OK && !EceDigest(bytes,length,result.digest[i]))
             result.status[i]=SKYRIM_ECE_SLOT_MALFORMED;
 #endif
@@ -3719,6 +3733,48 @@ static NSString *EceStatusText(SkyrimEceView v) {
     if (!v.menu_open)
         return T(@"Open character creation with a female Nord, then return here.", @"ノルド女性のキャラクター作成画面を開いた状態で、ここに戻ってください。");
     return T(@"Choose a preset to apply only its Nose Height.", @"プリセットを選ぶと、その鼻の高さだけを反映できます。");
+}
+static void EceDetails(NSMutableDictionary *details,NSUInteger row,SKListController *screen,NSString *pid,
+                       NSString *name,const EcePreviews *rows,unsigned i) {
+    if (!rows->face_ok[i]) return;
+    SkyrimEceStockFace face=rows->face[i];
+    __weak SKListController *weak=screen;
+    details[@(row)]=[^{
+        SKListController *current=weak;
+        if (!current || current.navigationController.topViewController!=current || ![pid isEqual:SelectedProfile()[@"id"]]) return;
+        NSArray<NSString *> *labels=@[
+            T(@"Nose length", @"鼻の長さ"),
+            T(@"Nose height", @"鼻の高さ"),
+            T(@"Jaw height", @"あごの高さ"),
+            T(@"Jaw width", @"あごの幅"),
+            T(@"Jaw depth", @"あごの前後"),
+            T(@"Cheek height", @"頬の高さ"),
+            T(@"Cheek width", @"頬の幅"),
+            T(@"Eye height", @"目の高さ"),
+            T(@"Eye spacing", @"目の間隔"),
+            T(@"Brow height", @"眉の高さ"),
+            T(@"Brow spacing", @"眉の間隔"),
+            T(@"Brow depth", @"眉の前後"),
+            T(@"Mouth height", @"口の高さ"),
+            T(@"Mouth depth", @"口の前後"),
+            T(@"Chin width", @"あご先の幅"),
+            T(@"Chin height", @"あご先の高さ"),
+            T(@"Chin depth", @"あご先の前後"),
+            T(@"Eye depth", @"目の前後")
+        ];
+        NSMutableArray *lines=[NSMutableArray array];
+        for (unsigned f=0;f<SKYRIM_ECE_STOCK_FIELDS;++f)
+            if (face.present & (UINT32_C(1)<<f))
+                [lines addObject:[NSString stringWithFormat:@"%@ · %.6f",labels[f],(double)face.value[f]]];
+        if (!lines.count) [lines addObject:T(@"No standard face values in this file.",@"このファイルには標準の顔の値が含まれていません。")];
+        if (face.other_rows) [lines addObject:[NSString stringWithFormat:T(@"Other preset entries: %u",@"その他のプリセット項目数：%u"),face.other_rows]];
+        SKListController *next=[[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        next.title=name; next.lines=lines;
+        next.footer=T(@"Preview for the default human slider settings in ECE 1.59. Viewing values does not change the character.",
+                      @"ECE 1.59の標準の人間用スライダー設定で換算した値です。表示しただけではキャラクターは変わりません。");
+        next.tableView.semanticContentAttribute=current.tableView.semanticContentAttribute;
+        [current.navigationController pushViewController:next animated:YES];
+    } copy];
 }
 static void EcePick(SKListController *screen,NSString *pid,NSString *name,SkyrimEceChoice choice) {
     if (!screen || screen.navigationController.topViewController!=screen || screen.presentedViewController ||
@@ -3998,7 +4054,7 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
             if (preview.navigationController.topViewController != preview) return;
             NSMutableArray<NSString *> *lines = [NSMutableArray array];
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-            NSMutableDictionary *actions=[NSMutableDictionary dictionary];
+            NSMutableDictionary *actions=[NSMutableDictionary dictionary], *details=[NSMutableDictionary dictionary];
             bool edit=false;
 #endif
             if (![SelectedProfile()[@"id"] isEqual:pid] || !ProfileById(pid)) {
@@ -4035,6 +4091,7 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                     if (!(result.slots & (UINT64_C(1) << i))) continue;
                     NSString *value = EceValueText(result.status[i], result.value[i]);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                    EceDetails(details,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i);
                     if (edit) EceAction(actions,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,false);
 #endif
                     [lines addObject:[NSString stringWithFormat:T(@"Slot %u · %@", @"スロット%u · %@"), i + 1, value]];
@@ -4049,6 +4106,7 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                         if (SKCurrentUILanguage() == SKUIArabic)
                             name = [NSString stringWithFormat:@"\u2066%@\u2069", name];
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                        EceDetails(details,lines.count,preview,pid,name,&bundled,i);
                         if (edit) EceAction(actions,lines.count,preview,pid,name,&bundled,i,true);
 #endif
                         [lines addObject:[NSString stringWithFormat:@"%@ · %@", name, EceValueText(bundled.status[i], bundled.value[i])]];
@@ -4059,7 +4117,7 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                 }
             }
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-            preview.eceActions=actions;
+            preview.eceActions=actions; preview.eceDetails=details;
             if (edit) preview.footer=T(@"Only Nose Height changes. Other sliders, hair, and custom races stay as they are.",
                                        @"変更するのは鼻の高さだけです。他のスライダー、髪、カスタム種族は変更しません。");
 #endif

@@ -4,7 +4,7 @@
  * address from this operation survives its return. Never drive a race rebuild
  * or borrow its return PC for the setter, UI publication or change marker. */
 #include <math.h>
-#include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "rt.h"
 
@@ -14,13 +14,26 @@ typedef struct {
     uint32_t menu, rows, row, view;
     SkyrimEceCommit op;
     uint8_t *expected;
-    bool interrupted;
 } EceDispatch;
 
-static _Thread_local EceDispatch *ece_dispatching;
+/* No allocation, TLS import, spinning or saved guest owners. Only the
+ * winner of the idle->busy transition can touch or clear the scratch.
+ * Reentry or reset on ANY thread invalidates the synchronous operation. */
+enum { ECE_IDLE, ECE_BUSY, ECE_INTERRUPTED };
+static _Atomic unsigned ece_dispatching;
+static uint8_t ece_scratch[ECE_MAX_ROWS * ECE_ROW_BYTES];
+
+static void ece_interrupt(void) {
+    unsigned expected = ECE_BUSY;
+    atomic_compare_exchange_strong(&ece_dispatching, &expected, ECE_INTERRUPTED);
+}
+
+static bool ece_interrupted(void) {
+    return atomic_load(&ece_dispatching) != ECE_BUSY;
+}
 
 void skyrim_ece_commit_reset(CPU *c, uint32_t menu) {
-    if (ece_dispatching) ece_dispatching->interrupted = true;
+    ece_interrupt();
     skyrim_ece_nose_commit_notify(c, SkyrimEceCommitReset, menu, NULL);
 }
 
@@ -31,7 +44,7 @@ static bool ece_range(uint32_t at, uint32_t size) {
 static bool ece_same(const EceDispatch *d) {
     const SkyrimEceCommit *op = &d->op;
     const uint32_t m = d->menu;
-    if (d->interrupted || TL32(m) != 0x10E7404 || !(TL8(m + 0x10) & 0x40) ||
+    if (ece_interrupted() || TL32(m) != 0x10E7404 || !(TL8(m + 0x10) & 0x40) ||
         TL8(m + 0xFF) || TL8(m + 0x100) || TL32(m + 0xF4) != 1 ||
         TL32(m + 8) != op->movie || TL32(op->movie + 0x30) != d->view || !d->view ||
         TL32(0x1B2E8E4) != op->actor || TL32(op->actor + 0x24) != op->base ||
@@ -46,7 +59,7 @@ static bool ece_same(const EceDispatch *d) {
 
 static bool ece_current(EceDispatch *d) {
     SkyrimEceCommit op = d->op;
-    return !d->interrupted && skyrim_ece_nose_commit_notify(d->owner, SkyrimEceCommitCurrent, d->menu, &op)
+    return !ece_interrupted() && skyrim_ece_nose_commit_notify(d->owner, SkyrimEceCommitCurrent, d->menu, &op)
         && ece_same(d);
 }
 
@@ -89,7 +102,7 @@ static bool ece_begin(EceDispatch *d) {
     const SkyrimEceCommit *op = &d->op;
     const uint32_t menu = d->menu, sp = d->owner->r[4];
     const uintptr_t slot = (uintptr_t)d->owner->thread;
-    if (!op->ticket || d->interrupted || slot >= GUEST_STACK_SLOTS ||
+    if (!op->ticket || ece_interrupted() || slot >= GUEST_STACK_SLOTS ||
         d->owner->fs_base != GUEST_TEB_BASE + 0x2000 * slot || (sp & 3) ||
         sp < GUEST_STACK_BASE + GUEST_STACK_SIZE * slot + 0x10000 ||
         sp > GUEST_STACK_BASE + GUEST_STACK_SIZE * (slot + 1) ||
@@ -103,16 +116,24 @@ static bool ece_begin(EceDispatch *d) {
         return false;
     d->view = TL32(op->movie + 0x30);
     const uint32_t label = TL32(0x1B18B94);
-    if (!label || !(d->expected = malloc(op->count * ECE_ROW_BYTES))) return false;
-    memcpy(d->expected, MEM + op->table, op->count * ECE_ROW_BYTES);
+    const size_t bytes = (size_t)op->count * ECE_ROW_BYTES;
+    if (!label || bytes > sizeof ece_scratch) return false;
+    d->expected = ece_scratch;
+    (memmove)(d->expected, MEM + op->table, bytes);
     if (!ece_same(d)) return false;
+    float chosen;
+    (memmove)(&chosen, &op->bits, sizeof chosen);
+    if (!isfinite(chosen) || chosen < -1 || chosen > 1) return false;
     for (unsigned i = 0; i < op->count; ++i) {
         const uint32_t row = op->table + i * ECE_ROW_BYTES;
+        unsigned off = 0x1C;
+        while (off < 0x120 && TL8(row + off)) ++off;
         if (!isfinite(MF32(row)) || !isfinite(MF32(row + 4)) ||
             !isfinite(MF32(row + 0xC)) || !isfinite(MF32(row + 0x12C)) ||
-            !TL32(row + 0x18) || !memchr(MEM + row + 0x1C, 0, 0x104) ||
+            !TL32(row + 0x18) || off == 0x120 ||
             (TL32(row + 0x18) == label) != (i == op->index)) return false;
-        if (i == op->index && (TL32(row + 0x14) != 2 || TL32(row + 0x120) != 1))
+        if (i == op->index && (TL32(row + 0x14) != 2 || TL32(row + 0x120) != 1 ||
+                               chosen < MF32(row) || chosen > MF32(row + 4)))
             return false;
     }
     return true;
@@ -123,16 +144,20 @@ static bool ece_event(EceDispatch *d, enum SkyrimEceCommitEvent what) {
     return skyrim_ece_nose_commit_notify(d->owner, what, d->menu, &op);
 }
 
-/* The original caller still owns the menu. Its next action, including
- * both argument pushes, resumes unmodified. Never trigger a dirty rebuild.
+/* The original caller still owns the menu. Its pending call and both
+ * arguments resume unmodified. Never trigger a dirty rebuild.
  * All host notices see this same CPU, frame and ticket. */
 static void ece_retained(CPU *c, uint32_t menu) {
-    if (ece_dispatching) { ece_dispatching->interrupted = true; return; }
-    const CPU saved = *c;
+    unsigned expected = ECE_IDLE;
+    if (!atomic_compare_exchange_strong(&ece_dispatching, &expected, ECE_BUSY)) {
+        ece_interrupt();
+        return;
+    }
+    CPU saved;
+    (memmove)(&saved, c, sizeof saved);
     const uint32_t sp = c->r[4];
     const bool idle = !(TL8(menu + 0xFF) || TL8(menu + 0x100));
     EceDispatch d = {.owner = c, .menu = menu};
-    ece_dispatching = &d;
     if (!skyrim_ece_nose_commit_notify(c, SkyrimEceCommitTick, menu, idle ? &d.op : NULL) || !idle)
         goto out;
     if (!ece_begin(&d)) goto fail;
@@ -140,36 +165,36 @@ static void ece_retained(CPU *c, uint32_t menu) {
     M32(c->r[4] = sp - 4) = 0;
     f_87EAA0(c);
     bool ready = c->r[4] == sp && (uint8_t)c->r[0];
-    *c = saved;
+    (memmove)(c, &saved, sizeof saved);
     if (!ready || !ece_same(&d)) goto fail;
 
-    SkyrimEceCommit chosen = d.op;
-    if (!skyrim_ece_nose_commit_notify(c, SkyrimEceCommitDispatch, menu, &chosen))
+    if (!ece_event(&d, SkyrimEceCommitDispatch))
         goto out; /* The editor already reported its terminal result. */
-    d.op.bits = chosen.bits;
-    memcpy(d.expected + ECE_ROW_BYTES * d.op.index + 0x12C, &chosen.bits, 4);
+    (memmove)(d.expected + ECE_ROW_BYTES * d.op.index + 0x12C, &d.op.bits, 4);
     if (!ece_current(&d)) goto fail;
 
     c->r[1] = menu;
     c->r[4] = sp - 12;
     M32(sp - 12) = M32(sp - 8) = M32(sp - 4) = 0;
     bool ui = ece_publish(c, &d) && c->r[4] == sp;
-    *c = saved;
+    (memmove)(c, &saved, sizeof saved);
     if (!ui || !ece_current(&d) || !ece_event(&d, SkyrimEceCommitUI) || !ece_current(&d)) goto fail;
 
     c->r[1] = menu;
     M32(c->r[4] = sp - 4) = 0;
     bool marked = ece_finish(c, &d) && c->r[4] == sp;
-    *c = saved;
+    (memmove)(c, &saved, sizeof saved);
     if (!marked || !ece_current(&d) || !ece_event(&d, SkyrimEceCommitMark) ||
         !ece_event(&d, SkyrimEceCommitActor) || !ece_current(&d) || !ece_event(&d, SkyrimEceCommitEnd))
         goto fail;
     goto out;
 fail:
-    *c = saved;
+    (memmove)(c, &saved, sizeof saved);
     ece_event(&d, SkyrimEceCommitFailed);
 out:
-    *c = saved;
-    free(d.expected);
-    ece_dispatching = NULL;
+    (memmove)(c, &saved, sizeof saved);
+    if (d.expected)
+        for (unsigned i = 0; i < d.op.count * ECE_ROW_BYTES; ++i)
+            ((volatile uint8_t *)d.expected)[i] = 0;
+    atomic_store(&ece_dispatching, ECE_IDLE);
 }

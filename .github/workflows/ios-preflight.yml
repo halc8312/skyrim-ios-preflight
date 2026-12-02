@@ -318,7 +318,7 @@ jobs:
               -c "$src" -o "$RUNNER_TEMP/$(basename "$src" .c).o"
           done
           CC=clang PYTHONPATH="tests:$core" python3 -B -m unittest -v \
-            test_mod_ece_part test_mod_ece_profile test_mod_ece_request test_ece_tri_lease test_ece_nose_edit test_ui_language
+            test_mod_ece_part test_mod_ece_profile test_mod_ece_request test_mod_ece_live test_mod_ece_face_preview test_ece_tri_lease test_ece_nose_edit test_ui_language
           CC=clang PYTHONPATH=tests python3 -B -m unittest -v -k ece_bundled test_mod_archive
       - name: Prepare the pinned simulator dependencies
         if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens }}
@@ -341,6 +341,7 @@ jobs:
         if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens }}
         working-directory: pc-aot
         env:
+          SKYRIM_TEST_ECE_TRIAL_UI: ${{ inputs.ece_screens && '1' || '0' }}
           SIMULATOR_SCOPE: ${{ inputs.mod_screens && 'screens' || inputs.ece_screens && 'ece-presets' || 'native-menu' }}
         run: |
           bash scripts/check-mod-simulator.sh "$RUNNER_TEMP/mod-simulator" "$RUNNER_TEMP/skyrim-sdl-headers" \

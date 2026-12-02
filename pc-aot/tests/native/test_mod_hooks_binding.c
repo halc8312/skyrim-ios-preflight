@@ -184,9 +184,9 @@ __attribute__((visibility("default"))) unsigned exercise_mod_hooks(unsigned expe
     skyrim_highheel_effect_plugins_ready(&effect_owner, 0x76000);
     skyrim_highheel_effect_phase(&effect_owner, 0x77000, 0x78000, 0x656ec5);
     skyrim_highheel_effect_phase(&effect_owner, 0x77000, 0x78000, 0x65710b);
-    assert(seen == expected);
     CPU edit_cpu={0};
     if (skyrim_ece_nose_commit_notify(&edit_cpu,SkyrimEceCommitTick,0x86000,NULL)) seen|=1u<<19;
+    assert(seen == expected);
     return seen;
 }
 #endif

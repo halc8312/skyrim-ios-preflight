@@ -334,8 +334,18 @@ change map, byte stream and actor refresh. A missing save service or
 suppression by the thread, service or NPC prevents the change notification
 even though the actor refresh still runs.
 
-The app does not link the experimental edit entry point. Before enabling
-it, bind explicit confirmation to one live character menu session, handle
-partial edits safely and observe the accepted change notification for that
-same operation. Real screen refresh, cancellation, full ESS save and reload
-still need an in-game comparison on a copied character.
+The Classic Lab 59 trial links the edit entry point through an optional
+guest ABI group. A selected, disposable profile must own the active
+session. The user confirms one preset on a female Nord in character
+creation. The guest checks the source digest, session, slider, geometry,
+UI update, accepted NPC change and actor refresh. Partial updates leave
+a durable marker. The next launch selects the original profile. Ordinary
+profiles cannot request edits. The simulator exercises the host controls
+using a fixture. On-screen game appearance, menu cancellation after an
+edit and a full game save and reload still require a device comparison.
+
+The preset details can show all 18 stock morph coefficients.
+`test_mod_ece_face_preview` checks the pinned original option table and
+the ECE package when owner inputs are set. `test_ece_nose_length` checks
+the second stock option separately on PC. Only Nose Height is enabled in
+the game trial.

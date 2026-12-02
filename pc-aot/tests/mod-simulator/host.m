@@ -11,6 +11,16 @@
 #include "mobile_ui.h"
 #include "mod_loading_menu_host.h"
 #include "mod_manager.h"
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#include "PcGuestModHooksABI.h"
+#include "ece_nose_edit.h"
+#include "mod_ece_request.h"
+#include "mod_ece_trial.h"
+#include <CommonCrypto/CommonDigest.h>
+#include <fcntl.h>
+#include <string.h>
+#include <unistd.h>
+#endif
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 #include "PcGuestSkseTrial.h"
 
@@ -156,6 +166,78 @@ static void copyFixture(NSURL *source, NSURL *destination) {
     }
 }
 
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+/* No paired guest. The first launch advertises the older preview-only
+ * capability. Later launches use the real coordinator and an opaque
+ * owner token. Nothing claims or dispatches a confirmed request here. */
+static BOOL eceStage(NSString *argument) {
+    return [NSProcessInfo.processInfo.arguments containsObject:argument];
+}
+uint32_t pc_guest_mod_hooks_compiled(void) {
+    return eceStage(@"-ECETrialSource") || eceStage(@"-ECETrialCopy") || eceStage(@"-ECETrialFallback")
+        ? PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT : 0;
+}
+bool ece_nose_edit_must_discard(void) { return skyrim_ece_request_snapshot().quarantined; }
+
+static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSString *view) {
+    skyrim_mods_frame(1800);  /* Reopening this authored MOD setup is intentional. */
+    if (!pc_guest_mod_hooks_compiled()) return;
+    NSString *pid = active.lastPathComponent;
+    BOOL source = [pid isEqual:@"ECED0001-0000-4000-8000-000000000001"];
+    if (!eceStage(@"-ECETrialCopy")) {
+        if (!source || skyrim_ece_request_snapshot().enabled)
+            [NSException raise:NSInternalInconsistencyException format:@"Expected the ordinary ECE fixture profile"];
+        if (eceStage(@"-ECETrialSource")) {
+            NSURL *path = [[NSURL fileURLWithPath:active] URLByAppendingPathComponent:@"Documents/My Games/Skyrim"];
+            for (NSString *name in @[@"Authored Save.ess", @"Authored Save.skse"])
+                copyFixture([fixtures URLByAppendingPathComponent:name],
+                            [[path URLByAppendingPathComponent:@"Saves"] URLByAppendingPathComponent:name]);
+            copyFixture([fixtures URLByAppendingPathComponent:@"FacePresets"], [path URLByAppendingPathComponent:@"CME_save"]);
+        } else if (!skyrim_mods_launch_notice().length) {
+            [NSException raise:NSInternalInconsistencyException format:@"No interrupted trial notice"];
+        }
+        return;
+    }
+    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:pid];
+    if (source || !uuid) [NSException raise:NSInternalInconsistencyException format:@"No isolated trial selected"];
+    uuid_t bytes;
+    [uuid getUUIDBytes:bytes];
+    static const uint64_t token = 1;
+    if (!skyrim_ece_request_bind(bytes))
+        [NSException raise:NSInternalInconsistencyException format:@"Cannot bind fixture profile"];
+    SkyrimEceView current = skyrim_ece_request_snapshot();
+    SkyrimEceOwner owner;
+    if (!skyrim_ece_request_open(&current.scope, (const struct CPU *)&token, 0x10000, 0x20000, 0x30000, &owner))
+        [NSException raise:NSInternalInconsistencyException format:@"Cannot open fixture menu"];
+    __weak UIWindow *weakWindow = window;
+    [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
+        SkyrimEceView v = skyrim_ece_request_snapshot();
+        if (v.status != SKYRIM_ECE_CONFIRMED) return;
+        UIViewController *top = weakWindow.rootViewController;
+        while (top.presentedViewController || [top isKindOfClass:UINavigationController.class]) {
+            top = top.presentedViewController ?: ((UINavigationController *)top).visibleViewController;
+        }
+        if (![top isKindOfClass:NSClassFromString(@"SKListController")]) return;
+        NSString *preset = [view stringByAppendingPathComponent:
+            @"Data/meshes/CharacterMakingExtender/Presets/Nordpreset1.slot"];
+        NSData *file = [NSData dataWithContentsOfFile:preset];
+        uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+        if (!file.length || file.length > 512 || !CC_SHA256(file.bytes, (CC_LONG)file.length, digest) ||
+            memcmp(digest, v.choice.digest, sizeof digest) || v.choice.kind != SKYRIM_ECE_BUNDLED ||
+            v.choice.index || v.choice.nose_height != -0.75f)
+            [NSException raise:NSInternalInconsistencyException format:@"Wrong confirmed preset"];
+        [timer invalidate];
+        /* Simulate an interruption. The next real profile selection
+         * must detect this durable marker and open the source again. */
+        int directory = open(active.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int marker = skyrim_ece_trial_begin(directory);
+        if (marker < 0 || close(marker) || close(directory))
+            [NSException raise:NSInternalInconsistencyException format:@"Cannot interrupt fixture trial"];
+        ((UITableViewController *)top).tableView.accessibilityIdentifier = @"ece-trial-confirmed";
+    }];
+}
+#endif
+
 @interface SKFixtureScene : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @end
@@ -300,6 +382,9 @@ static void copyFixture(NSURL *source, NSURL *destination) {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:settings];
     [self.window makeKeyAndVisible];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    if (bundledEce) eceFixture(self.window, fixtures, active, view);
+#endif
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     (void)scene;

@@ -65,15 +65,33 @@ static bool read_value(SlotText line, unsigned precision, double *value) {
     return true;
 }
 
-static SkyrimEceSlotStatus read_nose_height(const char *slot, size_t length, bool stock, float *out) {
+static const unsigned char face_ids[SKYRIM_ECE_STOCK_FIELDS] = {
+    13,12,15,14,16,17,18,28,29,35,36,37,39,40,41,42,43,30
+};
+unsigned skyrim_ece_slot_field_id(unsigned index) {
+    return index < SKYRIM_ECE_STOCK_FIELDS ? face_ids[index] : 0;
+}
+static unsigned face_index(unsigned id) {
+    for (unsigned i=0;i<SKYRIM_ECE_STOCK_FIELDS;++i) if (face_ids[i]==id) return i;
+    return SKYRIM_ECE_STOCK_FIELDS;
+}
+static float converted(double x,bool stock,bool legacy) {
+    if (stock && legacy) x *= 1.5;
+    if (stock && x < -1) x = -1;
+    if (stock && x > 1) x = 1;
+    return (float)x;
+}
+static SkyrimEceSlotStatus read_values(const char *slot, size_t length, bool stock,
+                                       float *out, SkyrimEceStockFace *face) {
+    SkyrimEceStockFace parsed = {0};
     if (length > SKYRIM_ECE_SLOT_LIMIT) return SKYRIM_ECE_SLOT_TOO_LARGE;
-    if (!slot || !length || !out || memchr(slot, '\0', length)) return SKYRIM_ECE_SLOT_MALFORMED;
+    if (!slot || !length || (!out && !face) || memchr(slot, '\0', length)) return SKYRIM_ECE_SLOT_MALFORMED;
 
     const char *end = slot + length;
     if (length >= 3 && !memcmp(slot, "\xef\xbb\xbf", 3)) slot += 3;
     bool header = false, pairs = false, found = false;
     bool legacy = true;
-    double nose_height = 0;
+    float nose_height = 0;
     while (slot < end) {
         const char *newline = memchr(slot, '\n', (size_t)(end - slot));
         const char *line_end = newline ? newline : end;
@@ -106,29 +124,43 @@ static SkyrimEceSlotStatus read_nose_height(const char *slot, size_t length, boo
         bool negative;
         if (!pairs || !read_row_id(&line, &id, &negative)) return SKYRIM_ECE_SLOT_MALFORMED;
         const bool nose = !negative && id == NOSE_HEIGHT_ID;
+        const unsigned index=face && !negative ? face_index(id) : SKYRIM_ECE_STOCK_FIELDS;
+        const bool known=index<SKYRIM_ECE_STOCK_FIELDS;
         double value;
-        if (!read_value(line, stock && nose ? ECE_FRACTION_DIGITS : NUMBER_LIMIT, &value))
+        if (!read_value(line, face && known ? 12u : stock && nose ? ECE_FRACTION_DIGITS : NUMBER_LIMIT, &value))
             return nose ? SKYRIM_ECE_SLOT_BAD_NOSE_HEIGHT : SKYRIM_ECE_SLOT_MALFORMED;
+        if (known) {
+            uint32_t bit=UINT32_C(1)<<index;
+            if ((parsed.present & bit) || value < -1e6 || value > 1e6)
+                return nose ? SKYRIM_ECE_SLOT_BAD_NOSE_HEIGHT : SKYRIM_ECE_SLOT_MALFORMED;
+            parsed.present |= bit;
+            parsed.value[index]=converted(value,true,legacy);
+        } else if (face && !negative && id) {
+            ++parsed.other_rows;
+        }
         if (nose) {
             if (found || value < -1e6 || value > 1e6) return SKYRIM_ECE_SLOT_BAD_NOSE_HEIGHT;
-            nose_height = stock && legacy ? value * 1.5 : value;
+            nose_height = converted(value,stock,legacy);
             found = true;
         }
     }
     if (!pairs) return SKYRIM_ECE_SLOT_MALFORMED;
-    if (!found) return SKYRIM_ECE_SLOT_NO_NOSE_HEIGHT;
-    if (stock) {
-        if (nose_height < -1.0) nose_height = -1.0;
-        if (nose_height > 1.0) nose_height = 1.0;
+    if (face) *face=parsed;
+    else {
+        if (!found) return SKYRIM_ECE_SLOT_NO_NOSE_HEIGHT;
+        *out=nose_height;
     }
-    *out = (float)nose_height;
     return SKYRIM_ECE_SLOT_OK;
 }
 
 SkyrimEceSlotStatus skyrim_ece_slot_read_nose_height(const char *slot, size_t length, float *out) {
-    return read_nose_height(slot, length, false, out);
+    return read_values(slot, length, false, out, NULL);
 }
 
 SkyrimEceSlotStatus skyrim_ece_slot_stock_nose_height(const char *slot, size_t length, float *out) {
-    return read_nose_height(slot, length, true, out);
+    return read_values(slot, length, true, out, NULL);
+}
+
+SkyrimEceSlotStatus skyrim_ece_slot_face_preview(const char *slot,size_t length,SkyrimEceStockFace *out) {
+    return read_values(slot,length,true,NULL,out);
 }

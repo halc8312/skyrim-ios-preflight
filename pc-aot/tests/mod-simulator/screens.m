@@ -510,10 +510,103 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertTrue([self.app.staticTexts[expected] waitForExistenceWithTimeout:8]);
     NSPredicate *shadowed = [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"0.250000"];
     XCTAssertFalse([self.app.staticTexts matchingPredicate:shadowed].firstMatch.exists);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    /* The same UI build with an older guest must still show the preview. */
+    NSString *create = arabic ? @"إنشاء ملف اختبار ECE" : @"ECE試験用プロファイルを作成";
+    XCTAssertFalse(self.app.staticTexts[create].exists || self.app.buttons[create].exists);
+    [[self findRow:expected] tap];
+    XCTAssertFalse([self.app.alerts.firstMatch waitForExistenceWithTimeout:1]);
+#endif
     [self capture:arabic ? @"ece-bundled-arabic" : @"ece-bundled-japanese"];
     [self goBackFrom:@"Enhanced Character Edit"];
     [self goBackFrom:features];
 }
+
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+- (void)openTrialPresetsInArabic:(BOOL)arabic {
+    [[self findRow:arabic ? @"إدارة التعديلات" : @"MODの管理"] tap];
+    [[self findRow:arabic ? @"ميزات التعديلات" : @"MODの機能"] tap];
+    XCUIElement *feature = self.app.cells[@"mod-ece-preview"];
+    XCTAssertTrue([feature waitForExistenceWithTimeout:8]);
+    [feature tap];
+}
+
+- (void)reopenECE:(NSArray<NSString *> *)arguments stage:(NSString *)stage arabic:(BOOL)arabic {
+    [self.app terminate];
+    self.app.launchArguments = [arguments arrayByAddingObject:stage];
+    [self.app launch];
+    XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:10]);
+    [self openTrialPresetsInArabic:arabic];
+}
+
+- (void)tapECEAction:(NSString *)title {
+    XCUIElement *button = self.app.buttons[title];
+    if (canHit(button)) [button tap];
+    else [[self findRow:title] tap];
+}
+
+- (void)chooseECEAlert:(NSString *)title action:(NSString *)action {
+    XCUIElement *alert = self.app.alerts[title];
+    XCTAssertTrue([alert waitForExistenceWithTimeout:8]);
+    [alert.buttons[action] tap];
+    XCTNSPredicateExpectation *gone = [[XCTNSPredicateExpectation alloc]
+        initWithPredicate:[NSPredicate predicateWithFormat:@"exists == NO"] object:alert];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[gone] timeout:8], XCTWaiterResultCompleted);
+}
+
+- (void)checkCopiedECETrial {
+    NSArray<NSString *> *base = self.app.launchArguments;
+    NSString *jaSlot = @"スロット1 · 鼻の高さ -0.250000";
+    NSString *jaCreate = @"ECE試験用プロファイルを作成";
+    [self reopenECE:base stage:@"-ECETrialSource" arabic:NO];
+    XCTAssertTrue([self.app.staticTexts[jaSlot] waitForExistenceWithTimeout:8]);
+    [[self findRow:jaSlot] tap]; /* A normal profile only previews values. */
+    XCTAssertFalse([self.app.alerts.firstMatch waitForExistenceWithTimeout:1]);
+    [self tapECEAction:jaCreate];
+    [self chooseECEAlert:jaCreate action:@"キャンセル"];
+    [self tapECEAction:jaCreate];
+    XCTAssertTrue([self.app.alerts[jaCreate] waitForExistenceWithTimeout:8]);
+    [self capture:@"ece-trial-create-japanese"];
+    [self chooseECEAlert:jaCreate action:@"作成"];
+    [self goBackFrom:@"Enhanced Character Edit"];
+    [self goBackFrom:@"MODの機能"];
+    XCTAssertTrue([self findRow:@"ECE"].exists);
+
+    [self reopenECE:base stage:@"-ECETrialCopy" arabic:NO];
+    NSString *choose = @"プリセットを選ぶと、その鼻の高さだけを反映できます。";
+    XCTAssertTrue([self.app.staticTexts[choose] waitForExistenceWithTimeout:8]);
+    XCTAssertFalse(self.app.staticTexts[jaSlot].exists || self.app.staticTexts[jaCreate].exists);
+    [self tapECEAction:@"Nordpreset1.slot · 鼻の高さ -0.750000"];
+    XCUIElement *ja = self.app.alerts[@"Nordpreset1.slot"];
+    XCTAssertTrue([ja waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(ja.buttons[@"鼻の高さを反映"].exists);
+    XCTAssertTrue(ja.staticTexts[@"ECE試験用プロファイルのこのノルド女性に、鼻の高さ -0.750000 を反映しますか？"].exists);
+    [self capture:@"ece-trial-confirm-japanese"];
+    [self chooseECEAlert:@"Nordpreset1.slot" action:@"キャンセル"];
+    [self goBackFrom:@"Enhanced Character Edit"];
+    [self goBackFrom:@"MODの機能"];
+    [self goBackFrom:@"MOD"];
+    [[self findRow:@"アプリの言語"] tap];
+    [self.app.buttons[@"العربية"] tap];
+    [self openTrialPresetsInArabic:YES];
+    XCTAssertTrue([self.app.staticTexts[@"اختر إعدادًا مسبقًا لتطبيق ارتفاع الأنف وحده."] waitForExistenceWithTimeout:8]);
+    [self tapECEAction:@"\u2066Nordpreset1.slot\u2069 · ارتفاع الأنف \u200e-0.750000"];
+    XCUIElement *ar = self.app.alerts.firstMatch;
+    XCTAssertTrue([ar waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(ar.staticTexts[@"هل تريد تطبيق ارتفاع الأنف \u200e-0.750000 على شخصية النورد هذه في ملف اختبار ECE؟"].exists);
+    [self capture:@"ece-trial-confirm-arabic"];
+    [ar.buttons[@"تطبيق ارتفاع الأنف"] tap];
+    /* The host verifies CONFIRMED and the exact bytes, then stages an
+     * interrupted marker. There is no dispatch or game in this fixture. */
+    XCTAssertTrue([self.app.tables[@"ece-trial-confirmed"] waitForExistenceWithTimeout:8]);
+    [self reopenECE:base stage:@"-ECETrialFallback" arabic:YES];
+    XCTAssertTrue([self.app.staticTexts[@"الخانة 1 · ارتفاع الأنف \u200e-0.250000"] waitForExistenceWithTimeout:8]);
+    [self tapECEAction:@"إنشاء ملف اختبار ECE"];
+    XCTAssertTrue([self.app.alerts[@"إنشاء ملف اختبار ECE"] waitForExistenceWithTimeout:8]);
+    [self capture:@"ece-trial-fallback-arabic"];
+    [self chooseECEAlert:@"إنشاء ملف اختبار ECE" action:@"إلغاء"];
+}
+#endif
 
 - (void)testECEPresets {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-InspectBundledECE"];
@@ -537,6 +630,9 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"プロファイル"];
     [self checkBundledECEInArabic:NO];
     [self goBackFrom:@"MOD"];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    [self checkCopiedECETrial];
+#endif
 }
 #endif
 

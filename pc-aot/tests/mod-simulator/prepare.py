@@ -273,6 +273,19 @@ def project(work, sdl_prefix, archive_prefix):
     classic_enabled = os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1"
     if classic_enabled:
         app_sources.extend(("mod_requirements.c", "mod_features.c", "mod_ece_slot.c"))
+    # UIKit-only capability. The app uses the real menu request and
+    # trial code, without a game framework or runtime hook selection.
+    ece_enabled = os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1"
+    if ece_enabled:
+        if not classic_enabled:
+            raise SystemExit("SKYRIM_TEST_ECE_TRIAL_UI requires the Classic ece-presets fixture")
+        app_sources.extend(("mod_ece_request.c", "mod_ece_trial.c"))
+        # PcGuestModHooksABI.h uses pointer types. No generated guest
+        # headers, executable, layout or function table belongs here.
+        opaque = work / "UIBoundary"
+        opaque.mkdir()
+        (opaque / "x86.h").write_text("#pragma once\ntypedef struct CPU CPU;\n", encoding="ascii")
+        (opaque / "rt_table.h").write_text("#pragma once\ntypedef struct FnEntry FnEntry;\n", encoding="ascii")
     enb_enabled = os.environ.get("SKYRIM_IOS_ENB") == "1"
     if enb_enabled:
         if not classic_enabled:
@@ -311,13 +324,17 @@ def project(work, sdl_prefix, archive_prefix):
         "GCC_C_LANGUAGE_STANDARD":"gnu11", "ONLY_ACTIVE_ARCH":"YES", "CODE_SIGN_STYLE":"Automatic"})
     frameworks = ["Foundation","UIKit","QuartzCore","UniformTypeIdentifiers","WebKit","SwiftUI","Translation"]
     classic_defines = ["SKYRIM_IOS_CLASSIC_SKSE=1"] if classic_enabled else []
+    if ece_enabled:
+        classic_defines.append("SKYRIM_IOS_ECE_PRESET_EDIT=1")
     dll_defines = ["SKYRIM_IOS_SKSE_DLL_PROBE=1"] if dll_enabled else []
     enb_defines = ["SKYRIM_IOS_ENB=1"] if enb_enabled else []
     app_configs = configs(APP, {
         "PRODUCT_NAME":APP, "PRODUCT_BUNDLE_IDENTIFIER":APP_ID, "INFOPLIST_FILE":str(work/"HostInfo.plist"),
         "SWIFT_VERSION":"6.0", "SWIFT_STRICT_CONCURRENCY":"complete",
         "HEADER_SEARCH_PATHS":[str(PORT),str(ROOT/"ios/private-abi"),str(sdl_prefix/"include"),str(archive_prefix/"include"),
-                               str(COSAVE), *([str(DLL_PROBE)] if dll_enabled or classic_enabled else [])],
+                               str(COSAVE), *([str(DLL_PROBE)] if dll_enabled or classic_enabled else []),
+                               *([str(opaque), str(ROOT/"experiments"/"classic-racemenu-apply"),
+                                  str(ROOT/"experiments"/"fuz-voice")] if ece_enabled else [])],
         "SYSTEM_HEADER_SEARCH_PATHS":[str(ROOT/"vendor/bcdec"),str(ROOT/"vendor/stb")],
         "GCC_PREPROCESSOR_DEFINITIONS":["$(inherited)", "SKYRIM_HAVE_LIBARCHIVE=1", "SKYRIM_IOS_TOUCH_MENU_FIXTURE=1",
                                         *classic_defines, *dll_defines, *enb_defines],
@@ -537,7 +554,24 @@ if __name__ == "__main__":
         launch = json.loads((opts.assets / "ece-mod-state.json").read_text(encoding="utf-8"))
         trial = launch["profiles"][-1]
         folder = base / "Profiles" / trial["id"] / "Documents/My Games/Skyrim"
-        assert not any(folder.rglob("*.slot")) and not any(folder.rglob("*.ess"))
+        if os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1":
+            state = json.loads((base / "mods-state.json").read_text(encoding="utf-8"))
+            copy, = [p for p in state["profiles"] if p.get("eceTrialId")]
+            assert state["next"] == copy["eceSourceId"] == trial["id"]
+            assert copy["id"] == copy["eceTrialId"] != trial["id"] and copy["name"] == "ECE"
+            assert str(uuid.UUID(copy["id"])).upper() == copy["id"].upper()
+            assert copy["packages"] == trial["packages"] and copy["plugins"] == trial["plugins"]
+            for name in ("Authored Save.ess", "Authored Save.skse"):
+                assert (folder / "Saves" / name).read_bytes() == (opts.assets / name).read_bytes()
+            for item in source.iterdir():
+                assert (folder / "CME_save" / item.name).read_bytes() == item.read_bytes()
+            copied = base / "Profiles" / copy["id"]
+            assert (copied / ".ece-edit-pending").is_file()
+            assert not any(copied.rglob("*.slot")) and not any(copied.rglob("*.ess")) and not any(copied.rglob("*.skse"))
+            print("Verified the UIKit trial copy, confirmed selection, and fallback after a simulated interruption.")
+        else:
+            assert not any(folder.rglob("*.slot")) and not any(folder.rglob("*.ess"))
+            print("Skipped trial UI. Set SKYRIM_TEST_ECE_TRIAL_UI=1 to exercise the additional screens.")
         relative = Path("Data/meshes/CharacterMakingExtender/Presets/Nordpreset1.slot")
         for row in trial["packages"]:
             expected = (opts.assets / "EceMods" / row["id"] / relative).read_bytes()

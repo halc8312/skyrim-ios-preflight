@@ -57,7 +57,7 @@ def publish(stock):
     cleanup = part[after(call("885828", "A49B50")):position(part, b"L_dispatch:\n")]
     head = head.replace(b"void f_882290(CPU *c) {",
                         b"static bool ece_publish(CPU *c, EceDispatch *d) {\n    bool accepted = false;")
-    rows = insert(rows, b"L_8850F0:\n", after=b"""    if (d->interrupted || edi >= d->op.count ||
+    rows = insert(rows, b"L_8850F0:\n", after=b"""    if (ece_interrupted() || edi >= d->op.count ||
         M32(esp + 0x24u) != d->op.count) goto ece_cleanup;
 """)
     cleanup = cleanup.replace(b"SPILL(); return;\n", b"SPILL(); return accepted;\n")
