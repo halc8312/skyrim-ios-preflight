@@ -149,6 +149,13 @@ class EceSlotTests(unittest.TestCase):
             ("Nordpreset1.slot", b"", -0.266667, -0.4000005),
             ("ygNordpreset1.slot", V2, -0.400000, -0.400000),
             ("ygNordpreset2.slot", V2, 0.200000, 0.200000),
+            ("BretonPreset1.slot", b"", -0.466667, -0.7000005),
+            ("ImperialPreset1.slot", b"", -0.266667, -0.4000005),
+            ("OrcPreset1.slot", b"", -0.266667, -0.4000005),
+            ("RedguardPreset1.slot", b"", -0.466667, -0.7000005),
+            ("DarkElfPreset1.slot", b"", -0.666667, -1.0),
+            ("HighElfPreset1.slot", b"", -0.666667, -1.0),
+            ("WoodElfPreset1.slot", b"", -0.666667, -1.0),
         ):
             with self.subTest(name=name):
                 path, = Path(directory).rglob(name)

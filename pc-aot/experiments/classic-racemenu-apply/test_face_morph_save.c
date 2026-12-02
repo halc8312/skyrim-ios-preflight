@@ -16,7 +16,9 @@ enum {
     WIRE_BYTES = 1 + 4 + OPTIONS * 4 + 4 + PRESETS * 4
 };
 
+#ifndef ECE_TEST_MORPH_TRANSFER
 uint8_t *MEM;
+#endif
 static uint8_t stream[WIRE_BYTES];
 static size_t written, consumed;
 static uint32_t allocation;
@@ -53,12 +55,12 @@ void f_A48D60(CPU *c) {
     c->r[4] += 16;
 }
 
-static void write_morphs(uint32_t flag) {
+static void write_morphs(uint32_t npc, uint32_t flag) {
     CPU c = {0};
     M32(WRITER + 0x13) = flag;
     c.r[4] = STACK;
     c.r[6] = WRITER;
-    c.r[7] = SOURCE;
+    c.r[7] = npc;
     written = 0;
     test_save_morphs(&c);
     assert(c.r[4] == STACK);
@@ -75,6 +77,30 @@ static void read_morphs(uint32_t flag) {
     assert(c.r[4] == STACK);
 }
 
+#ifdef ECE_TEST_MORPH_TRANSFER
+/* Read the NPC updated by the actual slider. The fixture supplies the
+ * change flag, never a replacement nose value or a second setter. */
+float saved_nose_height(uint32_t npc) {
+    uint8_t expected[MORPH_BYTES];
+    uint32_t source = M32(npc + MORPH_OFFSET);
+    assert(npc >= 0x20000 && source >= 0x20000 && source != DEFAULT_MORPHS);
+    memcpy(expected, MEM + source, sizeof expected);
+    write_morphs(npc, 0);
+    assert(!written);
+    write_morphs(npc, FACE_CHANGED);
+    assert(written == WIRE_BYTES && stream[0] == 1);
+    M32(TARGET + MORPH_OFFSET) = DEFAULT_MORPHS;
+    memset(MEM + TARGET_MORPHS, 0xA5, MORPH_BYTES);
+    allocation = TARGET_MORPHS;
+    read_morphs(FACE_CHANGED);
+    assert(!allocation && consumed == written && M32(TARGET + MORPH_OFFSET) == TARGET_MORPHS);
+    assert(!memcmp(expected, MEM + TARGET_MORPHS, sizeof expected));
+    assert(!memcmp(expected, MEM + source, sizeof expected));
+    float value;
+    memcpy(&value, MEM + TARGET_MORPHS + NOSE * 4, sizeof value);
+    return value;
+}
+#else
 static void store_nose(uint32_t bits) {
     CPU c = {0};
     M32(SOURCE + MORPH_OFFSET) = DEFAULT_MORPHS;
@@ -91,7 +117,7 @@ static void store_nose(uint32_t bits) {
 static void check_roundtrip(uint32_t bits) {
     store_nose(bits);
     M32(SOURCE_MORPHS + (OPTIONS + PRESETS - 1) * 4) = 7;
-    write_morphs(FACE_CHANGED);
+    write_morphs(SOURCE, FACE_CHANGED);
     assert(written == WIRE_BYTES && stream[0] == 1 && stream[1] == OPTIONS && stream[1 + 4 + OPTIONS * 4] == PRESETS);
     for (unsigned i = 0; i < 4; ++i)
         assert(stream[1 + 4 + NOSE * 4 + i] == (uint8_t)(bits >> (8 * i)));
@@ -136,11 +162,11 @@ int main(int argc, char **argv) {
     check_roundtrip(0x80000000); // Signed zero also survives byte-for-byte.
     for (int i = 1; i < argc; ++i) check_slot(argv[i]);
 
-    write_morphs(0x400);
+    write_morphs(SOURCE, 0x400);
     assert(!written);
     for (unsigned i = 0; i < 2; ++i) {
         M32(SOURCE + MORPH_OFFSET) = i == 0 ? DEFAULT_MORPHS : 0;
-        write_morphs(FACE_CHANGED);
+        write_morphs(SOURCE, FACE_CHANGED);
         assert(written == 1 && stream[0] == 0);
         M32(TARGET + MORPH_OFFSET) = DEFAULT_MORPHS;
         read_morphs(FACE_CHANGED);
@@ -150,3 +176,4 @@ int main(int argc, char **argv) {
     free(MEM);
     return 0;
 }
+#endif

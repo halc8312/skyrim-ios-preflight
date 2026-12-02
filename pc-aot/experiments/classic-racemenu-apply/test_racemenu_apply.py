@@ -39,6 +39,22 @@ def face_morph_slice(data, address, name, gate, head, morphs, done, absent):
             f"L_{absent}:\n    SPILL(); return;\n}}\n".encode())
 
 
+def face_morph_sources(gen, include_setter=True):
+    save = (gen / "exe_56.c").read_bytes()
+    load = (gen / "exe_58.c").read_bytes()
+    if (hashlib.sha256(save).hexdigest() != "e68df5295941a1ccb5d202ac12342239cb2fda01b0b330b8241a7655b3cafdc7"
+        or hashlib.sha256(load).hexdigest() != "2378552ae761e8b2bc612914f21c8a740dcd17dfd318a69c8c6927b9ee85466d"):
+        raise ValueError("Expected reviewed Classic FaceMorphs writer and reader")
+    fixture = save[slice(*function_span(save, "560150"))]
+    if include_setter:
+        fixture += save[slice(*function_span(save, "561180"))]
+    fixture += face_morph_slice(save, "560B10", b"test_save_morphs",
+                                "560B9A", "560BA8", "560C6F", "560D1E", "560D1F")
+    fixture += face_morph_slice(load, "56A170", b"test_load_morphs",
+                                "56A27B", "56A28A", "56A54B", "56A660", "56A69E")
+    return fixture
+
+
 class RaceMenuApplyTests(unittest.TestCase):
     def setUp(self):
         self.compiler = shutil.which(os.environ.get("CC", "cc"))
@@ -80,20 +96,7 @@ class RaceMenuApplyTests(unittest.TestCase):
             self.skipTest("Set SKYRIM_TEST_OWNED_CLASSIC_LIFT to the reviewed private generation.")
         gen = Path(generation) / "gen"
         runtime = Path(generation) / "source/runtime"
-        save = (gen / "exe_56.c").read_bytes()
-        load = (gen / "exe_58.c").read_bytes()
-        self.assertEqual(hashlib.sha256(save).hexdigest(),
-                         "e68df5295941a1ccb5d202ac12342239cb2fda01b0b330b8241a7655b3cafdc7")
-        self.assertEqual(hashlib.sha256(load).hexdigest(),
-                         "2378552ae761e8b2bc612914f21c8a740dcd17dfd318a69c8c6927b9ee85466d")
-        fixture = b'#include "funcs_exe.h"\n#include "lift_prelude.h"\n'
-        for function in ("560150", "561180"):
-            start, end = function_span(save, function)
-            fixture += save[start:end]
-        fixture += face_morph_slice(save, "560B10", b"test_save_morphs",
-                                    "560B9A", "560BA8", "560C6F", "560D1E", "560D1F")
-        fixture += face_morph_slice(load, "56A170", b"test_load_morphs",
-                                    "56A27B", "56A28A", "56A54B", "56A660", "56A69E")
+        fixture = b'#include "funcs_exe.h"\n#include "lift_prelude.h"\n' + face_morph_sources(gen)
         private = HERE.parents[1] / "private"
         if private.resolve() != private:
             raise ValueError("Generated sources must stay in private/")

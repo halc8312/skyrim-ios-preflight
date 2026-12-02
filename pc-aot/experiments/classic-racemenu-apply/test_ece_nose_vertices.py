@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from stage_slider import function_span
+from test_racemenu_apply import face_morph_sources
 from test_ece_head_preflight import HERE, PORT, ROOT, UNITS as BASE, validate_generation
 
 sys.path.insert(0, str(ROOT / "tests"))
@@ -40,6 +41,7 @@ def fixture_sources(gen):
         for address in addresses:
             start, end = function_span(source, address)
             result.extend(source[start:end])
+    result.extend(face_morph_sources(gen, include_setter=False))
     return result
 
 
@@ -116,6 +118,7 @@ class EceNoseVertexTests(unittest.TestCase):
             subprocess.run([compiler, *flags, "-I", PORT, "-isystem", directory,
                             "-isystem", generation / "gen", "-isystem", generation / "source/runtime",
                             entry, HERE / "test_ece_nose_vertices.c", HERE / "ece_nose_preview.c",
+                            "-DECE_TEST_MORPH_TRANSFER", HERE / "test_face_morph_save.c",
                             "-I", PORT, PORT / "mod_ece_slot.c",
                             "-lm", "-o", binary], cwd=directory, env={**os.environ, "TMPDIR": tmp},
                            check=True, timeout=90)

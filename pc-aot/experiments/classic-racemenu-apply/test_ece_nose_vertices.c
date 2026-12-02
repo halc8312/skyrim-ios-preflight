@@ -136,7 +136,8 @@ void f_AC1070(CPU *c) {
  * never take the flag-zero or the type-one deformation path. */
 #define UNEXPECTED(fn) void fn(CPU *c) { (void)c; abort(); }
 UNEXPECTED(f_568280) UNEXPECTED(f_5682F0) UNEXPECTED(f_5A7120) UNEXPECTED(f_5A6FF0)
-UNEXPECTED(f_5A0660) UNEXPECTED(f_A487B0) UNEXPECTED(f_A48D60) UNEXPECTED(f_560150)
+UNEXPECTED(f_5A0660) UNEXPECTED(f_A487B0)
+float saved_nose_height(uint32_t npc);
 
 static void load_morph(Morph *m, uint32_t record, uint32_t raw) {
     m->record = record;
@@ -185,7 +186,8 @@ static void setup(void) {
     M32(PART + 0x20) = M32(PART + 0x7C) = PATH;
     M32(PATH - 4) = 1;
     M32(BASE + 0x15C) = MORPHS; M32(BASE + 0x14C) = LIST; M8(BASE + 0x150) = 1; M32(LIST) = PART;
-    M32(MENU + 0xC0) = ROWS; M32(ROWS + 4) = ROW; M32(ROW + 0x120) = 1;
+    M32(MENU + 0xF4) = 1; M32(MENU + 0xCC) = ROWS;  /* female descriptor table */
+    M32(ROWS + 4) = ROW; M32(ROW + 0x120) = 1;
     M32(0x12E3538) = MANAGER; M32(0x106B150) = INCREMENT; M32(0x106B154) = DECREMENT;
     MF32(0x107A304) = FLT_MAX; MF32(0x1183144) = 0.01f; MF32(0x1077A14) = -1.0f;
     M32(0x12593B4) = 2; M32(0x12593B8) = DOWN; M32(0x12593BC) = UP;
@@ -253,6 +255,18 @@ static void check_slot(const char *path) {
     slider(value, (Step){value > 0 ? UP : DOWN, fabsf(value)}, (Step){0});
     if (vertices == MAX) assert(memcmp(expected, initial, size()));
     if (!up.record) assert(!memcmp(expected, initial, size()));
+    /* Project the stock FaceMorphs change record directly from the edited
+     * NPC. Replay on a clean shape so rounding from an inverse slider
+     * movement cannot mask a mismatch. This is not the full load path. */
+    float changed[3 * MAX];
+    memcpy(changed, MEM + POSITIONS, size());
+    float restored = saved_nose_height(BASE);
+    assert(!memcmp(&restored, &value, sizeof value));
+    memcpy(MEM + POSITIONS, initial, size());
+    memcpy(expected, initial, size());
+    MF32(MORPHS + 4) = MF32(ROW + 0x12C) = 0.0f;
+    slider(restored, (Step){restored > 0 ? UP : DOWN, fabsf(restored)}, (Step){0});
+    assert(!memcmp(changed, MEM + POSITIONS, size()));
 }
 
 int main(int argc, char **argv) {
