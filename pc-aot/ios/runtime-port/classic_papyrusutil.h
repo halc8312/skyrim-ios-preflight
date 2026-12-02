@@ -16,11 +16,11 @@
 extern "C" {
 #endif
 
-enum { SKYRIM_PAPYRUSUTIL_FUNCTIONS = 12 };
+enum { SKYRIM_PAPYRUSUTIL_FUNCTIONS = 15 };
 
 /* What the provider needs from the settings scope; production binds
  * skse_classic_settings (SKYRIM_CLASSIC_SETTINGS_BACKEND), tests an authored one.
- * Method IDs 1 through 12 match SkseSettingsMethod, followed by optional
+ * The JsonUtil IDs match SkseSettingsMethod, followed by optional
  * StorageUtil and PapyrusUtil functions. */
 typedef struct {
     bool (*invoke)(void *context, unsigned method, const ClassicValue *args, size_t count, ClassicValue *result,

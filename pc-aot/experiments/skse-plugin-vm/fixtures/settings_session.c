@@ -73,6 +73,56 @@ static uint32_t reopen_brightness(const SkseSettingsInputs *inputs) {
     return value.bits;
 }
 
+static void check_standard_settings(SkseSettingsInputs inputs) {
+    const uint64_t epoch = inputs.epoch;
+    SkseClassicSettings *settings = open_settings(&inputs);
+    const char *invalid[] = {"", ".json", "/a", "a/", "a//b", "a/../b", "../Other/file", "C:/x",
+                             "a\\b", "a.json.json", "a/b/c/d", "../WearableLanternsData/a/b"};
+    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        SkseClassicScalar args[] = {string(invalid[i]), scalar(5, 0)};
+        SkseClassicScalarResult out = {.bits = 33};
+        uint64_t ticket = 55;
+        assert(skse_classic_settings_invoke(settings, epoch, SKSE_SETTINGS_SAVE, args, 2, 0, &out, &ticket,
+            NULL) == SKSE_SETTINGS_ARGUMENT && ticket == 55 && out.bits == 33);
+    }
+    SkseClassicScalar args[] = {string("profile1"), string("brightness"), scalar(3, 64)};
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_INT, args, 2).bits == 0);
+    assert(call(settings, epoch, SKSE_SETTINGS_SET_INT, args, 3).bits == 64);
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_INT, args, 2).bits == 1);
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_FLOAT, args, 2).bits == 0);
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_STRING, args, 2).bits == 0);
+    SkseClassicScalar save[] = {args[0], scalar(5, 0)};
+    assert(call(settings, epoch, SKSE_SETTINGS_SAVE, save, 2).bits == 1);
+    save[0] = args[0] = string("Sample/Config/values.json");
+    args[2] = scalar(4, 0x3fc00000);
+    assert(call(settings, epoch, SKSE_SETTINGS_SET_FLOAT, args, 3).bits == args[2].bits);
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_FLOAT, args, 2).bits == 1);
+    args[1] = string("name");
+    args[2] = string(title);
+    assert(!strcmp(call(settings, epoch, SKSE_SETTINGS_SET_STRING, args, 3).text, title));
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_STRING, args, 2).bits == 1);
+    assert(call(settings, epoch, SKSE_SETTINGS_SAVE, save, 2).bits == 1);
+    skse_classic_settings_close(settings);
+
+    settings = open_settings(&inputs);
+    args[0] = string("sample/config/values");
+    args[2] = string("missing");
+    assert(!strcmp(call(settings, epoch, SKSE_SETTINGS_GET_STRING, args, 3).text, title));
+    args[0] = string("profile1.json");
+    args[1] = string("brightness");
+    args[2] = scalar(3, 99);
+    assert(call(settings, epoch, SKSE_SETTINGS_GET_INT, args, 3).bits == 64);
+    args[0] = string(profile_path);
+    assert(call(settings, epoch, SKSE_SETTINGS_GET_INT, args, 3).bits == 39);
+    skse_classic_settings_close(settings);
+
+    ++inputs.profile[0];
+    settings = open_settings(&inputs);
+    args[0] = string("profile1");
+    assert(call(settings, epoch, SKSE_SETTINGS_GET_INT, args, 3).bits == 99);
+    skse_classic_settings_close(settings);
+}
+
 static void check_storage_records(const SkseSettingsInputs *inputs) {
     static const SkseLoadedMod current[] = {
         {(const uint8_t *)"Skyrim.esm", sizeof "Skyrim.esm" - 1, 0, SKSE_LOADED_CLASSIC},
@@ -367,6 +417,12 @@ static void base_file_check(const SkseSettingsInputs *inputs) {
     assert(skse_classic_settings_invoke(writer, inputs->epoch, SKSE_SETTINGS_SAVE, save, 2, 0,
         &old_value, &ticket, NULL) == SKSE_SETTINGS_STORAGE);
     assert(old_value.type == 3 && old_value.bits == 13 && ticket == 51);
+    const SkseClassicScalar standard[] = {string("profile1"), string("brightness"), scalar(3, 77)};
+    const SkseClassicScalar standard_save[] = {standard[0], scalar(5, 0)};
+    assert(call(writer, inputs->epoch, SKSE_SETTINGS_GET_INT, standard, 3).bits == 208);
+    assert(call(writer, inputs->epoch, SKSE_SETTINGS_SET_INT, standard, 3).bits == 77);
+    assert(skse_classic_settings_invoke(writer, inputs->epoch, SKSE_SETTINGS_SAVE, standard_save, 2, 0,
+        &old_value, &ticket, NULL) == SKSE_SETTINGS_STORAGE && ticket == 51);
     skse_classic_settings_close(writer);
 }
 
@@ -480,6 +536,8 @@ int main(int argc, char **argv) {
         free(storage);
         skse_classic_settings_close(settings);
 #endif
+    } else if (!strcmp(argv[6], "standard")) {
+        check_standard_settings(inputs);
     } else if (!strcmp(argv[6], "records")) {
         check_storage_records(&inputs);
     } else if (!strcmp(argv[6], "keyword")) {

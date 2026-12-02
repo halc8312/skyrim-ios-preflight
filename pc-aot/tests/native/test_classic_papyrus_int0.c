@@ -425,7 +425,8 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
     assert(!strcmp(class_names[1], "JsonUtil") && !strcmp(function_names[1], "GetIntValue"));
     if (enabled) {
         if (storage)
-            assert(!strcmp(class_names[13], "StorageUtil") && !strcmp(function_names[14], "SetIntValue"));
+            assert(!strcmp(class_names[SKYRIM_PAPYRUSUTIL_FUNCTIONS + 1], "StorageUtil") &&
+                   !strcmp(function_names[SKYRIM_PAPYRUSUTIL_FUNCTIONS + 2], "SetIntValue"));
         const struct {
             const char *name;
             uint32_t type, expected, count, args[3];
@@ -460,6 +461,20 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
         SkyrimPapyrusUtilStats stats;
         skyrim_papyrusutil_stats(&stats);
         assert(stats.calls == SKSE_UTIL_METHOD_LIMIT + 1 && stats.commits == stats.calls && !stats.errors);
+    }
+    M32(STATE) = LIST;
+    memcpy(GPTR(FILE_TEXT), "sample/config", sizeof "sample/config");
+    memcpy(GPTR(KEY_TEXT), "test_key", sizeof "test_key");
+    argument(0, 2, FILE_TEXT);
+    argument(1, 2, KEY_TEXT);
+    argument(2, 3, 42);
+    const uint32_t setter = objects[SKSE_SETTINGS_SET_INT];
+    assert(run_values(M32(M32(setter) + RUN_SLOT * 4), setter, REGISTRY, RESULT));
+    assert(M32(RESULT) == 3 && M32(RESULT + 4) == 42);
+    for (unsigned i = SKSE_SETTINGS_HAS_INT; i <= SKSE_SETTINGS_HAS_STRING; ++i) {
+        const uint32_t object = objects[i];
+        assert(run_values(M32(M32(object) + RUN_SLOT * 4), object, REGISTRY, RESULT));
+        assert(M32(RESULT) == 5 && M32(RESULT + 4) == (i == SKSE_SETTINGS_HAS_INT));
     }
     assert(skse_classic_values_retire(FIXTURE_EPOCH));
 }

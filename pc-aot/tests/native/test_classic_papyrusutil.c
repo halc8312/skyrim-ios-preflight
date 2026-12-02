@@ -226,7 +226,7 @@ int main(int argc, char **argv) {
     close(fd);
     unlink(path);
     regex_t pattern;
-    assert(!regcomp(&pattern, "^IOS_PAPYRUSUTIL schema=1 published=12 calls=6 refused_stale=5 commits=2 "
+    assert(!regcomp(&pattern, "^IOS_PAPYRUSUTIL schema=1 published=15 calls=6 refused_stale=5 commits=2 "
                     "discards=3 errors=3\n$", REG_EXTENDED));
     assert(!regexec(&pattern, line, 0, NULL, 0));
     regfree(&pattern);

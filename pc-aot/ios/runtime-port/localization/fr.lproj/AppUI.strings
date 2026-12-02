@@ -2,7 +2,7 @@
 "Requires a named profile and matching StorageUtil.dll and JsonUtil.pex in one enabled mod. SkyUI is optional." = "Nécessite un profil nommé et les fichiers StorageUtil.dll et JsonUtil.pex compatibles dans le même mod activé. SkyUI est facultatif.";
 "Settings functions prepared at startup." = "Fonctions de réglage préparées au démarrage.";
 "PapyrusUtil 3.3 (partial)" = "PapyrusUtil 3.3 (partiel)";
-"A matching PapyrusUtil.pex adds GetVersion and selected numeric functions." = "Un fichier PapyrusUtil.pex compatible ajoute GetVersion et certaines fonctions numériques.";
+"JsonUtil.Save stores new settings per profile. A matching PapyrusUtil.pex adds GetVersion and numeric helpers." = "JsonUtil.Save enregistre les nouveaux réglages par profil. Un fichier PapyrusUtil.pex compatible ajoute GetVersion et des fonctions de calcul.";
 "Settings unavailable this session. Check the profile and both files." = "Réglages indisponibles pour cette session. Vérifiez le profil et les deux fichiers.";
 "Stopped when the DLL called an unavailable function." = "La DLL s’est arrêtée en appelant une fonction indisponible.";
 "Unsupported SKSE interface · ID %u" = "Interface SKSE non prise en charge · ID %u";

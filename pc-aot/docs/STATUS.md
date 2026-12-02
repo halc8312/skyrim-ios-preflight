@@ -1,5 +1,15 @@
 # 開発状況
 
+**2026-12-02　LE用DLLの戻り値なし関数とJsonUtilの標準保存先（PC検証済み・未配布）**
+
+「LE用DLLの試験」で戻り値のない静的Papyrus関数にも対応。型と値が正しいNoneを受け取り、呼び出しが確定したときだけ以前の戻り値を解放する。自作DLLで状態の更新、元の文字列の解放、実行失敗と不正な値を返したDLLの停止を確認した。ゲーム内のオブジェクトや配列を返す関数と本体の書き換えは引き続き対象外。配布DLLの共通経路での成功例は増えていない。
+
+PapyrusUtil 3.3の専用経路で、JsonUtilの標準フォルダStorageUtilDataに対応。HasIntValue、HasFloatValue、HasStringValueを追加した。JsonUtilは15関数。既存のStorageUtilの2関数とPapyrusUtilの7関数を含め最大24関数。標準フォルダの相対名には英数字、ハイフン、アンダースコア、最大2階層のフォルダと任意の末尾.jsonを使える。従来のWearableLanternsDataは同じ場所に残す。新しい設定はMODがJsonUtil.Saveを呼んだときにプロファイル内に保存する。ゲーム保存時のJSON自動保存は未対応。元のゲームとMOD同梱のJSONは読み取り専用。両保存先で合計32ファイル、合計4 MiB、1ファイル1 MiBの上限を共有する。
+
+所有者のLEとPapyrusUtil 3.3、模擬ゲームで、型別の存在確認、同名ファイルの分離、別プロファイル、再読込、同梱データの保護、不正パスの拒否を検査。関連38件中35件合格、Apple Foundation専用の3件は未実行。重点4件をGCCのASan/UBSanでも確認した。PCの初回はOpenSSLヘッダーの探索に失敗し、既存の開発用ヘッダーとライブラリを指定して再実行した。
+
+実機確認用の自作ClassicJsonCheck.zipは非公開で保管。試験用の新しいプロファイルでPapyrusUtil 3.3の一部対応とこのMODを有効にし、導入前のコピーセーブをロードする。WRITE PASSの後、ゲーム内保存をせずアプリを完全終了し、同じコピーを再ロードしてREAD PASSを確認する。テストMODのコンパイルとZIP内スクリプトの逆変換を確認済み。Apple SDKでのアプリのビルドと実機での呼び出しは未確認。
+
 **LE用DLLの部分対応とPapyrusUtil 3.3（ローカル・未配布）**
 
 「LE用DLLの試験」は既知の未実装Windows関数を宣言するDLLに限り、実際にその関数を呼ぶまで実行を許す。未知の依存は初期化前に拒否する。動的な関数検索には未実装関数を公開しない。使用時には該当DLLを停止して名前を表示し、他のDLLと設定用関数は継続できる。配置済みDLLとPEXの両方を有効なパッケージと照合する。今回の8本の配布DLLの共通登録は引き続き0本。Enhanced Camera、Safety Load、PreCacheKillerはゲーム内の変更要求、StorageUtilとHighHeelsはゲーム本体へのアクセスで停止。FuzとJContainersは未対応の依存、HDT Physicsはサイズ上限。

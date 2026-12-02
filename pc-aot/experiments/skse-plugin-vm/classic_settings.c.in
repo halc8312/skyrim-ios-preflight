@@ -17,6 +17,7 @@
 #endif
 
 #define SETTINGS_ROOT "Data/SKSE/Plugins/WearableLanternsData"
+#define JSON_ROOT "Data/SKSE/Plugins/StorageUtilData"
 enum { SETTINGS_DLL_BYTES = 978944, SETTINGS_PEX_BYTES = 8182, STORAGE_PEX_BYTES = 19558,
        SETTINGS_CALL_WORK = 500000, LANTERN_KEYWORD_LOCAL = 0x01d9a9, LANTERN_KEYWORD_TYPE = 4 };
 static const uint8_t settings_executable_hash[32] = {
@@ -60,7 +61,10 @@ static const SettingsSignature settings_signatures[] = {
     [SKSE_SETTINGS_INT_LIST_CLEAR] = {"IntListClear", 3, 2, {2, 2}},
     [SKSE_SETTINGS_INT_LIST_GET] = {"IntListGet", 3, 3, {2, 2, 3}},
     [SKSE_SETTINGS_INT_LIST_RESIZE] = {"IntListResize", 3, 4, {2, 2, 3, 3}},
-    [SKSE_SETTINGS_INT_LIST_SET] = {"IntListSet", 3, 4, {2, 2, 3, 3}}
+    [SKSE_SETTINGS_INT_LIST_SET] = {"IntListSet", 3, 4, {2, 2, 3, 3}},
+    [SKSE_SETTINGS_HAS_INT] = {"HasIntValue", 5, 2, {2, 2}},
+    [SKSE_SETTINGS_HAS_FLOAT] = {"HasFloatValue", 5, 2, {2, 2}},
+    [SKSE_SETTINGS_HAS_STRING] = {"HasStringValue", 5, 2, {2, 2}}
 };
 static const SettingsSignature storage_keyword_signatures[] = {
     [SKSE_STORAGE_KEYWORD_GET_INT] = {"GetIntValue", 3, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 3}},
@@ -118,17 +122,19 @@ static bool settings_digest_matches(const uint8_t *bytes, size_t size, const uin
 #endif
 }
 
+static bool settings_below(const char *path, const char *root) {
+    for (; *root; ++root, ++path)
+        if (skse_win_ascii_lower((uint8_t)*path) != skse_win_ascii_lower((uint8_t)*root)) return false;
+    return *path == '/' && path[1];
+}
+
 static bool settings_asset_path(const char *path) {
-    const size_t root_length = sizeof SETTINGS_ROOT - 1;
-    if (strlen(path) <= root_length || path[root_length] != '/') return false;
-    char root[sizeof SETTINGS_ROOT];
-    memcpy(root, path, root_length);
-    root[root_length] = 0;
-    return skse_win_asset_name_equal(root, SETTINGS_ROOT);
+    return settings_below(path, SETTINGS_ROOT) || settings_below(path, JSON_ROOT);
 }
 
 static uint32_t settings_asset_read(void *context, const char *path, size_t limit, uint8_t **bytes, size_t *size) {
-    if (!settings_asset_path(path)) {
+    const size_t len = strlen(path);
+    if (!settings_asset_path(path) || len < 5 || !skse_win_asset_name_equal(path + len - 5, ".json")) {
         *bytes = NULL;
         *size = 0;
         return 2; /* ERROR_FILE_NOT_FOUND */
@@ -138,7 +144,7 @@ static uint32_t settings_asset_read(void *context, const char *path, size_t limi
 
 static uint32_t settings_asset_attributes(void *context, const char *path, uint32_t *attributes) {
     static const char *const virtual_directories[] = {
-        "Data", "Data/SKSE", "Data/SKSE/Plugins", "Data/SKSE/Plugins/StorageUtilData", SETTINGS_ROOT
+        "Data", "Data/SKSE", "Data/SKSE/Plugins", JSON_ROOT, SETTINGS_ROOT
     };
     for (size_t i = 0; i < sizeof virtual_directories / sizeof virtual_directories[0]; ++i) {
         if (!skse_win_asset_name_equal(path, virtual_directories[i])) continue;
@@ -148,22 +154,35 @@ static uint32_t settings_asset_attributes(void *context, const char *path, uint3
     return settings_asset_path(path) ? skse_probe_asset_attributes(context, path, attributes) : 2;
 }
 
-/* Accept one relative filename directly beneath the authorized directory. */
+/* The only accepted parent reference is the existing lantern prefix.
+ * Standard JsonUtil names may include up to two subdirectories. */
 static bool settings_target(const SkseClassicScalar *input, char path[SKSE_WIN_PATH_UNITS]) {
     static const char prefix[] = "../WearableLanternsData/";
-    const size_t offset = sizeof prefix - 1;
-    const size_t capacity = SKSE_WIN_PATH_UNITS - sizeof SETTINGS_ROOT - sizeof ".json";
-    if (input->type != 2 || !input->text || input->text_size <= sizeof prefix ||
-        input->text_size - sizeof prefix > capacity || memcmp(input->text, prefix, offset) ||
+    if (input->type != 2 || !input->text || !input->text_size || input->text_size > SKSE_WIN_PATH_UNITS ||
         input->text[input->text_size - 1] != 0) return false;
-    const size_t length = input->text_size - sizeof prefix;
+    const char *name = input->text;
+    size_t length = input->text_size - 1;
+    const bool lantern = length >= sizeof prefix - 1 && !memcmp(name, prefix, sizeof prefix - 1);
+    const char *root = lantern ? SETTINGS_ROOT "/" : JSON_ROOT "/";
+    const size_t base = strlen(root);
+    if (lantern) {
+        name += sizeof prefix - 1;
+        length -= sizeof prefix - 1;
+    }
+    if (length >= 5 && !memcmp(name + length - 5, ".json", 5)) length -= 5;
+    if (!length || length > SKSE_WIN_PATH_UNITS - base - sizeof ".json") return false;
+    unsigned folders = 0;
     for (size_t i = 0; i < length; ++i) {
-        const unsigned c = skse_win_ascii_lower((uint8_t)input->text[offset + i]);
+        const unsigned c = skse_win_ascii_lower((uint8_t)name[i]);
+        if (c == '/') {
+            if (lantern || ++folders > 2 || !i || i + 1 == length || name[i-1] == '/') return false;
+            continue;
+        }
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
     }
-    memcpy(path, SETTINGS_ROOT "/", sizeof SETTINGS_ROOT);
-    memcpy(path + sizeof SETTINGS_ROOT, input->text + offset, length);
-    memcpy(path + sizeof SETTINGS_ROOT + length, ".json", sizeof ".json");
+    memcpy(path, root, base);
+    memcpy(path + base, name, length);
+    memcpy(path + base + length, ".json", sizeof ".json");
     return true;
 }
 
@@ -261,7 +280,7 @@ SkseSettingsStatus skse_classic_settings_open(const SkseSettingsInputs *inputs, 
 
     SkseSettingsStatus status;
     if (!settings->catalog.rows) status = SKSE_SETTINGS_MEMORY;
-    else if (settings->game_fd < 0 || skse_profile_json_open(inputs->settings_fd, &grant, &settings->store) ||
+    else if (settings->game_fd < 0 || skse_profile_json_open_pair(inputs->settings_fd, &grant, JSON_ROOT, &settings->store) ||
              skse_profile_json_overlay_open(settings->store, &grant.identity, &settings->overlay))
         status = SKSE_SETTINGS_STORAGE;
     else status = settings_start(settings, inputs);

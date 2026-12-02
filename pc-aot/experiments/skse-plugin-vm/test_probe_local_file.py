@@ -312,19 +312,28 @@ def check_owned_settings_sequence(test, binary, dll, bootstrap, root, scripts, e
     store.mkdir(mode=0o700)
     owner_digest = hashlib.sha256(Path(executable).read_bytes()).hexdigest()
     base_file = game / "Data/SKSE/Plugins/WearableLanternsData/profile1.json"
+    standard_file = game / "Data/SKSE/Plugins/StorageUtilData/profile1.json"
     base_bytes = b'{"int":{"brightness":208}}'
-    for phase in ("write", "records", "startup-list", "read", "keyword", "base"):
+    for phase in ("write", "records", "startup-list", "read", "keyword", "standard", "base"):
         if phase == "base":
             test.assertEqual(list(game.iterdir()), [])
             base_file.parent.mkdir(parents=True)
             base_file.write_bytes(base_bytes)
+            standard_file.parent.mkdir()
+            standard_file.write_bytes(base_bytes)
         extra = [scripts / "StorageUtil.pex"] if phase == "keyword" else []
         result = subprocess.run([binary, dll, scripts / "JsonUtil.pex", bootstrap, game, store,
                                  phase, executable, owner_digest, *extra],
                                 capture_output=True, text=True, timeout=30)
         test.assertEqual(result.returncode, 0, result.stderr)
     test.assertEqual(base_file.read_bytes(), base_bytes)
-    paths = list(store.rglob("profile1.json"))
+    test.assertEqual(standard_file.read_bytes(), base_bytes)
+    standard, = store.rglob("storageutildata/profile1.json")
+    test.assertEqual(json.loads(standard.read_bytes()), {"int": {"brightness": 64}})
+    nested, = store.rglob("storageutildata/sample/config/values.json")
+    test.assertEqual(json.loads(nested.read_bytes()), {
+        "float": {"brightness": 1.5}, "string": {"name": "ランタンの明かり"}})
+    paths = list(store.rglob("wearablelanternsdata/profile1.json"))
     test.assertEqual(len(paths), 1)
     test.assertEqual(json.loads(paths[0].read_text(encoding="utf-8")), {
         "int": {"brightness": 39}, "float": {"duration": 1.625}, "string": {"profile_name": "ランタンの明かり"},

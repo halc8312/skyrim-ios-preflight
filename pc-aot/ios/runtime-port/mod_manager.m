@@ -3536,8 +3536,8 @@ static NSString *HighHeelLaunchText(NSString *profileID) {
                    @"追加したプロファイルを使用し、対応するStorageUtil.dllとJsonUtil.pexを同じMODで有効にしてください。SkyUIは不要です。");
         implemented = ValidId(self.shownProfileID);
         if (implemented) status = [status stringByAppendingFormat:@"\n%@", T(
-            @"A matching PapyrusUtil.pex adds GetVersion and selected numeric functions.",
-            @"対応するPapyrusUtil.pexがあれば、GetVersionと一部の数値関数も使用できます。")];
+            @"JsonUtil.Save stores new settings per profile. A matching PapyrusUtil.pex adds GetVersion and numeric helpers.",
+            @"JsonUtil.Saveで新しい設定をプロファイル別に保存します。対応するPapyrusUtil.pexがあればGetVersionと一部の数値関数も使えます。")];
         if (settingsRequested && [self.shownProfileID isEqual:activeProfile]) {
             NSString *current = settingsStaged ? T(@"Settings functions prepared at startup.", @"起動時に設定用の関数を準備しました。")
                 : launchWithoutMods ? T(@"Disabled by safe mode.", @"セーフモードで無効になりました。")
