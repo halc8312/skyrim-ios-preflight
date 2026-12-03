@@ -415,6 +415,13 @@ lists, the 1.59 menu and the owner's presets. One of the ten bundled slots
 has 147 nonzero offsets for the 898-vertex layout. None of those offsets
 are applied to the 996-vertex female Nord trial.
 
+With the owner's 1.59 archive supplied via `SKYRIM_TEST_ECE_ARCHIVE`,
+the test resolves the optional male ygNord head named by its ESP. It checks
+all 1,694 oriented triangles against the chargen TRI, then projects the
+offsets onto each mesh in memory using its own starting positions.
+Exactly 147 vertices move on each model. The other 751 are unchanged.
+The model is optional and is not installed by the test.
+
 When the owner sends diagnostics, `IOS_ECE_EDIT` carries only a terminal
 status. 6 means the guest accepted and verified the change, 7 means the
 value already matched, and 8–12 cover refusal, cancellation, timeout,

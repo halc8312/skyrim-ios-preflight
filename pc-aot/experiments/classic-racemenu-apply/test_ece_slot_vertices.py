@@ -3,6 +3,7 @@
 Set SKYRIM_TEST_ECE_DEFAULT_DATA to the owned default package for the
 source-format evidence, ten preset checks and GNU objdump comparison.
 SKYRIM_TEST_ECE_SLOT_FIXTURES is optional for the prior nose-only controls.
+SKYRIM_TEST_ECE_ARCHIVE enables the optional ygNord geometry comparison.
 """
 # SPDX-License-Identifier: GPL-3.0-only
 from decimal import Decimal
@@ -20,12 +21,13 @@ import zlib
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "tests"))
 from test_mod_archive import ECE_BUNDLED, ECE_PRESETS
-from test_mod_ece_profile import MARKERS, SLIDERS
+from test_mod_ece_profile import MARKERS, RACE, SLIDERS
 from test_mod_ece_slot import HEADER, V2, action_body, instructions, pushed_pool_names
 
 V = HEADER + V2
 META = b"800, 0\n-800, 996\n"
 BAD, UNSUPPORTED, LARGE = (1,), (2,), (3,)
+VERTEX_MAP_PIN = "14af0a0a99dc1f447307201c86de043ba7bcad3fdd7f7b27ede29cf75389ce37"
 
 
 def member(root, path):
@@ -151,13 +153,145 @@ class VertexSlotTests(unittest.TestCase):
         self.assertEqual([s.strip() for s in row.split(b",")[1:]],
                          [b"800", b"218", b"commonTriRaces\\commonTri_vertexList.txt"])
         config = member(root, SLIDERS.parent / "commonTri_vertexList.txt").read_bytes()
-        self.assertEqual(sha256(config).hexdigest(), "14af0a0a99dc1f447307201c86de043ba7bcad3fdd7f7b27ede29cf75389ce37")
+        self.assertEqual(sha256(config).hexdigest(), VERTEX_MAP_PIN)
         for section, n, editable in ((b"[MainModel]", 996, 888), (b"[MainModel_M]", 898, 898)):
             lines = config.split(section)[1].split(b"\n[", 1)[0].splitlines()
             self.assertIn(f"VertexNum = {n}".encode(), lines)
             ids = [int(line.split(b",", 1)[0]) for line in lines if line[:1].isdigit()]
             self.assertEqual(sorted(ids), list(range(editable)))
             self.assertNotEqual(ids, sorted(ids))  # Picker position differs from mesh ID.
+
+    def male_assets(self):
+        root = self.data()
+        archive = os.environ.get("SKYRIM_TEST_ECE_ARCHIVE")
+        extract = shutil.which("7z") or shutil.which("7zz")
+        if not archive or not extract:
+            self.skipTest("Requires the complete owned ECE LE 1.59 archive and 7-Zip")
+        archive = Path(archive).resolve()
+        self.assertEqual(archive.stat().st_size, 33069563)
+        self.assertEqual(sha256(archive.read_bytes()).hexdigest(),
+                         "38e4737f25fa3ef03654440c20144a4c14e687a10384168c49449fc481e98799")
+
+        def checked(data, pin):
+            self.assertEqual(sha256(data).hexdigest(), pin)
+            return data
+
+        def optional(path, pin):
+            # Stream one member into private memory. Never extract an asset.
+            name = "EnhancedCharacterEdit/02 YgNord/" + path
+            return checked(subprocess.check_output([extract, "x", "-so", "-spd", archive, name], timeout=30), pin)
+
+        slot = checked(member(root, ECE_PRESETS / "ygNordpreset2.slot").read_bytes(),
+                       "088b34ee783fbebe2b7eb4052a89a017335647c843f13bf60b177220f51b3d96")
+        self.assertTrue(b"# character race: YgNord" in slot.splitlines())
+        race = checked(member(root, RACE).read_bytes(), MARKERS[RACE][1])
+        group, = [r for r in race.split(b"[Race]") if b"EDID = YgNordRace," in r]
+        self.assertIn(b"SliderIni = commonTriRaces\\HumanRaces_Slider.ini", group.splitlines())
+        self.assertIn(b"Preset = YgNordPreset1.slot,YgNordPreset2.slot", group.splitlines())
+        ini = checked(member(root, SLIDERS).read_bytes(), MARKERS[SLIDERS][1])
+        male = b"Data\\Meshes\\actors\\character\\character assets\\maleheadcustomizations.tri"
+        self.assertTrue(b"mFiles = " + male + b", baseHeadMale.tri," in ini)
+        self.assertTrue(b"800, 218, commonTriRaces\\commonTri_vertexList.txt" in ini)
+        self.assertTrue(b"-Sex, 1" in ini.splitlines())
+        cfg = checked(member(root, SLIDERS.parent / "commonTri_vertexList.txt").read_bytes(), VERTEX_MAP_PIN)
+        model = cfg.split(b"[MainModel_M]")[1].split(b"\n[", 1)[0].splitlines()
+        self.assertTrue(b"VertexNum = 898" in model and b"Name = " + male in model)
+        ids = [int(r.split(b",", 1)[0]) for r in model if r[:1].isdigit()]
+        self.assertEqual(sorted(ids), list(range(898)))
+
+        # On the pinned, uncompressed ESP records, check the male HEAD
+        # link and the HDPT model and chargen TRI. No general plugin loader.
+        esp = optional("EnhancedCharacterEdit.esp", "5eeeb241ac7cbe62d6b33c3b6fb7fc46e4e74bd5c6a99662e8bdee79bfaef50f")
+
+        def fields(at, tag, form):
+            kind, size, flags, record = struct.unpack_from("<4sIII", esp, at)
+            self.assertEqual((kind, flags, record), (tag, 0, form))
+            off = at + 24
+            end = off + size
+            self.assertLessEqual(end, len(esp))
+            while off < end:
+                field, n = struct.unpack_from("<4sH", esp, off)
+                off += 6
+                self.assertLessEqual(off + n, end)
+                yield field, esp[off:off + n]
+                off += n
+
+        side = None
+        references = []
+        race_fields = list(fields(419444, b"RACE", 0x4002894))
+        self.assertTrue((b"EDID", b"YgNordRace\0") in race_fields)
+        for k, v in race_fields:
+            if k in (b"MNAM", b"FNAM"):
+                side = k
+            elif k == b"HEAD" and int.from_bytes(v, "little") == 0x400bf85:
+                references.append(side)
+        self.assertEqual(references, [b"MNAM"])
+        head = list(fields(32959, b"HDPT", 0x400bf85))
+        self.assertIn((b"EDID", b"MaleHeadygNord\0"), head)
+        self.assertIn((b"MODL", b"actors\\character\\ygNord\\malehead.nif\0"), head)
+        index = head.index((b"NAM0", struct.pack("<I", 2)))
+        path = male[len(b"Data\\Meshes\\"):]
+        self.assertEqual((head[index + 1][0], head[index + 1][1].lower()), (b"NAM1", path + b"\0"))
+
+        nif = optional("meshes/actors/character/ygNord/malehead.nif",
+                       "c0c785044f99e6c13583fc04c6563d1d8f646bbe48324c5eda04786b506a9669")
+        tri = checked(member(root, Path("meshes", *path.decode().split("\\"))).read_bytes(),
+                      "8b33d232b12268921eea35a4abd9a283e2c757e4f52ed02ba652a9ffd77774c1")
+        base = checked(member(root, SLIDERS.parent / "baseHeadMale.tri").read_bytes(),
+                       "8cdec84ebdecd76e18f9d0294c4ed595ed3e7d372950ef369fbef01d57f2a9ab")
+        return slot, ids, nif, tri, base
+
+    def test_owned_yg_nord_male_geometry(self):
+        slot, ids, nif, tri, base = self.male_assets()
+        n, faces = 898, 1694
+        for data, morphs in ((tri, 134), (base, 135)):
+            self.assertEqual(struct.unpack_from("<8s8I", data),
+                             (b"FRTRI003", n, faces, 0, 0, 0, n, 1, morphs))
+        geometry_end = 64 + n * 20 + faces * 24
+        self.assertTrue(tri[64:geometry_end] == base[64:geometry_end])
+        # Reviewed NIF 20.2.0.7 offsets apply to this hash only. Shape
+        # block 1 points to NiTriShapeData block 2, starting at offset 584.
+        self.assertEqual(struct.unpack_from("<IBIII", nif, nif.index(b"\n") + 1), (0x14020007, 1, 12, 10, 83))
+        self.assertIn(b"NiTriShapeData", nif[:395])
+        self.assertEqual(struct.unpack_from("<I", nif, 487 + 72), (2,))
+        self.assertEqual(struct.unpack_from("<HHB", nif, 584 + 4), (n, 0, 1))
+        self.assertEqual(struct.unpack_from("<HIB", nif, 32951), (faces, 3 * faces, 1))
+        t = 64 + n * 12
+        rotated = 0
+        for i in range(faces):
+            a = struct.unpack_from("<3I", tri, t + 12 * i)
+            b = struct.unpack_from("<3H", nif, 32958 + 6 * i)
+            self.assertLess(max(a), n)
+            self.assertTrue(b in (a, a[1:] + a[:1], a[2:] + a[:2]))  # Same IDs and winding.
+            rotated += a != b
+        self.assertEqual(rotated, 3)
+        tri_pos, nif_pos = tri[64:t], nif[593:593 + 12 * n]
+        self.assertTrue(tri_pos != nif_pos)
+
+        # Mathematical displacement only. Keep each model's own starting
+        # positions and omit other sliders and engine packing/quantization.
+        rows = {int(k): Decimal(v) for line in slot.decode().splitlines()
+                if line and not line.startswith("#") for k, v in [line.split(",")]}
+        self.assertEqual((rows[1], rows[-800]), (0, n))
+        edits = {-10000 - k: int(v).to_bytes(3, "big") for k, v in rows.items() if k <= -10000}
+        self.assertEqual(len(edits), 147)
+        self.assertTrue(edits.keys() <= set(ids))
+        for before in (tri_pos, nif_pos):
+            after = bytearray(before)
+            for i, xyz in edits.items():
+                for axis, byte in enumerate(xyz):
+                    if byte == 127:
+                        continue
+                    k = 12 * i + 4 * axis
+                    old, = struct.unpack_from("<f", before, k)
+                    value = Decimal.from_float(old) + Decimal(byte - 127) / 100
+                    struct.pack_into("<f", after, k, float(value))
+            moved = {i for i in range(n) if before[12 * i:12 * i + 12] != after[12 * i:12 * i + 12]}
+            self.assertTrue(moved == edits.keys())
+            # The native decoder independently projects all vertices and
+            # compares every float, including 751 untouched triples.
+            subprocess.run([self.exe, "--verify-projection"], input=before + after + slot,
+                           cwd=self.exe.parent, check=True, timeout=10)
 
     def test_owned_menu_export_and_import(self):
         gfx = member(self.data(), Path("Interface/exported/racesex_menu.gfx")).read_bytes()
@@ -196,6 +330,13 @@ class VertexSlotTests(unittest.TestCase):
         self.assertEqual(sha256(b).hexdigest(), "27522cfe66f2e404c505cd43c79aa618e27ef73221a8e38e17243244f4d038a2")
         self.assertEqual(b[0x50430:0x50438], b"%d, %f\n\0")
         self.assertEqual(struct.unpack_from("<d", b, 0x51e48), (100.0,))
+        # Matching the main model path returns the original vertex ID.
+        # The other-model branch uses an independent mapping.
+        route = instructions(dump, dll, 0x10003014, 0x10003048)
+        for at, op in ((0x10003022, "call 0x10023900"), (0x10003027, "test al,al"),
+                       (0x10003029, "je 0x10003048"), (0x1000303f, "mov eax,dword ptr [esp+0x40]"),
+                       (0x10003043, "jmp 0x10003118")):
+            self.assertEqual(route[at], op)
         d = instructions(dump, dll, 0x10007677, 0x10007790)
         for at, expected_op in {
                 0x10007677: "cmp esi,0xffffd8f0", 0x1000767d: "jg 0x10007790",

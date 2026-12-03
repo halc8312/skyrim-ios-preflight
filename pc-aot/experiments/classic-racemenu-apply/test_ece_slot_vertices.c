@@ -11,7 +11,30 @@
 #include <io.h>
 #endif
 
-int main(void) {
+/* Mathematical projection on a private copy of a pinned model's positions.
+ * The Python side authenticates the ESP, model and routes before sending
+ * any coordinates. No other geometry, morph or game state participates. */
+typedef float Positions[ECE_VERTEX_IDS][3];
+static Positions base, reference;
+
+static void check_projection(const EceSlotVertices *v) {
+    Positions result;
+    assert(v->vertex_num == ECE_VERTEX_IDS && v->records == 147 && v->nonzero == 147);
+    memcpy(result, base, sizeof result);
+    unsigned changed = 0;
+    for (unsigned i = 0; i < ECE_VERTEX_IDS; ++i) {
+        EceVertexOffset d = v->offset[i];
+        const int delta[] = {d.x, d.y, d.z};
+        for (unsigned k = 0; k < 3; ++k)
+            if (delta[k]) result[i][k] = (float)(base[i][k] + delta[k] / 100.0);
+        bool moved = memcmp(base[i], result[i], sizeof result[i]) != 0;
+        assert(moved == d.present);
+        changed += moved;
+    }
+    assert(!memcmp(reference, result, sizeof result) && changed == 147);
+}
+
+int main(int argc, char **argv) {
 #ifdef _WIN32
     assert(_setmode(_fileno(stdin), _O_BINARY) != -1);
 #endif
@@ -23,9 +46,20 @@ int main(void) {
     assert(ece_slot_vertices(NULL, 1, &result) == ECE_VERTEX_MALFORMED);
     assert(ece_slot_vertices("x", 1, NULL) == ECE_VERTEX_MALFORMED);
     assert(ece_slot_vertices("x", SIZE_MAX, &result) == ECE_VERTEX_TOO_LARGE);
+    bool project = argc == 2 && !strcmp(argv[1], "--verify-projection");
+    assert(argc == 1 || project);
+    if (project) {
+        assert(fread(base, 1, sizeof base, stdin) == sizeof base);
+        assert(fread(reference, 1, sizeof reference, stdin) == sizeof reference);
+    }
     size_t n = fread(input, 1, sizeof input, stdin);
     assert(!ferror(stdin));
     EceVertexStatus s = ece_slot_vertices(input, n, &result);
+    if (project) {
+        assert(s == ECE_VERTEX_OK);
+        check_projection(&result);
+        return 0;
+    }
     if (s != ECE_VERTEX_OK) {
         assert(!memcmp(before, &result, sizeof before));
         printf("%d\n", (int)s);
