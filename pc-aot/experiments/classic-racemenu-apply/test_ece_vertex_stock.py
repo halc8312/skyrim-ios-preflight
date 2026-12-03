@@ -1,0 +1,112 @@
+"""Check an owned ECE head's NoseType33 with the original Classic part visitor.
+
+Only the pinned lift and loose TRI enter the probe. The copied runtime record
+uses authored sparse offsets, not a port of ECE's complete Windows merge.
+"""
+# SPDX-License-Identifier: GPL-3.0-only
+from fractions import Fraction
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from test_ece_nose_vertices import HERE, PORT, ROOT, PARTS, ASSETS, fixture_sources, validate_generation
+
+
+def part_input(data, sparse=None):
+    """Use known on-disk ordinals. The case addresses only the female head."""
+    magic, vertices, faces, _, _, _, uv, _, count = struct.unpack_from("<8s8I", data)
+    if magic != b"FRTRI003" or vertices != 996 or not 123 < count < 176:
+        raise ValueError("Unexpected ECE model")
+    offset = 64 + 12 * vertices + 24 * faces + 8 * uv
+    inputs = bytearray()
+    for ordinal in range(count):
+        length, = struct.unpack_from("<I", data, offset)
+        offset += 4
+        name = data[offset:offset + length]
+        offset += length
+        end = offset + 4 + 6 * vertices
+        tag = 0
+        if ordinal == 12:
+            if name != b"NoseDown\0":
+                raise ValueError("Unexpected companion record")
+            tag = 1
+        elif ordinal == 123:
+            if name != b"NoseType33\0":
+                raise ValueError("Unexpected Type33 record")
+            tag = 2
+        inputs.append(tag)
+        if tag:
+            inputs.extend(sparse if tag == 2 and sparse is not None else data[offset:end])
+        offset = end
+    if offset != len(data):
+        raise ValueError("Unexpected TRI extent")
+    return count, bytes(inputs) + data[64:64 + 12 * vertices]
+
+
+class EceStockVertexTests(unittest.TestCase):
+    def test_original_part_visitor_applies_private_type33_record(self):
+        owner = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
+        package = os.environ.get("SKYRIM_TEST_ECE_DEFAULT_DATA")
+        compiler = shutil.which(os.environ.get("CC", "cc"))
+        if not owner or not package or not compiler:
+            self.skipTest("Requires the owned Classic lift, ECE 1.59 assets and a host compiler")
+
+        generation = Path(owner).resolve()
+        state = json.loads((generation / "generation.json").read_text(encoding="utf-8"))
+        validate_generation(state)
+        head_name, length, digest, _ = PARTS[1]
+        head = Path(package).resolve()
+        for part in (ASSETS / head_name).parts:
+            head, = [p for p in head.iterdir() if p.name.lower() == part.lower()]
+            self.assertFalse(head.is_symlink())
+        tri = head.read_bytes()
+        self.assertEqual((len(tri), hashlib.sha256(tri).hexdigest()), (length, digest))
+
+        # Signed hundredths within ECE's editable portion. Calculate the
+        # expected signed shorts independently from the binary32 scale.
+        shifts = [0] * (996 * 3)
+        shifts[0:3] = [127, -51, 0]
+        shifts[887 * 3:888 * 3] = [0, -127, 25]
+        scale_bytes = struct.pack("<f", float(Fraction(127, 100 * 32767)))
+        scale = Fraction.from_float(struct.unpack("<f", scale_bytes)[0])
+        sparse = scale_bytes + struct.pack("<2988h", *(int(Fraction(x, 100) / scale) for x in shifts))
+        zero = struct.pack("<f", 1.0) + bytes(6 * 996)
+
+        private = ROOT / "private"
+        if private.resolve() != private:
+            raise ValueError("Generated sources must stay in private/")
+        private.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="ece-stock-vertex-", dir=private) as directory:
+            work = Path(directory)
+            entry = work / "type33.c"
+            (work / "type33.inc").write_bytes(fixture_sources(generation / "gen"))
+            entry.write_text("#include <type33.inc>\n", encoding="ascii")
+            binary = work / ("type33.exe" if os.name == "nt" else "type33")
+            flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off"]
+            if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
+                flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+                if sys.platform.startswith("linux"):
+                    flags += ["-fno-pie", "-no-pie"]
+            subprocess.run([compiler, *flags, "-I", PORT, "-isystem", work, "-isystem", generation / "gen",
+                            "-isystem", generation / "source/runtime", entry,
+                            HERE / "test_ece_vertex_stock.c", HERE / "ece_vertex_record.c", HERE / "ece_nose_preview.c",
+                            "-DECE_TEST_MORPH_TRANSFER", HERE / "test_face_morph_save.c",
+                            PORT / "mod_ece_slot.c", "-lm", "-o", binary],
+                           cwd=work, env={**os.environ, "TMPDIR": directory}, check=True, timeout=90)
+            for data, changed in ((None, 996), (sparse, 2), (zero, 0)):
+                count, body = part_input(tri, data)
+                for compressed in ("0", "1"):
+                    with self.subTest(changed=changed, compressed=compressed):
+                        subprocess.run([binary, "996", str(count), compressed, str(changed)], input=body,
+                                       cwd=work, check=True, timeout=30)
+
+
+if __name__ == "__main__":
+    unittest.main()
