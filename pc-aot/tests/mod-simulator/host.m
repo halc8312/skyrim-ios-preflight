@@ -392,13 +392,18 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
     UINavigationController *navigation = (UINavigationController *)self.window.rootViewController;
     UITableViewController *settings = (UITableViewController *)navigation.viewControllers.firstObject;
     if (settings.viewIfLoaded.window && ![settings.tableView.accessibilityIdentifier isEqual:@"mod-translation-bridge-checked"]) {
-        // Start the focused ECE test at the language section. Language
-        // selection and all subsequent navigation still use real UI taps.
-        if ([NSProcessInfo.processInfo.arguments containsObject:@"-InspectBundledECE"]) {
+        // Position the real Settings table once for focused tests. The
+        // test still taps the row and checks the resulting navigation.
+        NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+        NSString *prefix = [arguments containsObject:@"-InspectBundledECE"] ? @"Language /" : nil;
+#ifdef SKYRIM_IOS_ENB
+        if ([arguments containsObject:@"-StartAtEnbModSection"]) prefix = @"MOD ";
+#endif
+        if (prefix) {
             UITableView *table = settings.tableView;
             [table layoutIfNeeded];
             for (NSInteger section = 0; section < table.numberOfSections; ++section) {
-                if ([[settings tableView:table titleForHeaderInSection:section] hasPrefix:@"Language /"] &&
+                if ([[settings tableView:table titleForHeaderInSection:section] hasPrefix:prefix] &&
                     [table numberOfRowsInSection:section] > 0) {
                     [table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:section]
                                  atScrollPosition:UITableViewScrollPositionMiddle animated:NO];

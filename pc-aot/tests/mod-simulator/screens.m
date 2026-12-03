@@ -451,9 +451,20 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 #endif
 
 #ifdef SKYRIM_IOS_ENB
-- (void)testBareEnbPresetImport {
+- (void)launchEnbHub {
     [self.app launch];
-    [self openHub];
+    XCTAssertTrue([self.app.navigationBars[@"SkyrimIOS Settings"] waitForExistenceWithTimeout:20]);
+    // The fixture marks Settings after positioning the table. Query its
+    // visible title directly to avoid repeated offscreen cell snapshots.
+    XCUIElement *table = self.app.tables[@"mod-translation-bridge-checked"];
+    XCTAssertTrue([table waitForExistenceWithTimeout:10]);
+    [table.staticTexts[@"Manage MODs"] tap];
+    XCTAssertTrue([self.app.navigationBars[@"MOD"] waitForExistenceWithTimeout:8]);
+}
+
+- (void)testBareEnbPresetImport {
+    self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-StartAtEnbModSection"];
+    [self launchEnbHub];
     [[self findRow:@"Add an archive or character preset"] tap];
     [self pick:@"00 AuthoredEnb.zip" folder:NO];
     [self openModDetails:@"00 AuthoredEnb"];
@@ -469,8 +480,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 
     [self.app terminate];
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-InspectAuthoredEnb"];
-    [self.app launch];
-    [self openHub];
+    [self launchEnbHub];
     [self findRow:@"00 AuthoredEnb"];
     [self findRow:@"01 AuthoredEnbFolder"];
     [self capture:@"enb-preset-restart"];
