@@ -69,7 +69,11 @@ static bool read_value(SlotText line, unsigned precision, double *value) {
         do {
             if (!precision) return false;
             --precision;
-            amount += (*line.next++ - '0') * place;
+            /* Round the digit product to binary64 before adding it, also on
+             * targets with fused multiply-add. The save comparator mirrors
+             * these two operations for twelve-decimal values near a midpoint. */
+            volatile double scaled_digit = (*line.next++ - '0') * place;
+            amount += scaled_digit;
             place *= 0.1;
         } while (digit(line));
     }
