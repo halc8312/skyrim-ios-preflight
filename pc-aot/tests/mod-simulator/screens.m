@@ -488,6 +488,22 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 #endif
 
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+- (void)chooseECELanguage:(NSString *)choice fromRow:(NSString *)title {
+    XCUIElement *button = self.app.buttons[choice];
+    // While the table settles after restoring its scroll position, a touch
+    // may only stop its motion. Only repeat a tap if no sheet has appeared.
+    for (NSUInteger attempt = 0; attempt < 3; ++attempt) {
+        XCUIElement *row = [self findRow:title];
+        [[row coordinateWithNormalizedOffset:CGVectorMake(.33, .5)] tap];
+        if ([button waitForExistenceWithTimeout:6]) {
+            [button tap];
+            return;
+        }
+        if (self.app.sheets.firstMatch.exists || self.app.alerts.firstMatch.exists) break;
+    }
+    XCTFail(@"The %@ sheet did not offer %@. %@", title, choice, self.app.debugDescription);
+}
+
 - (void)checkECEPresetsInArabic:(BOOL)arabic {
     NSString *features = arabic ? @"ميزات التعديلات" : @"MODの機能";
     [[self findRow:features] tap];
@@ -677,8 +693,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"Enhanced Character Edit"];
     [self goBackFrom:@"MODの機能"];
     [self goBackFrom:@"MOD"];
-    [[self findRow:@"アプリの言語"] tap];
-    [self.app.buttons[@"العربية"] tap];
+    [self chooseECELanguage:@"العربية" fromRow:@"アプリの言語"];
     [self openTrialPresetsInArabic:YES];
     XCTAssertTrue([self.app.staticTexts[@"اختر إعدادًا مسبقًا لتطبيق ارتفاع الأنف وحده."] waitForExistenceWithTimeout:8]);
     [self tapECEAction:@"\u2066Nordpreset1.slot\u2069 · ارتفاع الأنف \u200e-0.750000"];
@@ -705,8 +720,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-InspectBundledECE"];
     [self.app launch];
     XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:10]);
-    [[self findRow:@"App language"] tap];
-    [self.app.buttons[@"العربية"] tap];
+    [self chooseECELanguage:@"العربية" fromRow:@"App language"];
     [[self findRow:@"إدارة التعديلات"] tap];
     [self checkBundledECEInArabic:YES];
     [[self findRow:@"ECE Test"] tap];
@@ -714,8 +728,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"ملفات التعريف"];
     [self checkECEPresetsInArabic:YES];
     [self goBackFrom:@"التعديلات"];
-    [[self findRow:@"لغة التطبيق"] tap];
-    [self.app.buttons[@"日本語"] tap];
+    [self chooseECELanguage:@"日本語" fromRow:@"لغة التطبيق"];
     [[self findRow:@"MODの管理"] tap];
     [self checkECEPresetsInArabic:NO];
     [[self findRow:@"標準"] tap];

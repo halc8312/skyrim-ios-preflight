@@ -16,7 +16,7 @@ case "$mode" in
         ;;
     nexus-live) method=testLiveNexusListing ;;
     native-menu) method=testNativeMenuControls ;;
-    ece-presets) method=testECEPresets; export SKYRIM_IOS_CLASSIC_SKSE=1 ;;
+    ece-presets) method=testECEPresets; allowance=1500; export SKYRIM_IOS_CLASSIC_SKSE=1 ;;
     dll-probe) method=testInstalledModDllDiagnostics; export SKYRIM_IOS_SKSE_DLL_PROBE=1 ;;
     enb-preset) method=testBareEnbPresetImport; export SKYRIM_IOS_ENB=1 SKYRIM_IOS_CLASSIC_SKSE=1 ;;
     *) echo "Unknown simulator test mode: $mode" >&2; exit 2 ;;
