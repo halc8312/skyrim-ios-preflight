@@ -142,14 +142,22 @@ static unsigned moved(void) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2 || (argc == 3 && !strcmp(argv[2], "--dense-xyz")));
+    const bool report_xyz = argc == 3 && !strcmp(argv[2], "--dense-xyz");
+    const bool loaded = argc == 3 && !strcmp(argv[2], "--loaded-face");
+    assert(argc == 2 || report_xyz || loaded);
 #ifdef _WIN32
     assert(_setmode(_fileno(stdin), _O_BINARY) != -1);
-    if (argc == 3) assert(_setmode(_fileno(stdout), _O_BINARY) != -1);
+    if (report_xyz) assert(_setmode(_fileno(stdout), _O_BINARY) != -1);
 #endif
     compressed = atoi(argv[1]) != 0;
     MEM = calloc(1, EXTENT); assert(MEM);
+    uint32_t selected = 0, prior[WORDS] = {0};
+    if (loaded) {
+        selected = word();
+        for (unsigned i = 0; i < WORDS; ++i) prior[i] = word();
+    }
     SkyrimEceStockFace face = read_part();
+    if (!loaded) selected = face.present;
     if (argc == 2) {
         for (unsigned i = 0; i < FIELDS; ++i) {
             bind_field(i);
@@ -163,12 +171,33 @@ int main(int argc, char **argv) {
      * order. The fixture's transfer checks all 23 words after stock save
      * and load of the FaceMorphs subrecord. It does not load a game. */
     reset_shape();
+    if (loaded) {
+        assert(selected && !(selected & ~face.present));
+        /* Reconstruct a non-neutral starting shape by running the original
+         * morph setters on these save coefficients, then verify the edit.
+         * The already-reviewed save wire test exercises the reader itself. */
+        memcpy(words + FIELDS, prior + FIELDS, (WORDS - FIELDS) * sizeof(*words));
+        memcpy(MEM + MORPHS + FIELDS * sizeof(*words), words + FIELDS, (WORDS - FIELDS) * sizeof(*words));
+        for (unsigned i = 0; i < FIELDS; ++i) {
+            float initial_value;
+            memcpy(&initial_value, &prior[i], sizeof initial_value);
+            bind_field(i);
+            adjust(initial_value);
+        }
+        assert(!memcmp(words, prior, sizeof prior));
+    }
     for (unsigned i = 0; i < FIELDS; ++i) {
+        if (!(selected & (1u << i))) continue;
         bind_field(i);
         adjust(face.value[i]);
     }
-    assert(saved_nose_height(BASE, finish_face_update()) == face.value[1]);
-    if (argc == 3) {
+    if (loaded) {
+        for (unsigned i = 0; i < FIELDS; ++i)
+            if (selected & (1u << i)) memcpy(prior + i, face.value + i, sizeof(float));
+        assert(!memcmp(MEM + MORPHS, prior, sizeof prior));
+    }
+    assert(saved_nose_height(BASE, finish_face_update()) == MF32(MORPHS + 4));
+    if (report_xyz) {
         assert(!compressed && fwrite(MEM + POSITIONS, 1, size(), stdout) == size());
     } else printf("%u\n", moved());
     free(MEM);

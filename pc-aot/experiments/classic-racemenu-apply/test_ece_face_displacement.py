@@ -21,6 +21,7 @@ from test_ece_nose_vertices import ASSETS, PARTS, ROOT, HERE, PORT, fixture_sour
 from test_mod_archive import ECE_PRESETS
 from test_mod_ece_face_preview import IDS
 from test_mod_ece_profile import MARKERS, SLIDERS
+from ece_ess_face import read_save
 
 # Bit i denotes signed FaceMorphs option i. Columns are minus, plus.
 # Part order is head, eyes, mouth, brows, left mask, right mask.
@@ -219,6 +220,19 @@ class FaceDisplacementTests(unittest.TestCase):
                        env={**os.environ, "TMPDIR": temp.name})
         return exe
 
+    @staticmethod
+    def stream(part, preset, keys):
+        _, n, count, base, signs = part
+        stream = bytearray(struct.pack("<3I", n, count, len(preset)) + preset)
+        for i, pair in enumerate(signs):
+            stream.extend(struct.pack("<I", IDS[i]))
+            for va, entry in zip(keys[i], pair):
+                stream.extend(struct.pack("<2I", va, 0 if entry is None else entry[0] + 1))
+                if entry is not None:
+                    stream.extend(entry[1])
+        stream.extend(base)
+        return stream
+
     def test_original_slider_and_vertex_path(self):
         owned = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
         if not owned:
@@ -228,15 +242,9 @@ class FaceDisplacementTests(unittest.TestCase):
         stock = Path(owned).resolve()
         keys = self.addresses(stock, pairs)
         exe = self.build(stock)
-        for part, n, count, base, signs in self.parts(root, pairs):
-            stream = bytearray(struct.pack("<3I", n, count, len(nord)) + nord)
-            for i, pair in enumerate(signs):
-                stream.extend(struct.pack("<I", IDS[i]))
-                for va, entry in zip(keys[i], pair):
-                    stream.extend(struct.pack("<2I", va, 0 if entry is None else entry[0] + 1))
-                    if entry is not None:
-                        stream.extend(entry[1])
-            stream.extend(base)
+        for shape in self.parts(root, pairs):
+            part, n = shape[:2]
+            stream = self.stream(shape, nord, keys)
             for packed in (0, 1):
                 with self.subTest(part=part, packed=packed):
                     result = subprocess.run([exe, str(packed)], input=stream, capture_output=True,
@@ -248,6 +256,37 @@ class FaceDisplacementTests(unittest.TestCase):
                     active = masks(list(zip(counts[0:36:2], counts[1:36:2])))
                     self.assertEqual(active, (PACKED_MOVES if packed else PRESENT)[part - 1])
                     self.assertEqual(counts[-1], NORD_MOVED[packed][part - 1])
+
+    def test_owned_existing_face_full_and_sparse_round_trip(self):
+        owned = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
+        saved = os.environ.get("SKYRIM_TEST_ECE_ESS_LIST")
+        if not owned or not saved:
+            self.skipTest("Requires the owned Classic lift and copied LE saves")
+        root, pairs = self.inputs()
+        nord = pinned(root, NORD, *NORD_PIN)
+        stock = Path(owned).resolve()
+        paths = Path(saved).read_text(encoding="utf-8").splitlines()
+        self.assertTrue(0 < len(paths) <= 32)
+        starts = []
+        for path in paths:
+            face = read_save(path)
+            self.assertEqual(face.status, "present")
+            words = struct.pack("<23I", *face.morph, *face.preset)
+            values = struct.unpack_from("<18f", words)
+            if all(-1 <= v <= 1 for v in values) and any(values) and words not in starts:
+                starts.append(words)
+        self.assertTrue(starts, "No non-neutral supported starting face")
+        keys = self.addresses(stock, pairs)
+        exe = self.build(stock)
+        for shape in self.parts(root, pairs):
+            stream = self.stream(shape, nord, keys)
+            for i, words in enumerate(starts):
+                for mask in (0x3FFFF, 0x15555):
+                    with self.subTest(part=shape[0], record=i, mask=mask):
+                        scripted = struct.pack("<I", mask) + words + stream
+                        result = subprocess.run([exe, "1", "--loaded-face"], input=scripted,
+                                                capture_output=True, cwd=exe.parent, timeout=30)
+                        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
 
 
 if __name__ == "__main__":
