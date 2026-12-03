@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 enum {
     SOURCE = 0x10000, TARGET = 0x11000, WRITER = 0x12000, READER = 0x13000,
@@ -155,9 +159,29 @@ static void check_slot(const char *path) {
     check_roundtrip(bits);
 }
 
+/* Independent replay of an exact FaceMorphs block read from an owned LE
+ * save. Compare all words against the standalone parser and write the
+ * stock representation to memory again. No saves are written. */
+static void check_wire(void) {
+    uint8_t original[WIRE_BYTES], expected[MORPH_BYTES];
+#ifdef _WIN32
+    assert(_setmode(_fileno(stdin), _O_BINARY) != -1);
+#endif
+    assert(fread(original,1,sizeof original,stdin)==sizeof original);
+    assert(fread(expected,1,sizeof expected,stdin)==sizeof expected);
+    assert(fgetc(stdin)==EOF && !ferror(stdin));
+    memcpy(stream,original,sizeof original); written=sizeof original;
+    M32(TARGET+MORPH_OFFSET)=DEFAULT_MORPHS; allocation=TARGET_MORPHS;
+    read_morphs(FACE_CHANGED);
+    assert(consumed==written && !allocation && M32(TARGET+MORPH_OFFSET)==TARGET_MORPHS);
+    assert(!memcmp(MEM+TARGET_MORPHS,expected,sizeof expected));
+    write_morphs(TARGET,FACE_CHANGED);
+    assert(written==sizeof original && !memcmp(stream,original,sizeof original));
+}
 int main(int argc, char **argv) {
     MEM = calloc(1, STACK + 0x200);
     assert(MEM);
+    if (argc==2 && !strcmp(argv[1],"--ess-wire")) { check_wire(); free(MEM); return 0; }
     check_roundtrip(0x3EAAAAAB);
     check_roundtrip(0xBF100001);
     check_roundtrip(0x80000000); // Signed zero also survives byte-for-byte.

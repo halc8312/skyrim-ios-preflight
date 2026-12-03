@@ -361,6 +361,28 @@ This is a mathematical preview on the default female head. The tool computes pos
 it neither executes the ECE DLL nor writes to a game object. Source data
 is supplied by the owner. No vertices, TRI files or presets are bundled.
 
+### Inspecting complete LE saves on the owner PC
+
+`python3 -B ece_ess_face.py BEFORE.ess AFTER.ess --expected VALUE` opens
+explicitly selected copies read-only. Its JSON reports whether the Nose Height
+bits changed, whether they match the optional normalized value, and counts changes
+to other stock options or presets. It does not disclose names or coefficients.
+Exit 0 requires two readable player face records (and a match when requested).
+An unchanged value can match. Exit 1 means absent data or a different value.
+Exit 2 means invalid, unsupported or unavailable input. Use saves from the same
+character yourself. The tool cannot establish their shared history.
+
+The file table and NPC change-form layout were checked against the
+[FallrimTools LE reader](https://github.com/mdfairch/FallrimTools/blob/61bb57d895f023617cb55045a4907849fd1ff566/src/main/java/resaver/ess/ChangeFormNPC.java)
+and the fixed game. The parser only accepts classic version 9, form 74, player
+base 7, the known flags and an exact 19-option / four-preset record. It
+validates indices, sizes and zlib boundaries; it does not scan for a byte
+pattern when a record is missing. `SKYRIM_TEST_ECE_ESS_LIST` can point the
+existing owned-lift replay test to a private newline-separated list of copied
+saves. The fixture feeds their exact morph bytes to the reviewed stock reader
+and verifies all 23 words and the original bytes from the stock writer. This
+exercises the FaceMorphs subrecord, not a complete game session or iPhone load.
+
 When the owner sends diagnostics, `IOS_ECE_EDIT` carries only a terminal
 status. 6 means the guest accepted and verified the change, 7 means the
 value already matched, and 8–12 cover refusal, cancellation, timeout,

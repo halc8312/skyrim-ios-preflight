@@ -124,6 +124,20 @@ class RaceMenuApplyTests(unittest.TestCase):
                     path, = Path(presets).rglob(name)
                     slots.append(path)
             subprocess.run([binary, *slots], check=True, timeout=30)
+            # When supplied, these are existing copied ESS files. No private
+            # path or face value is printed or passed on the command line.
+            saved = os.environ.get("SKYRIM_TEST_ECE_ESS_LIST")
+            if saved:
+                from ece_ess_face import read_save
+                import struct
+                paths = Path(saved).read_text(encoding="utf-8").splitlines()
+                self.assertTrue(0 < len(paths) <= 32)
+                for i, path in enumerate(paths):
+                    with self.subTest(owned_save=i+1):
+                        face = read_save(path)
+                        self.assertEqual(face.status,"present")
+                        subprocess.run([binary,"--ess-wire"], input=face.wire+struct.pack("<23I",*face.morph,*face.preset),
+                                       check=True,timeout=10)
 
     def test_pinned_stage_preserves_stock_calls_and_compiles(self):
         generation = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
