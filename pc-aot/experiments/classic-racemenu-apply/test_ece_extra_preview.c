@@ -20,34 +20,46 @@ static EceExtraBytes receive(void) {
     return (EceExtraBytes){buf, count};
 }
 
-static void subset(const EceExtraInput *input, int argc, char **argv) {
-    uint16_t requested[ECE_EXTRA_COVERED + 1];
+static void subset(const EceExtraInput *input, int human, int argc, char **argv) {
+    uint16_t requested[ECE_HUMAN_PAIRS + 1];
     size_t count = (size_t)argc;
-    assert(count <= ECE_EXTRA_COVERED + 1);
+    assert(count <= ECE_HUMAN_PAIRS + 1);
     for (size_t i = 0; i < count; ++i) requested[i] = (uint16_t)strtoul(argv[i], NULL, 10);
     const uint16_t *ids = count ? requested : ece_extra_covered;
-    if (!count) count = ECE_EXTRA_COVERED;
+    if (!count && !human) count = ECE_EXTRA_COVERED;
     EceExtraBytes slot = receive();
     enum { CAP = 3 * ECE_EXTRA_VERTICES };
     double xyz[CAP + 1], old[CAP + 1];
-    EceExtraSummary info, previous;
+    EceHumanSummary output, previous;
     memset(xyz, 0xA5, sizeof xyz); memcpy(old, xyz, sizeof xyz);
-    memset(&info, 0xE7, sizeof info); memcpy(&previous, &info, sizeof info);
-    EceExtraStatus status = ece_extra_subset_preview(input, slot, ids, count, xyz, CAP, &info);
+    memset(&output, 0xE7, sizeof output); memcpy(&previous, &output, sizeof output);
+    EceExtraStatus status = human ? ece_extra_human_preview(input, slot, ids, count, xyz, CAP, &output)
+                                 : ece_extra_subset_preview(input, slot, ids, count, xyz, CAP, &output.total);
     printf("%d\n", (int)status);
     if (status != ECE_EXTRA_OK) {
-        assert(!memcmp(old, xyz, sizeof xyz) && !memcmp(&previous, &info, sizeof info));
+        assert(!memcmp(old, xyz, sizeof xyz) && !memcmp(&previous, &output, sizeof output));
     } else {
+        EceExtraSummary info = output.total;
         const size_t used = 3 * info.vertices;
         assert(used <= CAP && !memcmp(old + used, xyz + used, (CAP + 1 - used) * sizeof *xyz));
         printf("%u %u %u %u %u %u %u %u\n", (unsigned)info.vertices, (unsigned)info.moved,
                (unsigned)info.selected, (unsigned)info.selected_nonzero, (unsigned)info.omitted,
                (unsigned)info.omitted_nonzero, (unsigned)info.unsupported, (unsigned)info.unsupported_nonzero);
+        if (human) {
+            for (unsigned i = 0; i < ECE_HUMAN_GROUPS; ++i)
+                printf("%u %u\n", (unsigned)output.rows[i], (unsigned)output.nonzero[i]);
+        }
         assert(fwrite(xyz, sizeof *xyz, used, stdout) == used);
-        assert(ece_extra_subset_preview(input, slot, ids, 0, xyz, CAP, &info) == ECE_EXTRA_INVALID);
-        assert(ece_extra_subset_preview(input, slot, ids, count, xyz, used - 1, &info) == ECE_EXTRA_LIMIT);
-        assert(ece_extra_subset_preview(input, slot, ids, count, xyz, CAP, (EceExtraSummary *)slot.bytes)
-               == ECE_EXTRA_INVALID);
+        if (human) {
+            assert(ece_extra_human_preview(input, slot, ids, count, xyz, used - 1, &output) == ECE_EXTRA_LIMIT);
+            assert(ece_extra_human_preview(input, slot, ids, count, xyz, CAP, (EceHumanSummary *)slot.bytes)
+                   == ECE_EXTRA_INVALID);
+        } else {
+            assert(ece_extra_subset_preview(input, slot, ids, 0, xyz, CAP, &info) == ECE_EXTRA_INVALID);
+            assert(ece_extra_subset_preview(input, slot, ids, count, xyz, used - 1, &info) == ECE_EXTRA_LIMIT);
+            assert(ece_extra_subset_preview(input, slot, ids, count, xyz, CAP, (EceExtraSummary *)slot.bytes)
+                   == ECE_EXTRA_INVALID);
+        }
     }
     free((void *)slot.bytes);
 }
@@ -58,10 +70,19 @@ int main(int argc, char **argv) {
     assert(_setmode(_fileno(stdout), _O_BINARY) != -1);
 #endif
     assert(argc >= 2);
+    if (!strcmp(argv[1], "groups")) {
+        for (int id = 0; id <= 65535; ++id) {
+            EceHumanGroup group = ece_extra_human_group(id);
+            if (group != ECE_HUMAN_UNKNOWN) printf("%d %d\n", id, (int)group);
+        }
+        assert(ece_extra_human_group(-92) == ECE_HUMAN_NEGATIVE);
+        return 0;
+    }
     EceExtraInput input = {.ini = receive()};
     for (unsigned i = 0; i < ECE_EXTRA_SOURCES; ++i) input.head[i] = receive();
-    if (!strcmp(argv[1], "subset")) {
-        subset(&input, argc - 2, argv + 2);
+    int human = !strcmp(argv[1], "human");
+    if (!strcmp(argv[1], "subset") || human) {
+        subset(&input, human, argc - 2, argv + 2);
         goto done;
     }
     assert(argc >= 3 && argc % 2 == 1);

@@ -58,3 +58,32 @@ typedef struct {
 EceExtraStatus ece_extra_subset_preview(const EceExtraInput *input, EceExtraBytes slot,
                                         const uint16_t *ids, size_t count, double *xyz, size_t xyz_count,
                                         EceExtraSummary *summary);
+
+/* Separate projection of HumanRaces face pairs onto the standard head.
+ * These groups describe the verified default INI and six TRIs only.
+ * Group membership does not verify bytes or imply a live race match.
+ * A selectable ID belongs to one of the first four groups. */
+enum { ECE_HUMAN_PAIRS = 67 };
+typedef enum {
+    ECE_HUMAN_CME, ECE_HUMAN_ECE, ECE_HUMAN_RANS, ECE_HUMAN_ECE_CME,
+    ECE_HUMAN_STOCK, ECE_HUMAN_DUPLICATE, ECE_HUMAN_ONE_SIDED, ECE_HUMAN_ABSENT,
+    ECE_HUMAN_OTHER_TYPE, ECE_HUMAN_UNKNOWN, ECE_HUMAN_NEGATIVE, ECE_HUMAN_GROUPS
+} EceHumanGroup;
+EceHumanGroup ece_extra_human_group(int id);
+
+typedef struct {
+    EceExtraSummary total;
+    /* Every slot row, including unselected and unsupported settings. */
+    uint16_t rows[ECE_HUMAN_GROUPS], nonzero[ECE_HUMAN_GROUPS];
+} EceHumanSummary;
+
+/* Same explicit selection, ordering, bounds and atomic outputs as above.
+ * ECE and RANs use slightly different base positions and UVs from the
+ * standard head. Require identical ordered triangles and verify point
+ * correspondence before projecting their deltas. No UV or base offsets
+ * are transferred. Requires independent authentication of all input files,
+ * including the INI that identifies the negative and positive records.
+ * This is not a prediction of the complete appearance of any race. */
+EceExtraStatus ece_extra_human_preview(const EceExtraInput *input, EceExtraBytes slot,
+                                       const uint16_t *ids, size_t count, double *xyz, size_t xyz_count,
+                                       EceHumanSummary *summary);

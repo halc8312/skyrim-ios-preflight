@@ -51,7 +51,20 @@ static bool identifier(const char *name, const char *prefix) {
     return true;
 }
 
-static EceExtraStatus settings(EceExtraBytes ini, unsigned id, EceExtraInfo *out) {
+typedef struct {
+    const char *label, *left, *right;
+    unsigned source[2];
+} SourceRule;
+
+/* The paired names still come from the independently verified INI. */
+static const SourceRule rules[] = {
+    [ECE_HUMAN_CME]     = {"$CME_",  "CME_",  "CME_",  {ECE_EXTRA_CME,  ECE_EXTRA_CME}},
+    [ECE_HUMAN_ECE]     = {"$ECE_",  "ece_",  "ece_",  {ECE_EXTRA_ECE,  ECE_EXTRA_ECE}},
+    [ECE_HUMAN_RANS]    = {"$RANs_", "RANs_", "RANs_", {ECE_EXTRA_RANS, ECE_EXTRA_RANS}},
+    [ECE_HUMAN_ECE_CME] = {"$CME_",  "ece_",  "CME_",  {ECE_EXTRA_ECE,  ECE_EXTRA_CME}},
+};
+
+static EceExtraStatus settings(EceExtraBytes ini, unsigned id, EceHumanGroup group, EceExtraInfo *out) {
     static const char *const files[ECE_EXTRA_SOURCES] = {
         "Data/Meshes/actors/character/character assets/femaleheadchargen.tri",
         "baseHeadFemale.tri", "CME_HeadFemale.tri", "ECEHeadFemale.tri", "RANs_HeadFemale.tri", "femalehead.tri"
@@ -71,7 +84,8 @@ static EceExtraStatus settings(EceExtraBytes ini, unsigned id, EceExtraInfo *out
         char *line = buf;
         while (*line == ' ' || *line == '\t') ++line;
         if (!*line || *line == '#' || *line == ';' || *line == '[') continue;
-        if (*line != '-' && *line != '$') {
+        /* Untranslated expression labels also occupy numeric IDs. */
+        if (*line != '-' && *line != '$' && (strchr(line, '=') || !strchr(line, ','))) {
             if (!equal(field(&line, '='), "Files")) continue;
             char *target = field(&line, ',');
             if (!target || !*target) return ECE_EXTRA_MALFORMED;
@@ -96,8 +110,10 @@ static EceExtraStatus settings(EceExtraBytes ini, unsigned id, EceExtraInfo *out
         char *type = field(&line, ',');
         char *left = field(&line, ',');
         char *right = field(&line, ',');
-        if (!equal(type, "200") || line || !identifier(label, "$CME_") ||
-            !identifier(left, "CME_") || !identifier(right, "CME_")) {
+        const SourceRule *rule = &rules[group];
+        const char *prefix = (id == 105 && group == ECE_HUMAN_ECE) ? "$CME_" : rule->label;
+        if (!equal(type, "200") || line || !identifier(label, prefix) ||
+            !identifier(left, rule->left) || !identifier(right, rule->right)) {
             result = ECE_EXTRA_UNSUPPORTED;
             continue;
         }
@@ -141,6 +157,7 @@ typedef struct {
     EceExtraInfo def;
     Side side[2];
     unsigned id;
+    EceHumanGroup group;
     double coefficient;
 } Pair;
 
@@ -197,11 +214,57 @@ static bool overlap(const void *a, size_t na, const void *b, size_t nb) {
     return x <= y ? y - x < na : x - y < nb;
 }
 
+static double distance2(const uint8_t *a, const uint8_t *b) {
+    double sum = 0;
+    for (unsigned j = 0; j < 3; ++j) {
+        double delta = (double)real(a + 4*j) - real(b + 4*j);
+        sum += delta * delta;
+    }
+    return sum;
+}
+
+/* scan() already checked all indices and the full ordered triangle list
+ * against the standard head. Every vertex, including coincident seam
+ * vertices, must have an identified position in that list. */
+static bool projected_geometry(const EceExtraInput *input, Shape head) {
+    const uint8_t *other = input->head[ECE_EXTRA_ECE].bytes + 64;
+    size_t geometry = 12*head.vertices + 24*head.faces + 8*head.uv;
+    if (memcmp(other, input->head[ECE_EXTRA_RANS].bytes + 64, geometry)) return false;
+    bool used[ECE_EXTRA_VERTICES] = {false};
+    for (unsigned i = 0; i < head.faces; ++i) {
+        const uint8_t *p = head.triangles + 12*i;
+        unsigned a = u32(p), b = u32(p+4), c = u32(p+8);
+        if (!distance2(head.base + 12*a, head.base + 12*b) ||
+            !distance2(head.base + 12*b, head.base + 12*c) ||
+            !distance2(head.base + 12*c, head.base + 12*a)) return false;
+        used[a] = used[b] = used[c] = true;
+    }
+    double radius2 = 0;
+    for (unsigned i = 0; i < head.vertices; ++i) {
+        if (!used[i]) return false;
+        double d = distance2(head.base + 12*i, other + 12*i);
+        if (d > radius2) radius2 = d;
+    }
+    if (!radius2) return true;
+    /* Require the greatest same-index drift to be less than half the
+     * distance between any two distinct base points. By triangle
+     * inequality, nearest correspondence then holds both ways. Ties
+     * are allowed only for points coincident in BOTH meshes. */
+    for (unsigned i = 0; i < head.vertices; ++i) {
+        for (unsigned j = 0; j < i; ++j) {
+            double gap = distance2(head.base + 12*i, head.base + 12*j);
+            if (gap > 4*radius2) continue;
+            if (gap || distance2(other + 12*i, other + 12*j)) return false;
+        }
+    }
+    return true;
+}
+
 static EceExtraStatus resolve(const EceExtraInput *input, Pair *pairs, size_t count, Shape *head) {
     if (!input->ini.bytes || !input->ini.length) return ECE_EXTRA_NO_SOURCE;
     if (input->ini.length > ECE_EXTRA_INI_LIMIT) return ECE_EXTRA_LIMIT;
     for (size_t k = 0; k < count; ++k) {
-        EceExtraStatus status = settings(input->ini, pairs[k].id, &pairs[k].def);
+        EceExtraStatus status = settings(input->ini, pairs[k].id, pairs[k].group, &pairs[k].def);
         if (status) return status;
         for (size_t j = 0; j < k; ++j)
             if (equal(pairs[k].def.label, pairs[j].def.label)) return ECE_EXTRA_AMBIGUOUS;
@@ -213,14 +276,19 @@ static EceExtraStatus resolve(const EceExtraInput *input, Pair *pairs, size_t co
         EceExtraStatus error = scan(file, s, head, pairs, count);
         if (error) return error;
     }
+    bool projection = false;
     for (size_t k = 0; k < count; ++k) {
         const Side *sides = pairs[k].side;
         if (!sides[0].triples || !sides[1].triples) return ECE_EXTRA_NO_PAIR;
-        if (sides[0].source != ECE_EXTRA_CME || sides[1].source != ECE_EXTRA_CME) return ECE_EXTRA_UNSUPPORTED;
+        const SourceRule *rule = &rules[pairs[k].group];
+        if (sides[0].source != rule->source[0] || sides[1].source != rule->source[1])
+            return ECE_EXTRA_UNSUPPORTED;
+        projection |= pairs[k].group != ECE_HUMAN_CME;
         pairs[k].def.vertices = (uint16_t)head->vertices;
         pairs[k].def.left_record = (uint16_t)sides[0].record;
         pairs[k].def.right_record = (uint16_t)sides[1].record;
     }
+    if (projection && !projected_geometry(input, *head)) return ECE_EXTRA_MESH;
     return ECE_EXTRA_OK;
 }
 
@@ -285,6 +353,27 @@ static bool covered(unsigned id) {
     return false;
 }
 
+EceHumanGroup ece_extra_human_group(int id) {
+    if (id < 0) return ECE_HUMAN_NEGATIVE;
+    if (covered((unsigned)id)) return ECE_HUMAN_CME;
+    if (id == 54) return ECE_HUMAN_ECE_CME;
+    if (id == 100 || id == 101 || (id >= 103 && id <= 105)) return ECE_HUMAN_ECE;
+    if (id == 50 || id == 4626 || (id >= 937 && id <= 961) || id == 965 || id == 966)
+        return ECE_HUMAN_ONE_SIDED;
+    if ((id >= 65 && id <= 68) || id == 962) return ECE_HUMAN_ABSENT;
+    switch (id) {
+        case 11: case 20: case 22: case 25: case 26: case 31: case 32:
+        case 33: case 38: case 44: case 903: case 905: case 907: case 4607:
+            return ECE_HUMAN_DUPLICATE;
+    }
+    if (id >= 4600 && id <= 4633) return ECE_HUMAN_RANS;
+    if ((id >= 12 && id <= 18) || (id >= 28 && id <= 30) || (id >= 35 && id <= 43))
+        return ECE_HUMAN_STOCK;
+    if ((id >= 1 && id <= 46) || id == 93 || id == 99 || id == 102 || id == 800 ||
+        (id >= 901 && id <= 916) || (id >= 927 && id <= 936) || id == 1342) return ECE_HUMAN_OTHER_TYPE;
+    return ECE_HUMAN_UNKNOWN;
+}
+
 /* Fixed ASCII decimal with at most nine places. For coefficients, both
  * integers are exact in binary64, leaving one rounding at division.
  * Negative IDs can carry packed 32-bit values. Only zero vs nonzero
@@ -324,7 +413,9 @@ static bool version_line(const char *line) {
     return true;
 }
 
-static EceExtraStatus coefficients(EceExtraBytes slot, Pair *pairs, size_t count, EceExtraSummary *info) {
+static EceExtraStatus coefficients(EceExtraBytes slot, Pair *pairs, size_t count,
+                                   bool human, EceHumanSummary *result) {
+    EceExtraSummary *info = &result->total;
     if (memchr(slot.bytes, 0, slot.length)) return ECE_EXTRA_MALFORMED;
     const uint8_t *p = slot.bytes, *end = p + slot.length;
     if (slot.length >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3)) p += 3;
@@ -368,7 +459,10 @@ static EceExtraStatus coefficients(EceExtraBytes slot, Pair *pairs, size_t count
             unsigned bit = id + (negative ? 65536u : 0);
             if (seen[bit / 8] & (1u << (bit % 8))) return ECE_EXTRA_AMBIGUOUS;
             seen[bit / 8] |= 1u << (bit % 8);
-            if (negative || !covered(id)) {
+            EceHumanGroup group = ece_extra_human_group(negative ? -(int)id : (int)id);
+            ++result->rows[group];
+            result->nonzero[group] += value != 0;
+            if (human ? group >= ECE_HUMAN_STOCK : group != ECE_HUMAN_CME) {
                 ++info->unsupported;
                 info->unsupported_nonzero += value != 0;
                 continue;
@@ -390,34 +484,55 @@ static EceExtraStatus coefficients(EceExtraBytes slot, Pair *pairs, size_t count
     return info->selected == count ? ECE_EXTRA_OK : ECE_EXTRA_NO_VALUE;
 }
 
-EceExtraStatus ece_extra_subset_preview(const EceExtraInput *input, EceExtraBytes slot,
-                                        const uint16_t *ids, size_t count, double *xyz, size_t xyz_count,
-                                        EceExtraSummary *summary) {
+static EceExtraStatus subset(const EceExtraInput *input, EceExtraBytes slot, const uint16_t *ids,
+                             size_t count, double *xyz, size_t xyz_count, Pair *pairs, bool human,
+                             void *summary) {
     if (!input || !ids || !count || !summary || !xyz || !slot.bytes || !slot.length)
         return ECE_EXTRA_INVALID;
-    if (count > ECE_EXTRA_COVERED || slot.length > ECE_EXTRA_SLOT_LIMIT) return ECE_EXTRA_LIMIT;
-    Pair pairs[ECE_EXTRA_COVERED] = {0};
+    if (count > (human ? ECE_HUMAN_PAIRS : ECE_EXTRA_COVERED) || slot.length > ECE_EXTRA_SLOT_LIMIT)
+        return ECE_EXTRA_LIMIT;
+    size_t summary_size = human ? sizeof(EceHumanSummary) : sizeof(EceExtraSummary);
     for (size_t i = 0; i < count; ++i) {
-        if (!covered(ids[i])) return ECE_EXTRA_UNSUPPORTED;
+        EceHumanGroup group = ece_extra_human_group(ids[i]);
+        if (!human && group != ECE_HUMAN_CME) return ECE_EXTRA_UNSUPPORTED;
+        if (group == ECE_HUMAN_DUPLICATE) return ECE_EXTRA_AMBIGUOUS;
+        if (group == ECE_HUMAN_ONE_SIDED || group == ECE_HUMAN_ABSENT) return ECE_EXTRA_NO_PAIR;
+        if (group >= ECE_HUMAN_STOCK) return ECE_EXTRA_UNSUPPORTED;
         if (i && ids[i] == ids[i-1]) return ECE_EXTRA_AMBIGUOUS;
         if (i && ids[i] < ids[i-1]) return ECE_EXTRA_ORDER;
         pairs[i].id = ids[i];
+        pairs[i].group = group;
     }
     Shape head = {0};
-    EceExtraSummary result = {0};
-    EceExtraStatus error = coefficients(slot, pairs, count, &result);
+    EceHumanSummary result = {0};
+    EceExtraStatus error = coefficients(slot, pairs, count, human, &result);
     if (!error) error = resolve(input, pairs, count, &head);
     if (error) return error;
     if (xyz_count < 3*head.vertices) return ECE_EXTRA_LIMIT;
     size_t bytes = 3*head.vertices * sizeof *xyz;
     if (overlap(xyz, bytes, slot.bytes, slot.length) || overlap(xyz, bytes, ids, count * sizeof *ids) ||
-        overlap(summary, sizeof *summary, slot.bytes, slot.length) ||
-        overlap(summary, sizeof *summary, ids, count * sizeof *ids)) return ECE_EXTRA_INVALID;
-    error = check_outputs(input, xyz, bytes, summary, sizeof *summary);
-    if (!error) error = compose(head, pairs, count, xyz, &result.moved);
+        overlap(summary, summary_size, slot.bytes, slot.length) ||
+        overlap(summary, summary_size, ids, count * sizeof *ids)) return ECE_EXTRA_INVALID;
+    error = check_outputs(input, xyz, bytes, summary, summary_size);
+    if (!error) error = compose(head, pairs, count, xyz, &result.total.moved);
     if (!error) {
-        result.vertices = (uint16_t)head.vertices;
-        *summary = result;
+        result.total.vertices = (uint16_t)head.vertices;
+        if (human) *(EceHumanSummary *)summary = result;
+        else *(EceExtraSummary *)summary = result.total;
     }
     return error;
+}
+
+EceExtraStatus ece_extra_subset_preview(const EceExtraInput *input, EceExtraBytes slot,
+                                        const uint16_t *ids, size_t count, double *xyz, size_t xyz_count,
+                                        EceExtraSummary *summary) {
+    Pair pairs[ECE_EXTRA_COVERED] = {0};
+    return subset(input, slot, ids, count, xyz, xyz_count, pairs, false, summary);
+}
+
+EceExtraStatus ece_extra_human_preview(const EceExtraInput *input, EceExtraBytes slot,
+                                       const uint16_t *ids, size_t count, double *xyz, size_t xyz_count,
+                                       EceHumanSummary *summary) {
+    Pair pairs[ECE_HUMAN_PAIRS] = {0};
+    return subset(input, slot, ids, count, xyz, xyz_count, pairs, true, summary);
 }
