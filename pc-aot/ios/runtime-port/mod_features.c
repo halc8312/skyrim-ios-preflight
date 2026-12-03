@@ -253,8 +253,13 @@ static int scan_root(const char *root, unsigned *mask) {
         if (ni_aliases == 1 && ni_regular) *mask |= 1u << SKYRIM_FEATURE_NIOVERRIDE;
         else if (ni_aliases) uncertain = 1;
     }
-    for (int f = 0; f < SKYRIM_FEATURE_COUNT; ++f)
-        if (rows[f].plugin && skyrim_plugin_file_present(root, rows[f].plugin)) *mask |= 1u << f;
+    for (int f = 0; f < SKYRIM_FEATURE_COUNT; ++f) {
+        bool present = rows[f].plugin && skyrim_plugin_file_present(root, rows[f].plugin);
+        /* The ECE Simple install includes only CharacterMakingExtender.esp. */
+        if (f == SKYRIM_FEATURE_ECE && !present)
+            present = skyrim_plugin_file_present(root, "CharacterMakingExtender.esp");
+        if (present) *mask |= 1u << f;
+    }
     for (int f = 0; f < SKYRIM_FEATURE_COUNT; ++f) {
         if (!rows[f].root_file) continue;
         char path[4096];

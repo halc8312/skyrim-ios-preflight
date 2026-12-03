@@ -114,6 +114,13 @@ class FeatureTests(unittest.TestCase):
         os.symlink(self.top / "a" / "EnbSeries.INI", link / "enbseries.ini")
         self.assertEqual(self.scan(link)[1], {})
 
+    def test_ece_simple_and_full_packages_are_detected_once_per_root(self):
+        simple = self.root("ece-simple", ["charactermakingextender.ESP"])
+        incidental = self.root("ece-incidental", ["meshes/CharacterMakingExtender.esp"])
+        full = self.root("ece-full", ["EnhancedCharacterEdit.esp", "CharacterMakingExtender.esp"])
+        self.assertEqual(self.scan(simple, incidental), (0, {"ece": (1, 0)}))
+        self.assertEqual(self.scan(simple, incidental, full), (0, {"ece": (2, 2)}))
+
     def test_non_dll_files_and_wrong_folders_do_not_match(self):
         a = self.root("a", ["SKSE/Plugins/fuz.ini", "SKSE/Plugins/fuz.dll.txt", "Plugins/fuz.dll",
                             "SKSE/fuz.dll", "SKSE/Plugins/sub/fuz.dll", "ece.esp"])
