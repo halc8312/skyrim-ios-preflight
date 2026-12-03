@@ -2,6 +2,7 @@
 #include "funcs_exe.h"
 #include "lift_prelude.h"
 #include <assert.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,6 +12,7 @@ void test_read_scale(CPU *c);
 enum {
     ORIGINAL = 0x10000, RELOADED = 0x11000, VTABLE = 0x12000,
     WRITER = 0x13000, READER = 0x14000, READER_VTABLE = 0x15000, STACK = 0x16000,
+    FIRST_ROOT = 0x18000, THIRD_ROOT = 0x19000,
     SCALE = 0x50, SCALE_CHANGED = 0x10, PLAYER = 0x13,
     MARK = 1, BIPED_ROOT = 2, SAVE_FORMAT = 3,
     PLAYER_GLOBAL = 0x1B2E8E4, PERCENT_FLOAT = 0x1077374, HALF_FLOAT = 0x107ACB0
@@ -18,11 +20,13 @@ enum {
 
 uint8_t *MEM;
 static unsigned marked, first_person, third_person;
+static bool loaded_scene;
+static unsigned refreshes;
 static uint8_t wire[sizeof(float)];
 static size_t written, read;
 
-/* Replaces instance dispatch only. The stock routine decides which
- * mask to request and which unloaded roots to check. */
+/* Authored instance dispatch. The stock routine chooses the change mask
+ * and independently resolves the two roots. */
 void rt_call_ic(CPU *c, uint32_t target, const FnEntry **cache) {
     (void)cache;
     uint32_t sp = c->r[4];
@@ -36,14 +40,15 @@ void rt_call_ic(CPU *c, uint32_t target, const FnEntry **cache) {
     if (target == MARK) {
         assert(M32(sp + 4) == SCALE_CHANGED);
         marked |= M32(sp + 4);
+        c->r[0] = 0;
     } else {
         assert(target == BIPED_ROOT);
         const uint32_t first = M32(sp + 4);
         assert(first <= 1);
         first_person += first;
         third_person += !first;
+        c->r[0] = loaded_scene ? (first ? FIRST_ROOT : THIRD_ROOT) : 0;
     }
-    c->r[0] = 0;
     c->r[4] += 8;
 }
 
@@ -65,13 +70,28 @@ void f_685E20(CPU *c) {
     c->r[4] += 16;
 }
 
-/* The fixture uses an unloaded player reference, keeps the scale
- * change record local, and requires the standard binary32 reader. */
+/* The fixture supplies the range-checked positive scale unchanged at the
+ * stock math boundary. A real scene refresh is outside this test. */
+void f_F531CC(CPU *c) {
+    uint32_t sp = c->r[4];
+    double value = MF64(sp + 4);
+    assert(loaded_scene && value >= 0.69 && value <= 1.31);
+    fpush(c, value);
+    c->r[4] += 4;
+}
+
+void f_AAF320(CPU *c) {
+    assert(loaded_scene && refreshes < 2);
+    const uint32_t expected = refreshes ? THIRD_ROOT : FIRST_ROOT;
+    assert(c->r[1] == expected);
+    const uint32_t update = M32(c->r[4] + 4);
+    assert(M32(update) == 0 && M32(update + 4) == 0);
+    ++refreshes;
+    c->r[4] += 8;
+}
+
 #define UNREACHED(address) void f_##address(CPU *c) { (void)c; abort(); }
 UNREACHED(5606A0)
-UNREACHED(420630)
-UNREACHED(AAF320)
-UNREACHED(F531CC)
 UNREACHED(6A96D0)
 UNREACHED(685F70)
 #undef UNREACHED
@@ -79,6 +99,7 @@ UNREACHED(685F70)
 static CPU run_context(uint32_t actor) {
     M32(PLAYER_GLOBAL) = actor;
     marked = first_person = third_person = 0;
+    refreshes = 0;
     return (CPU){.r = {[1] = actor, [4] = STACK}, .fpu_cw = 0x37f};
 }
 
@@ -133,6 +154,19 @@ static void round_trip(float input, unsigned percent) {
     assert(M16(RELOADED + SCALE) == percent && M16(RELOADED + SCALE + 2) == 0x7ba5);
 }
 
+static void refresh_scene(float input, unsigned percent) {
+    M16(ORIGINAL + SCALE) = 100;
+    MF32(FIRST_ROOT + SCALE) = MF32(THIRD_ROOT + SCALE) = 1.0f;
+    M32(FIRST_ROOT + SCALE + 4) = M32(THIRD_ROOT + SCALE + 4) = 0xabcdef;
+    loaded_scene = true;
+    set_scale(input, percent, SCALE_CHANGED);
+    const float reference = (float)percent / 100.f;
+    assert(MF32(FIRST_ROOT + SCALE) == (reference < 1.f ? reference : 1.f));
+    assert(MF32(THIRD_ROOT + SCALE) == reference && refreshes == 2);
+    assert(M32(FIRST_ROOT + SCALE + 4) == 0xabcdef && M32(THIRD_ROOT + SCALE + 4) == 0xabcdef);
+    loaded_scene = false;
+}
+
 int main(void) {
     MEM = calloc(1, 0x1BC046Cu);
     assert(MEM);
@@ -147,6 +181,8 @@ int main(void) {
     round_trip(0.7f, 70);
     round_trip(1.125f, 113);
     round_trip(1.3f, 130);
+    refresh_scene(0.7f, 70);
+    refresh_scene(1.3f, 130);
     free(MEM);
     return 0;
 }

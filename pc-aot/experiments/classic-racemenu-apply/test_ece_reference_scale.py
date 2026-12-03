@@ -14,6 +14,7 @@ from stage_slider import function_span
 
 HERE = Path(__file__).resolve().parent
 PINS = {
+    "exe_05.c": "69a36b000a0edbdd5763929b761229bf19e079e4ae89e414127c20c168a3f360",
     "exe_13.c": "241b94201c60f31d2b607542497a4bb52e48c89fc248cd5c61cdfa997af315b1",
     "exe_34.c": "8a6afcb2625c22fbd9490fb4716cff3d6a9772075dd723b15a183e592d348bca",
     "exe_35.c": "ca8f181c1f0ba88c727f1e406308336248400fa68e4b157318daf51fb389fec4",
@@ -45,6 +46,7 @@ class EceReferenceScaleTests(unittest.TestCase):
         self.assertEqual({name: hashlib.sha256(data).hexdigest() for name, data in units.items()}, PINS)
         reference = units["exe_34.c"]
         fixture = b'#include "funcs_exe.h"\n#include "lift_prelude.h"\n'
+        fixture += lifted(units["exe_05.c"], "420630")
         fixture += lifted(units["exe_13.c"], "455920") + lifted(units["exe_466.c"], "F5269C")
         for address in ("4D48A0", "4D5230", "4D7A50"):
             fixture += lifted(reference, address)
