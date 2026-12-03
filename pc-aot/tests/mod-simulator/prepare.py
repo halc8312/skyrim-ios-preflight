@@ -171,7 +171,7 @@ def fixtures(directory):
             package = directory / "EceMods" / mid
             preset = package / "Data/meshes/CharacterMakingExtender/Presets/Nordpreset1.slot"
             preset.parent.mkdir(parents=True)
-            preset.write_bytes(header + b"# version: 2.0\n12, " + value + b"\n")
+            preset.write_bytes(header + b"# version: 2.0\n12, " + value + b"\n13, 0.375\n")
             (package / "package.json").write_text(json.dumps({
                 "id": mid, "name": f"Face {i}", "files": 1, "bytes": preset.stat().st_size,
             }), encoding="utf-8")

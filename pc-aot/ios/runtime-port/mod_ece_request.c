@@ -31,16 +31,24 @@ static bool same_scope(const SkyrimEceScope *s) {
 }
 
 static bool valid_choice(const SkyrimEceChoice *c) {
-    return c && ((c->kind == SKYRIM_ECE_IMPORTED && c->index >= 1 && c->index <= 40) ||
-                 (c->kind == SKYRIM_ECE_BUNDLED && c->index < SKYRIM_ECE_BUNDLED_COUNT)) &&
-           nonzero(c->digest, sizeof c->digest) && isfinite(c->nose_height) &&
-           c->nose_height >= -1 && c->nose_height <= 1;
+    if (!c || !nonzero(c->digest, sizeof c->digest) ||
+        !((c->kind == SKYRIM_ECE_IMPORTED && c->index >= 1 && c->index <= 40) ||
+          (c->kind == SKYRIM_ECE_BUNDLED && c->index < SKYRIM_ECE_BUNDLED_COUNT))) return false;
+    if (!c->face.present) return isfinite(c->nose_height) && c->nose_height >= -1 && c->nose_height <= 1;
+    if (!view.stock_face || c->face.present >> SKYRIM_ECE_STOCK_FIELDS) return false;
+    for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i)
+        if ((c->face.present & (1u << i)) && !(c->face.value[i] >= -1 && c->face.value[i] <= 1))
+            return false;
+    return true;
 }
 
 static bool same_choice(const SkyrimEceChoice *c) {
     return c && c->kind == view.choice.kind && c->index == view.choice.index &&
            !memcmp(c->digest, view.choice.digest, sizeof c->digest) &&
-           !memcmp(&c->nose_height, &view.choice.nose_height, sizeof c->nose_height);
+           c->face.present == view.choice.face.present &&
+           (c->face.present ? c->face.other_rows == view.choice.face.other_rows &&
+                             !memcmp(c->face.value, view.choice.face.value, sizeof c->face.value)
+                            : !memcmp(&c->nose_height, &view.choice.nose_height, sizeof c->nose_height));
 }
 
 static bool pending(void) {
@@ -94,6 +102,7 @@ static bool advance(bool preselected) {
         view.choice = (SkyrimEceChoice){0};
     }
     view.menu_open = false;
+    view.stock_face = false;
     owner = (SkyrimEceOwner){0};
     if (view.scope.menu_generation == UINT64_MAX) {
         quarantine(SKYRIM_ECE_UNCONFIRMED);
@@ -168,7 +177,8 @@ static bool receiver(uint32_t p) {
 }
 
 bool skyrim_ece_request_open(const SkyrimEceScope *s, const struct CPU *cpu,
-                             uint32_t menu, uint32_t actor, uint32_t base, SkyrimEceOwner *out) {
+                             uint32_t menu, uint32_t actor, uint32_t base, bool stock_face,
+                             SkyrimEceOwner *out) {
     enter();
     if (!view.enabled || !same_scope(s)) return leave(false);
     bool valid = out && cpu && receiver(menu) && receiver(actor) && receiver(base) &&
@@ -178,6 +188,7 @@ bool skyrim_ece_request_open(const SkyrimEceScope *s, const struct CPU *cpu,
     if (!advance(carry) || !valid || view.quarantined) return leave(false);
     if (carry) view.when = SKYRIM_ECE_LIVE_MENU;
     view.menu_open = true;
+    view.stock_face = stock_face;
     opened = view.scope.menu_generation;
     owner = (SkyrimEceOwner){view.scope, cpu, menu, actor, base};
     *out = owner;

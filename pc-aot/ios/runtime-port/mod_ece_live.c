@@ -23,6 +23,7 @@ static _Thread_local struct {
     SkyrimEceOwner owner;
     SkyrimEceView claimed;
     SkyrimEceCommit op;
+    SkyrimEceFaceCommit face;
     EceNoseTarget target;
     uint32_t movie_root, morphs, rows, row_index;
     int marker;
@@ -91,6 +92,12 @@ static bool scope(CPU *c,uint32_t m) {
     return c && rt_current_cpu()==c && c==live.owner.cpu && m==live.owner.menu &&
         skyrim_ece_request_current(&live.owner,live.op.ticket);
 }
+static bool applied_field(uint32_t field, uint32_t index, uint32_t bits) {
+    uint32_t actual, shown;
+    return w32(live.morphs, 4 * field, &actual) &&
+           w32(live.op.table + index * 0x134, 0x12C, &shown) && actual == bits && shown == bits;
+}
+
 static bool check_frame(CPU *c, uint32_t m, const SkyrimEceCommit *op) {
     SkyrimEceCommit actual={.ticket=live.op.ticket,.bits=live.op.bits};
     uint32_t root,morphs,shown,npc;
@@ -98,8 +105,13 @@ static bool check_frame(CPU *c, uint32_t m, const SkyrimEceCommit *op) {
         !same_frame(&actual) || !w32(actual.movie,0x30,&root) || root!=live.movie_root ||
         !w32(m,0xCC,&shown) || shown!=live.rows || !w32(m,0xE4,&npc) || npc!=live.row_index ||
         !w32(actual.base,0x15C,&morphs) || morphs!=live.morphs) return false;
-    return !live.changed || (w32(morphs,4,&npc) && w32(actual.table+actual.index*0x134,0x12C,&shown) &&
-        npc==live.op.bits && shown==live.op.bits);
+    if (!live.changed) return true;
+    if (!live.face.fields) return applied_field(1, live.op.index, live.op.bits);
+    for (unsigned i = 0; i < live.face.fields; ++i) {
+        const SkyrimEceCommitField f = live.face.edit[i];
+        if (!applied_field(f.field, f.index, f.bits)) return false;
+    }
+    return true;
 }
 static bool exact_names(uint32_t tri, const SkyrimEcePartInfo *i, EceNoseTarget *t) {
     uint32_t table,recs,count;
@@ -153,6 +165,20 @@ static void record_end(uint64_t ticket) {
     if (s>=SKYRIM_ECE_APPLIED && s<=SKYRIM_ECE_CLEANUP_FAILED)
         fprintf(stderr,"IOS_ECE_EDIT schema=1 status=%u\n",(unsigned)s);
 }
+static bool verify_choice(const uint8_t *bytes, size_t size, SkyrimEceChoice *check) {
+    if (!bytes || !launch.hash(bytes, size, check->digest) ||
+        memcmp(check->digest, live.claimed.choice.digest, sizeof check->digest)) return false;
+    if (live.face.fields) {
+        SkyrimEceFaceCommit fresh = {0};
+        return skyrim_ece_slot_face_preview((const char *)bytes, size, &check->face) == SKYRIM_ECE_SLOT_OK &&
+               skyrim_ece_menu_face(read_guest, NULL, &live.op, &check->face, &fresh) &&
+               live.face.fields == fresh.fields &&
+               !memcmp(live.face.edit, fresh.edit, fresh.fields * sizeof *fresh.edit);
+    }
+    return skyrim_ece_slot_stock_nose_height((const char *)bytes, size, &check->nose_height) == SKYRIM_ECE_SLOT_OK &&
+           !memcmp(&check->nose_height, &live.claimed.choice.nose_height, sizeof(float));
+}
+
 static bool dispatch(CPU *c) {
     uint8_t *bytes=NULL; size_t n=0;
     SkyrimEceChoice check=live.claimed.choice;
@@ -161,11 +187,9 @@ static bool dispatch(CPU *c) {
         skyrim_mod_read_ece_bundled(launch.data_fd,check.index,&bytes,&n);
     EceNoseRequest edit={0};
     EceNoseOwnerOps ops={.read=read_guest,.current=active_target,.writable=NULL};
-    bool ok=!err && bytes && launch.hash(bytes,n,check.digest) &&
-        skyrim_ece_slot_stock_nose_height((char *)bytes,n,&check.nose_height)==SKYRIM_ECE_SLOT_OK &&
-        !memcmp(check.digest,live.claimed.choice.digest,sizeof check.digest) &&
-        !memcmp(&check.nose_height,&live.claimed.choice.nose_height,sizeof(float)) &&
-        identify(c) && ece_nose_edit_prepare(&edit,&ops,c,(char *)bytes,n);
+    bool ok = !err && verify_choice(bytes, n, &check) && identify(c) &&
+        (live.face.fields ? ece_stock_edit_prepare(&edit, &ops, c, &live.face)
+                          : ece_nose_edit_prepare(&edit, &ops, c, (const char *)bytes, n));
     free(bytes);
     if (ok) {
         live.marker=skyrim_ece_trial_begin(launch.profile_fd);
@@ -201,8 +225,52 @@ static bool finish_marker(void *unused) {
     live.marked=false;
     return skyrim_ece_trial_finish(launch.profile_fd,live.marker);
 }
+static bool retained_tick(CPU *c, uint32_t m, SkyrimEceCommit *op, bool supports_face) {
+    SkyrimEceView v = skyrim_ece_request_snapshot();
+    if (!v.enabled || memcmp(v.scope.profile, launch.profile, 16) || v.quarantined ||
+        ece_nose_edit_must_discard()) return false;
+    uint32_t a, b;
+    if (!skyrim_ece_menu_owner(read_guest, NULL, m, &a, &b)) {
+        if (v.menu_open) skyrim_ece_request_reset_menu();
+        return false;
+    }
+    if (!v.menu_open) {
+        if (!skyrim_ece_request_open(&v.scope, c, m, a, b, supports_face, &live.owner)) return false;
+    } else if (live.owner.cpu != c || live.owner.menu != m || live.owner.actor != a ||
+               live.owner.base != b || v.stock_face != supports_face) {
+        skyrim_ece_request_reset_menu();
+        return false;
+    }
+    if (!op || v.status != SKYRIM_ECE_CONFIRMED ||
+        !skyrim_ece_request_claim(&live.owner, &live.claimed)) return false;
+
+    live.op = (SkyrimEceCommit){.ticket = live.claimed.serial};
+    live.face = (SkyrimEceFaceCommit){0};
+    live.changed = false;
+    const SkyrimEceChoice *choice = &live.claimed.choice;
+    const bool face = choice->face.present != 0;
+    if (!face) memcpy(&live.op.bits, &choice->nose_height, sizeof live.op.bits);
+    if (!skyrim_ece_menu_descriptors(read_guest, NULL, m, &live.op) ||
+        !w32(m, 0xCC, &live.rows) || !w32(m, 0xE4, &live.row_index) ||
+        !w32(live.op.movie, 0x30, &live.movie_root) || !w32(live.op.base, 0x15C, &live.morphs) ||
+        (face && (!supports_face || !skyrim_ece_menu_face(read_guest, NULL, &live.op, &choice->face, &live.face)))) {
+        (void)report(SKYRIM_ECE_REPORT_REFUSED);
+        record_end(live.op.ticket);
+        live.op.ticket = 0;
+        return false;
+    }
+    if (supports_face) {
+        live.face.anchor = live.op;
+        *(SkyrimEceFaceCommit *)op = live.face;
+    } else {
+        *op = live.op;
+    }
+    return true;
+}
+
 bool skyrim_ece_live_notify(CPU *c, enum SkyrimEceCommitEvent event, uint32_t m, SkyrimEceCommit *op) {
     if (!launch.enabled || !c || rt_current_cpu()!=c) return false;
+    if (event == SkyrimEceCommitSupportsFace) return op == NULL;
     if (event==SkyrimEceCommitReset) {
         skyrim_ece_request_reset_menu();
         if (live.changed) (void)ece_nose_edit_discard();
@@ -211,33 +279,8 @@ bool skyrim_ece_live_notify(CPU *c, enum SkyrimEceCommitEvent event, uint32_t m,
         return false;
     }
     if (live.busy) return false;
-    if (event==SkyrimEceCommitTick) {
-        SkyrimEceView v=skyrim_ece_request_snapshot();
-        if (!v.enabled || memcmp(v.scope.profile,launch.profile,16) || v.quarantined || ece_nose_edit_must_discard()) return false;
-        uint32_t a,b;
-        if (!skyrim_ece_menu_owner(read_guest,NULL,m,&a,&b)) {
-            if (v.menu_open) skyrim_ece_request_reset_menu();
-            return false;
-        }
-        if (!v.menu_open) {
-            if (!skyrim_ece_request_open(&v.scope,c,m,a,b,&live.owner)) return false;
-        } else if (live.owner.cpu!=c || live.owner.menu!=m || live.owner.actor!=a || live.owner.base!=b) {
-            skyrim_ece_request_reset_menu(); return false;
-        }
-        if (!op || v.status!=SKYRIM_ECE_CONFIRMED || !skyrim_ece_request_claim(&live.owner,&live.claimed)) return false;
-        live.op=(SkyrimEceCommit){.ticket=live.claimed.serial};
-        memcpy(&live.op.bits,&live.claimed.choice.nose_height,4);
-        live.changed=false;
-        if (!skyrim_ece_menu_descriptors(read_guest,NULL,m,&live.op) ||
-            !w32(m,0xCC,&live.rows) || !w32(m,0xE4,&live.row_index) ||
-            !w32(live.op.movie,0x30,&live.movie_root) || !w32(live.op.base,0x15C,&live.morphs)) {
-            (void)report(SKYRIM_ECE_REPORT_REFUSED);
-            record_end(live.op.ticket); live.op.ticket=0;
-            return false;
-        }
-        *op=live.op;
-        return true;
-    }
+    if (event == SkyrimEceCommitTick || event == SkyrimEceCommitTickFace)
+        return retained_tick(c, m, op, event == SkyrimEceCommitTickFace);
     if (!op || !op->ticket || op->ticket!=live.op.ticket) return false;
     bool ok=false;
     if (event!=SkyrimEceCommitFailed && check_frame(c,m,op)) {

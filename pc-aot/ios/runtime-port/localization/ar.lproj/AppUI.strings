@@ -816,3 +816,11 @@
 "ECE preset" = "إعداد ECE مسبق";
 "This save has no recorded player face." = "لا يحتوي ملف الحفظ هذا على بيانات لوجه شخصية اللاعب.";
 "Could not create a standard ECE preset from this save." = "تعذّر إنشاء إعداد ECE مسبق قياسي من ملف الحفظ هذا.";
+"Standard face settings · %u/18" = "ملامح الوجه القياسية · ⁦%u/18⁩";
+"Standard face settings applied (%u/18). Check the face in the game." = "طُبّقت ملامح الوجه القياسية (⁦%u/18⁩). تحقّق من الوجه داخل اللعبة.";
+"All selected face settings already match (%u/18)." = "تتطابق ملامح الوجه المحددة بالفعل (⁦%u/18⁩).";
+"Choose a preset to apply its standard face settings." = "اختر إعدادًا مسبقًا لتطبيق ملامح الوجه القياسية المسجّلة فيه.";
+"Apply this preset to the female Nord in the ECE test profile? It contains %u of the 18 standard face settings." = "هل تريد تطبيق هذا الإعداد المسبق على شخصية نورد أنثى في ملف اختبار ECE؟ يتضمن الإعداد %u من أصل 18 من ملامح الوجه القياسية.";
+"Apply face settings" = "تطبيق ملامح الوجه";
+"This trial applies up to 18 standard face settings to a female Nord, including the nose, eyes, cheeks and jaw." = "يمكن في هذا الاختبار تطبيق ما يصل إلى 18 من ملامح الوجه القياسية على شخصية نورد أنثى، بما في ذلك الأنف والعينان والخدان والفك.";
+"After loading a copied save, tap the keyboard icon and type a backtick (`). If the game console opens, enter showracemenu and press Return." = "بعد تحميل نسخة من ملف الحفظ، اضغط على أيقونة لوحة المفاتيح واكتب علامة الاقتباس الخلفية (⁦`⁩). إذا ظهرت وحدة أوامر اللعبة، فاكتب ⁦showracemenu⁩ واضغط على مفتاح الإدخال.";

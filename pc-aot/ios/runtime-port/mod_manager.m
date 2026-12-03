@@ -3736,7 +3736,8 @@ typedef struct {
     SkyrimEceSlotStatus status[40];
     float value[40];
     uint8_t digest[40][32];
-    bool face_ok[40];
+    SkyrimEceSlotStatus face_status[40];
+    SkyrimEceStockFace face[40];
 } EcePreviews;
 
 /* The selected profile can differ from the one actually deployed. Never
@@ -3776,9 +3777,9 @@ static EcePreviews InspectEcePresets(NSString *directory, BOOL bundled, BOOL val
                             : skyrim_mod_read_ece_slot(fd, i + 1, &bytes, &length);
         result.status[i] = error ? SKYRIM_ECE_SLOT_MALFORMED :
             skyrim_ece_slot_stock_nose_height((const char *)bytes, length, &result.value[i]);
-        SkyrimEceStockFace face;
         bool hashed = !error && EceDigest(bytes,length,result.digest[i]);
-        result.face_ok[i] = hashed && skyrim_ece_slot_face_preview((const char *)bytes,length,&face)==SKYRIM_ECE_SLOT_OK;
+        result.face_status[i] = hashed ? skyrim_ece_slot_face_preview((const char *)bytes, length, &result.face[i])
+                                       : SKYRIM_ECE_SLOT_MALFORMED;
         if (!hashed && result.status[i]==SKYRIM_ECE_SLOT_OK) result.status[i]=SKYRIM_ECE_SLOT_MALFORMED;
         free(bytes);
     }
@@ -3786,9 +3787,20 @@ static EcePreviews InspectEcePresets(NSString *directory, BOOL bundled, BOOL val
     return result;
 }
 
-static NSString *EceValueText(SkyrimEceSlotStatus status, float value) {
+static unsigned EceFieldCount(const SkyrimEceStockFace *face) {
+    return (unsigned)__builtin_popcount(face->present);
+}
+
+static NSString *EceValueText(const EcePreviews *rows, unsigned i, BOOL stockFace) {
+    SkyrimEceSlotStatus status = stockFace ? rows->face_status[i] : rows->status[i];
+    if (stockFace && status == SKYRIM_ECE_SLOT_OK) {
+        if (!rows->face[i].present)
+            return T(@"No standard face values in this file.", @"このファイルには標準の顔の値が含まれていません。");
+        return [NSString stringWithFormat:T(@"Standard face settings · %u/18", @"顔の標準項目 · %u/18"),
+                                          EceFieldCount(&rows->face[i])];
+    }
     if (status == SKYRIM_ECE_SLOT_OK)
-        return [NSString stringWithFormat:T(@"Nose Height %.6f", @"鼻の高さ %.6f"), (double)value];
+        return [NSString stringWithFormat:T(@"Nose Height %.6f", @"鼻の高さ %.6f"), (double)rows->value[i]];
     if (status == SKYRIM_ECE_SLOT_NO_NOSE_HEIGHT)
         return T(@"No Nose Height value", @"鼻の高さの値がありません");
     if (status == SKYRIM_ECE_SLOT_UNSUPPORTED_VERSION)
@@ -3797,18 +3809,36 @@ static NSString *EceValueText(SkyrimEceSlotStatus status, float value) {
 }
 
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+static BOOL EceFaceAwaitingGame(const SkyrimEceView *v) {
+    return v->choice.face.present && v->status >= SKYRIM_ECE_CONFIRMED && v->status <= SKYRIM_ECE_GEOMETRY_VERIFIED;
+}
+
 static NSString *EceStatusText(SkyrimEceView v) {
     if (v.quarantined || ece_nose_edit_must_discard())
         return T(@"The trial could not verify the edit. Restart and use your original profile.",
                  @"編集結果を確認できませんでした。再起動して元のプロファイルを使ってください。");
-    if (v.status==SKYRIM_ECE_APPLIED)
+    if (v.status==SKYRIM_ECE_APPLIED) {
+        if (v.choice.face.present)
+            return [NSString stringWithFormat:T(@"Standard face settings applied (%u/18). Check the face in the game.",
+                                                @"顔の標準項目（%u/18）を反映しました。ゲーム画面で顔を確認してください。"),
+                                              EceFieldCount(&v.choice.face)];
         return T(@"Nose Height was applied. Check the face in the game.", @"鼻の高さを反映しました。ゲーム画面で顔を確認してください。");
-    if (v.status==SKYRIM_ECE_UNCHANGED)
+    }
+    if (v.status==SKYRIM_ECE_UNCHANGED) {
+        if (v.choice.face.present)
+            return [NSString stringWithFormat:T(@"All selected face settings already match (%u/18).",
+                                                @"選んだ顔の標準項目（%u/18）はすでに同じ値です。"),
+                                              EceFieldCount(&v.choice.face)];
         return T(@"This Nose Height already matches.", @"鼻の高さはすでに同じ値です。");
+    }
     if (v.status==SKYRIM_ECE_REFUSED || v.status==SKYRIM_ECE_DROPPED || v.status==SKYRIM_ECE_EXPIRED)
         return T(@"The preset was not applied. Reopen character creation and try again.", @"プリセットを反映できませんでした。キャラクター作成画面を開き直してください。");
+    if (EceFaceAwaitingGame(&v))
+        return T(@"Close Settings to apply. Return here to see the result.", @"設定を閉じると反映します。結果はこの画面で確認できます。");
     if (!v.menu_open)
         return T(@"Open character creation with a female Nord, then return here.", @"ノルド女性のキャラクター作成画面を開いた状態で、ここに戻ってください。");
+    if (v.stock_face)
+        return T(@"Choose a preset to apply its standard face settings.", @"プリセットを選ぶと、含まれる顔の標準項目を反映できます。");
     return T(@"Choose a preset to apply only its Nose Height.", @"プリセットを選ぶと、その鼻の高さだけを反映できます。");
 }
 #endif
@@ -3835,7 +3865,7 @@ static void PublishEditedEceSlot(NSString *pid, NSData *bytes, void (^completion
 }
 static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListController *screen, NSString *pid,
                        NSString *name, const EcePreviews *rows, unsigned i, BOOL bundled) {
-    if (!rows->face_ok[i]) return;
+    if (rows->face_status[i] != SKYRIM_ECE_SLOT_OK) return;
     NSData *expected = [NSData dataWithBytes:rows->digest[i] length:sizeof rows->digest[i]];
     __weak SKListController *weak = screen;
     details[@(row)] = [^{
@@ -3881,17 +3911,29 @@ static void EcePick(SKListController *screen,NSString *pid,NSString *name,Skyrim
     uuid_t uuid; NSUUID *identity=[[NSUUID alloc] initWithUUIDString:pid];
     if (!identity) return;
     [identity getUUIDBytes:uuid];
-    if (!v.enabled || memcmp(uuid,v.scope.profile,16) || !v.menu_open ||
+    if (!v.enabled || memcmp(uuid,v.scope.profile,16) || !v.menu_open || EceFaceAwaitingGame(&v) ||
+        v.stock_face != (choice.face.present != 0) ||
         !skyrim_ece_request_select(&v,SKYRIM_ECE_LIVE_MENU,&choice,&selected)) {
+        if (screen.eceShown) screen.eceShown(screen);
         skyrim_mobile_show_notice(EceStatusText(skyrim_ece_request_snapshot())); return;
     }
+    NSString *question;
+    NSString *apply;
+    if (choice.face.present) {
+        question = [NSString stringWithFormat:T(@"Apply this preset to the female Nord in the ECE test profile? It contains %u of the 18 standard face settings.",
+                                                @"このプリセットの顔の標準項目（18項目中%u項目）を、ECE試験用プロファイルのノルド女性に反映しますか？"),
+                                              EceFieldCount(&choice.face)];
+        apply = T(@"Apply face settings", @"顔の標準項目を反映");
+    } else {
+        question = [NSString stringWithFormat:T(@"Apply Nose Height %.6f to this female Nord in the ECE test profile?",
+                                                @"ECE試験用プロファイルのこのノルド女性に、鼻の高さ %.6f を反映しますか？"), (double)choice.nose_height];
+        apply = T(@"Apply Nose Height", @"鼻の高さを反映");
+    }
     UIAlertController *a=[UIAlertController alertControllerWithTitle:name
-        message:[NSString stringWithFormat:T(@"Apply Nose Height %.6f to this female Nord in the ECE test profile?",
-            @"ECE試験用プロファイルのこのノルド女性に、鼻の高さ %.6f を反映しますか？"),(double)choice.nose_height]
-        preferredStyle:UIAlertControllerStyleAlert];
+        message:question preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:T(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel
         handler:^(__unused UIAlertAction *action){ skyrim_ece_request_cancel(selected.serial); }]];
-    [a addAction:[UIAlertAction actionWithTitle:T(@"Apply Nose Height",@"鼻の高さを反映") style:UIAlertActionStyleDefault
+    [a addAction:[UIAlertAction actionWithTitle:apply style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action){
             if (![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] ||
                 !skyrim_ece_request_confirm(&selected)) {
@@ -3904,10 +3946,13 @@ static void EcePick(SKListController *screen,NSString *pid,NSString *name,Skyrim
     [screen presentViewController:a animated:YES completion:nil];
 }
 static void EceAction(NSMutableDictionary *actions,NSUInteger row, SKListController *screen,NSString *pid,
-                      NSString *name,const EcePreviews *rows,unsigned i,bool bundled) {
-    if (rows->status[i]!=SKYRIM_ECE_SLOT_OK) return;
+                      NSString *name,const EcePreviews *rows,unsigned i,bool bundled,BOOL stockFace) {
     SkyrimEceChoice choice={.kind=bundled?SKYRIM_ECE_BUNDLED:SKYRIM_ECE_IMPORTED,.index=bundled?i:i+1,
         .nose_height=rows->value[i]};
+    if (stockFace) {
+        if (rows->face_status[i] != SKYRIM_ECE_SLOT_OK || !rows->face[i].present) return;
+        choice.face = rows->face[i];
+    } else if (rows->status[i] != SKYRIM_ECE_SLOT_OK) return;
     memcpy(choice.digest,rows->digest[i],sizeof choice.digest);
     __weak SKListController *weak=screen;
     actions[@(row)]=[^{ EcePick(weak,pid,name,choice); } copy];
@@ -4139,25 +4184,38 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
     SKListController *preview = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     preview.title = @"Enhanced Character Edit";
     preview.lines = @[T(@"Reading presets…", @"プリセットを読み込み中…")];
-    preview.footer = T(@"Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged.",
-                       @"鼻の高さを標準の範囲（−1〜+1）で表示します。キャラクターの外見やセーブは変更しません。");
     preview.tableView.semanticContentAttribute = t.semanticContentAttribute;
     __weak typeof(self) weak = self;
     preview.eceShown = ^(SKListController *list) { [weak reloadEceList:list profile:pid]; };
     [self.navigationController pushViewController:preview animated:YES];
 }
 - (void)reloadEceList:(SKListController *)preview profile:(NSString *)pid {
-    NSString *path = CanonicalSupportPath(ProfileDir(ProfileById(pid)));
+    NSDictionary *profile = ProfileById(pid);
+    NSString *path = CanonicalSupportPath(ProfileDir(profile));
     NSString *view = LaunchedEceView(pid);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    NSString *trialSaves = [pid isEqual:activeProfile] && EceTrialProfile(profile) ? ProfileSavesDir(profile) : nil;
+#endif
     NSUInteger generation = ++preview.eceLoadGeneration;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         EcePreviews result = InspectEcePresets(path, NO, YES);
         EcePreviews bundled = InspectEcePresets(view, YES, YES);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        BOOL hasTrialSave = NO;
+        if (trialSaves) {
+            for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:trialSaves error:NULL]) {
+                if ([name.pathExtension.lowercaseString isEqual:@"ess"]) { hasTrialSave = YES; break; }
+            }
+        }
+#endif
         dispatch_async(dispatch_get_main_queue(), ^{
             if (preview.navigationController.topViewController != preview || preview.eceLoadGeneration != generation) return;
             NSMutableArray<NSString *> *lines = [NSMutableArray array];
             NSMutableDictionary *details = [NSMutableDictionary dictionary];
             NSMutableDictionary *actions = [NSMutableDictionary dictionary];
+            BOOL stockFace = NO;
+            NSString *footer = T(@"Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged.",
+                                 @"鼻の高さを標準の範囲（−1〜+1）で表示します。キャラクターの外見やセーブは変更しません。");
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
             bool edit=false;
 #endif
@@ -4175,13 +4233,22 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
 #endif
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
                 if ([pid isEqual:activeProfile] && (pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT)) {
-                    NSDictionary *profile=ProfileById(pid);
-                    if (EceTrialProfile(profile)) {
+                    if (EceTrialProfile(ProfileById(pid))) {
                         SkyrimEceView current=skyrim_ece_request_snapshot();
                         edit=current.enabled && !current.quarantined && !ece_nose_edit_must_discard();
+                        stockFace = edit && current.stock_face;
                         [lines addObject:current.enabled ? EceStatusText(current) :
                             T(@"ECE editing is unavailable with the currently loaded MOD files.",
                               @"現在読み込まれているMODファイルではECEの編集を使用できません。")];
+                        if (edit && current.menu_open) {
+                            footer = stockFace ? T(@"This trial applies up to 18 standard face settings to a female Nord, including the nose, eyes, cheeks and jaw.",
+                                                   @"この試験ではノルド女性に、鼻・目・頬・顎など標準の顔設定を最大18項目反映できます。")
+                                               : T(@"Only Nose Height changes. Other sliders, hair, and custom races stay as they are.",
+                                                   @"変更するのは鼻の高さだけです。他のスライダー、髪、カスタム種族は変更しません。");
+                        } else if (edit && hasTrialSave) {
+                            footer = T(@"After loading a copied save, tap the keyboard icon and type a backtick (`). If the game console opens, enter showracemenu and press Return.",
+                                       @"コピーしたセーブをロードして、キーボードのアイコンをタップし、半角のバッククォート（`）を入力します。ゲームのコンソールが開いたら、showracemenu と入力して改行キーを押してください。");
+                        }
                     } else if (!IsBenchmarkProfile(pid) && view) {
                         __weak SKListController *weak=preview;
                         actions[@(lines.count)]=[^{ EceCreateAlert(weak,pid); } copy];
@@ -4193,10 +4260,10 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                     [lines addObject:T(@"Could not check the presets in this profile.", @"このプロファイルのプリセットを確認できませんでした。")];
                 for (unsigned i = 0; !result.error && i < 40; ++i) {
                     if (!(result.slots & (UINT64_C(1) << i))) continue;
-                    NSString *value = EceValueText(result.status[i], result.value[i]);
+                    NSString *value = EceValueText(&result, i, stockFace);
                     EceDetails(details,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,NO);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-                    if (edit) EceAction(actions,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,false);
+                    if (edit) EceAction(actions,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,false,stockFace);
 #endif
                     [lines addObject:[NSString stringWithFormat:T(@"Slot %u · %@", @"スロット%u · %@"), i + 1, value]];
                 }
@@ -4211,9 +4278,9 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                             name = [NSString stringWithFormat:@"\u2066%@\u2069", name];
                         EceDetails(details,lines.count,preview,pid,name,&bundled,i,YES);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-                        if (edit) EceAction(actions,lines.count,preview,pid,name,&bundled,i,true);
+                        if (edit) EceAction(actions,lines.count,preview,pid,name,&bundled,i,true,stockFace);
 #endif
-                        [lines addObject:[NSString stringWithFormat:@"%@ · %@", name, EceValueText(bundled.status[i], bundled.value[i])]];
+                        [lines addObject:[NSString stringWithFormat:@"%@ · %@", name, EceValueText(&bundled, i, stockFace)]];
                     }
                 } else if (!result.error && !result.slots) {
                     [lines addObject:T(@"Enable ECE 1.59 in this profile and restart to see its bundled presets. You can also import a numbered .slot file (1–40).",
@@ -4233,10 +4300,7 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
             }
             preview.eceDetails=details;
             preview.eceActions=actions;
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-            if (edit) preview.footer=T(@"Only Nose Height changes. Other sliders, hair, and custom races stay as they are.",
-                                       @"変更するのは鼻の高さだけです。他のスライダー、髪、カスタム種族は変更しません。");
-#endif
+            preview.footer = footer;
             preview.lines = lines;
             [preview.tableView reloadData];
         });

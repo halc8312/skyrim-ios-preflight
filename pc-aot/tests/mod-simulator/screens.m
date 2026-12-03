@@ -694,14 +694,14 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"MODの機能"];
     [self goBackFrom:@"MOD"];
     [self chooseECELanguage:@"العربية" fromRow:@"アプリの言語"];
-    [self openTrialPresetsInArabic:YES];
-    XCTAssertTrue([self.app.staticTexts[@"اختر إعدادًا مسبقًا لتطبيق ارتفاع الأنف وحده."] waitForExistenceWithTimeout:8]);
-    [self tapECEAction:@"\u2066Nordpreset1.slot\u2069 · ارتفاع الأنف \u200e-0.750000"];
+    [self reopenECE:base stage:@"-ECETrialFace" arabic:YES];
+    XCTAssertTrue([self.app.staticTexts[@"اختر إعدادًا مسبقًا لتطبيق ملامح الوجه القياسية المسجّلة فيه."] waitForExistenceWithTimeout:8]);
+    [self tapECEAction:@"\u2066Nordpreset1.slot\u2069 · ملامح الوجه القياسية · \u20662/18\u2069"];
     XCUIElement *ar = self.app.alerts.firstMatch;
     XCTAssertTrue([ar waitForExistenceWithTimeout:8]);
-    XCTAssertTrue(ar.staticTexts[@"هل تريد تطبيق ارتفاع الأنف \u200e-0.750000 على شخصية النورد هذه في ملف اختبار ECE؟"].exists);
+    XCTAssertTrue(ar.staticTexts[@"هل تريد تطبيق هذا الإعداد المسبق على شخصية نورد أنثى في ملف اختبار ECE؟ يتضمن الإعداد 2 من أصل 18 من ملامح الوجه القياسية."].exists);
     [self capture:@"ece-trial-confirm-arabic"];
-    [ar.buttons[@"تطبيق ارتفاع الأنف"] tap];
+    [ar.buttons[@"تطبيق ملامح الوجه"] tap];
     /* The host verifies CONFIRMED and the exact bytes, then stages an
      * interrupted marker. There is no dispatch or game in this fixture. */
     XCTAssertTrue([self.app.tables[@"ece-trial-confirmed"] waitForExistenceWithTimeout:8]);

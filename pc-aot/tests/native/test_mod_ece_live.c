@@ -12,6 +12,7 @@
 
 #include <assert.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +26,8 @@ enum {
     TEB = 0x2C000, TLS = 0x2D000, SAVE = 0x2E000, CHANGES = 0x2F000, PART = 0x30000,
     SHAPE = 0x30100, DATA = 0x30200, ENTRY = 0x30300, TRI = 0x30400, FOD = 0x30500,
     ORDER = 0x30600, TABLE = 0x30700, RECORDS = 0x31000, PACKED = 0x34000, CPU_XYZ = 0x40000,
-    OUTPUT = 0x44000, VERTICES = 996, COUNT = 124, CHOSEN = 0x3F400000, LIMIT = 0x1C00000
+    OUTPUT = 0x44000, FACE_PACKED = 0x50000, FACE_NAMES = 0xA0000, FACE_SLIDERS = 0xB0000, VERTICES = 996, COUNT = 124,
+    CHOSEN = 0x3F400000, LIMIT = 0x1C00000, STRIDE = 0x134
 };
 
 uint8_t *MEM;
@@ -34,10 +36,20 @@ static const uint8_t profile[16] = {17};
 static const char *python, *test;
 static unsigned hashes, stock, lookups;
 static bool active, held, locked, tri_ref;
-static SkyrimEceCommit op;
+static SkyrimEceFaceCommit batch;
+#define op (batch.anchor)
 static uint32_t get(uint32_t a) { uint32_t n; memcpy(&n, MEM + a, 4); return n; }
 static void put(uint32_t a, uint32_t n) { memcpy(MEM + a, &n, 4); }
 static bool testing(const char *name) { return !strcmp(test, name); }
+static bool face_test(void) { return !strncmp(test, "face_", 5); }
+static float number(uint32_t address) {
+    float f;
+    memcpy(&f, MEM + address, sizeof f);
+    return f;
+}
+static void set_number(uint32_t address, float value) { memcpy(MEM + address, &value, sizeof value); }
+static unsigned row_index(unsigned field) { return SKYRIM_ECE_STOCK_FIELDS - 1 - field; }
+static uint32_t face_row(unsigned field) { return FACE_SLIDERS + row_index(field) * STRIDE; }
 
 static void scene(void) {
     put(0x1B2E8E4, ACTOR); put(ACTOR, 0x10D201C); put(0x10D201C + 0x184, 0x731590);
@@ -75,6 +87,44 @@ static void scene(void) {
     }
 }
 
+/* The loaded character already has four saved face coefficients, a raw
+ * option outside the supported 18 and four face part preset selectors. */
+static void face_scene(void) {
+    put(ROW + 4, FACE_SLIDERS);
+    put(ROW + 0xC, SKYRIM_ECE_STOCK_FIELDS);
+    for (unsigned i = 0; i < COUNT; ++i) {
+        const uint32_t name = FACE_NAMES + 32 * i;
+        snprintf((char *)MEM + name, 32, "Morph%u", i);
+        put(RECORDS + i * 36, name);
+    }
+    unsigned ordinal = 16;
+    for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i) {
+        const uint32_t row = face_row(i);
+        put(row, 0xBF800000); put(row + 4, 0x3F800000);
+        put(row + 0x14, 2); put(row + 0x18, i == 1 ? LABEL : SMILE); put(row + 0x120, i);
+        const float before = i < 4 ? -0.125f * (float)(i + 1) : 0.0f;
+        set_number(MORPHS + 4 * i, before);
+        set_number(row + 0x12C, before);
+
+        const uint32_t pair = 0x12593A8 + 12 * i;
+        put(pair, 2);
+        for (unsigned j = 0; j < 2; ++j) {
+            const unsigned record_index = i == 1 ? 12 + j : ordinal++;
+            const uint32_t name = i == 1 ? (j ? UP : DOWN) : FACE_NAMES + 32 * record_index;
+            const uint32_t record = RECORDS + 36 * record_index;
+            const uint32_t deltas = FACE_PACKED + 0x2000 * (2 * i + j);
+            put(pair + 4 * (j + 1), name);
+            put(record, name); put(record + 8, deltas);
+            put(record + 12, 3 * VERTICES); put(record + 16, 3 * VERTICES);
+            put(record + 20, 0x3F800000); put(record + 24, VERTICES); put(record + 28, VERTICES);
+            put(deltas, 1); /* Authored one-axis morph of magnitude 1. */
+        }
+    }
+    for (unsigned i = SKYRIM_ECE_STOCK_FIELDS; i < SKYRIM_ECE_STOCK_FIELDS + 5; ++i)
+        put(MORPHS + 4 * i, 0x1234 + i);
+    set_number(OUTPUT, 1.25f);
+}
+
 CPU *rt_current_cpu(void) { return &cpu; }
 uint32_t rt_invoke(CPU *c, uint32_t fn, int n, const uint32_t *args) {
     assert(c == &cpu && !locked);
@@ -82,12 +132,27 @@ uint32_t rt_invoke(CPU *c, uint32_t fn, int n, const uint32_t *args) {
     case 0x44D240: assert(!n && c->r[1] == ACTOR); return BASE;
     case 0x731590: assert(!n && c->r[1] == ACTOR); return FACE;
     case 0x5681C0: assert(!n && c->r[1] == BASE); return 0;
-    case 0x87F6E0:
+    case 0x87F6E0: {
+        assert(n == 2 && c->r[1] == MENU && held && tri_ref);
+        if (face_test()) {
+            assert(stock < batch.fields && args[1] == batch.edit[stock].index && args[0] == batch.edit[stock].bits);
+            const unsigned field = batch.edit[stock++].field;
+            const float before = number(MORPHS + 4 * field);
+            if (testing("face_partial") && stock == 2) {
+                put(MORPHS + 4 * field, args[0]); /* Incomplete second update. */
+                return 0;
+            }
+            put(MORPHS + 4 * field, args[0]); put(face_row(field) + 0x12C, args[0]);
+            const float chosen = number(MORPHS + 4 * field);
+            set_number(OUTPUT, number(OUTPUT) + fabsf(chosen) - fabsf(before));
+            return 0;
+        }
         assert(n == 2 && args[0] == CHOSEN && !args[1] && c->r[1] == MENU && !stock && held && tri_ref);
         ++stock;
         put(MORPHS + 4, CHOSEN); put(SLIDER + 0x12C, CHOSEN);
         if (!testing("partial")) put(OUTPUT, CHOSEN);
         return 0;
+    }
     default: abort();
     }
 }
@@ -140,7 +205,7 @@ uint64_t skyrim_ece_tri_part_source(const CPU *c, uint32_t path, uint32_t entry,
 /* Invoke the test interpreter directly. Hash the bytes passed by the
  * bridge; never substitute the selection's recorded digest. */
 static bool hash_bytes(const void *bytes, size_t n, uint8_t digest[32]) {
-    char ascii[256] = {0};
+    char ascii[512] = {0};
     assert(!locked && !held && n && n < sizeof ascii && !memchr(bytes, 0, n));
     memcpy(ascii, bytes, n);
     int fd[2], status;
@@ -302,6 +367,69 @@ static void after_dispatch(void) {
     assert(!skyrim_ece_request_snapshot().quarantined);
 }
 
+static void try_face(const uint8_t digest[32]) {
+    face_scene();
+    SkyrimEceChoice choice = {.kind = SKYRIM_ECE_IMPORTED, .index = 1};
+    memcpy(choice.digest, digest, 32);
+    FILE *file = fopen(slot, "rb");
+    assert(file);
+    char bytes[512];
+    size_t n = fread(bytes, 1, sizeof bytes, file);
+    assert(feof(file) && !fclose(file));
+    assert(skyrim_ece_slot_face_preview(bytes, n, &choice.face) == SKYRIM_ECE_SLOT_OK);
+    assert(skyrim_ece_live_notify(&cpu, SkyrimEceCommitSupportsFace, MENU, NULL));
+    assert(!notify(SkyrimEceCommitTickFace));
+    SkyrimEceView v = skyrim_ece_request_snapshot(), selected;
+    assert(v.stock_face && v.menu_open);
+    assert(skyrim_ece_request_select(&v, SKYRIM_ECE_LIVE_MENU, &choice, &selected));
+    assert(skyrim_ece_request_confirm(&selected));
+    if (testing("face_other_save")) {
+        skyrim_ece_live_retire(NULL, v.scope.profile_generation);
+        assert(!notify(SkyrimEceCommitTickFace) && !stock && !marked());
+        assert(skyrim_ece_request_snapshot().scope.profile_generation != v.scope.profile_generation);
+        return;
+    }
+    if (testing("face_missing_slider")) {
+        put(face_row(0) + 0x14, 3);
+        assert(!notify(SkyrimEceCommitTickFace) && !stock && !marked());
+        assert(skyrim_ece_request_snapshot().status == SKYRIM_ECE_REFUSED);
+        return;
+    }
+    if (testing("face_duplicate")) {
+        put(face_row(2) + 0x120, 0);
+        assert(!notify(SkyrimEceCommitTickFace) && !stock && !marked());
+        assert(skyrim_ece_request_snapshot().status == SKYRIM_ECE_REFUSED);
+        return;
+    }
+    assert(notify(SkyrimEceCommitTickFace) && op.index == row_index(1));
+    assert(batch.fields == (unsigned)__builtin_popcount(choice.face.present));
+    uint32_t before[SKYRIM_ECE_STOCK_FIELDS + 5];
+    memcpy(before, MEM + MORPHS, sizeof before);
+    if (testing("face_partial")) {
+        assert(!notify(SkyrimEceCommitDispatch) && stock == 2 && marked());
+        assert(skyrim_ece_request_snapshot().quarantined && ece_nose_edit_must_discard());
+        assert(batch.fields > 2 && get(MORPHS + 4 * batch.edit[2].field) == before[batch.edit[2].field]);
+        return;
+    }
+    assert(notify(SkyrimEceCommitDispatch) && stock == batch.fields && marked());
+    float expected = 0.0f;
+    for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i) {
+        if (choice.face.present & (1u << i)) {
+            assert(number(MORPHS + 4*i) == choice.face.value[i]);
+        } else {
+            assert(get(MORPHS + 4*i) == before[i]);
+        }
+        assert(get(face_row(i) + 0x12C) == get(MORPHS + 4*i));
+        expected += fabsf(number(MORPHS + 4*i));
+    }
+    for (unsigned i = SKYRIM_ECE_STOCK_FIELDS; i < SKYRIM_ECE_STOCK_FIELDS + 5; ++i)
+        assert(get(MORPHS + 4 * i) == before[i]);
+    assert(number(OUTPUT) == expected && !get(CPU_XYZ));
+    assert(notify(SkyrimEceCommitCurrent) && notify(SkyrimEceCommitUI) && notify(SkyrimEceCommitMark) &&
+           notify(SkyrimEceCommitActor) && notify(SkyrimEceCommitEnd));
+    assert(!marked() && !ece_nose_edit_must_discard() && skyrim_ece_request_snapshot().status == SKYRIM_ECE_APPLIED);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 5);
     python = argv[1]; test = argv[2];
@@ -329,7 +457,9 @@ int main(int argc, char **argv) {
     assert(MEM);
     scene();
     menu_checks();
-    if (testing("other_profile")) {
+    if (face_test()) {
+        try_face(digest);
+    } else if (testing("other_profile")) {
         const uint8_t other[16] = {1};
         assert(skyrim_ece_request_bind(other) && !notify(SkyrimEceCommitTick));
         assert(!skyrim_ece_request_snapshot().menu_open && !hashes && !stock);

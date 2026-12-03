@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #pragma once
 
+#include "mod_ece_slot.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -8,7 +9,7 @@
 extern "C" {
 #endif
 
-/* One in-memory Nose Height request. No file paths, guest callbacks or
+/* One in-memory preset request. No file paths, guest callbacks or
  * UIKit objects. The app must opt in for the current deployed profile. */
 typedef struct {
     uint8_t profile[16]; /* NSUUID bytes, all zero when disabled */
@@ -20,7 +21,8 @@ typedef struct {
     SkyrimEcePresetKind kind;
     unsigned index; /* Imported 1..40, bundled 0..9 */
     uint8_t digest[32]; /* SHA-256 of the exact validated slot bytes */
-    float nose_height; /* skyrim_ece_slot_stock_nose_height output */
+    float nose_height; /* Legacy mode when face.present is zero */
+    SkyrimEceStockFace face;
 } SkyrimEceChoice;
 
 typedef enum { SKYRIM_ECE_LIVE_MENU = 1, SKYRIM_ECE_NEXT_OPEN } SkyrimEceWhen;
@@ -38,7 +40,7 @@ typedef struct {
     SkyrimEceChoice choice;
     SkyrimEceWhen when;
     SkyrimEceStatus status;
-    bool enabled, menu_open, quarantined;
+    bool enabled, menu_open, quarantined, stock_face;
 } SkyrimEceView;
 
 /* Host calls bind on launch, profile replacement and every load, even for
@@ -68,7 +70,8 @@ typedef struct {
  * The opening thread alone can use this token. Compare against freshly
  * resolved CPU and identities before every operation. */
 bool skyrim_ece_request_open(const SkyrimEceScope *scope, const struct CPU *cpu,
-                             uint32_t menu, uint32_t actor, uint32_t base, SkyrimEceOwner *owner);
+                             uint32_t menu, uint32_t actor, uint32_t base, bool stock_face,
+                             SkyrimEceOwner *owner);
 bool skyrim_ece_request_close(const SkyrimEceOwner *owner);
 /* Trusted lifecycle boundary including teardown or race/sex change.
  * May run on another thread. Invalidates even a closed preselection

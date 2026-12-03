@@ -88,6 +88,7 @@ class EceNoseEditTests(unittest.TestCase):
                 (tmp / "rt_table.h").write_text("typedef struct FnEntry FnEntry;\n", encoding="ascii")
             exe = tmp / ("nose-edit.exe" if os.name == "nt" else "nose-edit")
             args += [HERE / "test_ece_nose_edit.c", HERE / "ece_nose_edit.c", HERE / "ece_nose_preview.c",
+                     HERE / "ece_stock_pairs.c",
                      HERE / "ece_tri_lease.c", PORT / "mod_ece_slot.c", "-lm", "-o", exe]
             subprocess.run(args, check=True, timeout=90)
             subprocess.run([exe], check=True, timeout=30)

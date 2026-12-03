@@ -442,7 +442,7 @@ static void success(float old, const char *text, bool alternate, float x, unsign
     setup(old, alternate);
     fault = issue;
     assert(prepare(&r, text) && !prepare(&r, negative));
-    const float chosen = r.chosen;
+    const float chosen = r.chosen[0];
     finish(&r, ECE_EDIT_VERIFIED, 1);
     assert(locks == 3 && visits == PARTS * steps);
     assert(value(DESC + 0x12C) == chosen && value(MORPHS + 4) == chosen);

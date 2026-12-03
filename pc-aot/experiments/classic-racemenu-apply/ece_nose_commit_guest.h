@@ -13,6 +13,8 @@ typedef struct {
     CPU *owner;
     uint32_t menu, rows, row, view;
     SkyrimEceCommit op;
+    uint32_t fields;
+    SkyrimEceCommitField edit[SKYRIM_ECE_COMMIT_FIELDS];
     uint8_t *expected;
 } EceDispatch;
 
@@ -121,9 +123,6 @@ static bool ece_begin(EceDispatch *d) {
     d->expected = ece_scratch;
     (memmove)(d->expected, MEM + op->table, bytes);
     if (!ece_same(d)) return false;
-    float chosen;
-    (memmove)(&chosen, &op->bits, sizeof chosen);
-    if (!isfinite(chosen) || chosen < -1 || chosen > 1) return false;
     for (unsigned i = 0; i < op->count; ++i) {
         const uint32_t row = op->table + i * ECE_ROW_BYTES;
         unsigned off = 0x1C;
@@ -132,8 +131,18 @@ static bool ece_begin(EceDispatch *d) {
             !isfinite(MF32(row + 0xC)) || !isfinite(MF32(row + 0x12C)) ||
             !TL32(row + 0x18) || off == 0x120 ||
             (TL32(row + 0x18) == label) != (i == op->index)) return false;
-        if (i == op->index && (TL32(row + 0x14) != 2 || TL32(row + 0x120) != 1 ||
-                               chosen < MF32(row) || chosen > MF32(row + 4)))
+        if (i == op->index && (TL32(row + 0x14) != 2 || TL32(row + 0x120) != 1))
+            return false;
+    }
+    for (unsigned i = 0; i < d->fields; ++i) {
+        const SkyrimEceCommitField *f = &d->edit[i];
+        if (f->index >= op->count || f->field >= SKYRIM_ECE_COMMIT_FIELDS ||
+            (i && f->field <= d->edit[i - 1].field)) return false;
+        const uint32_t row = op->table + f->index * ECE_ROW_BYTES;
+        float chosen;
+        (memmove)(&chosen, &f->bits, sizeof chosen);
+        if (!(chosen >= -1 && chosen <= 1 && chosen >= MF32(row) && chosen <= MF32(row + 4)) ||
+            TL32(row + 0x14) != 2 || TL32(row + 0x120) != f->field)
             return false;
     }
     return true;
@@ -158,8 +167,20 @@ static void ece_retained(CPU *c, uint32_t menu) {
     const uint32_t sp = c->r[4];
     const bool idle = !(TL8(menu + 0xFF) || TL8(menu + 0x100));
     EceDispatch d = {.owner = c, .menu = menu};
-    if (!skyrim_ece_nose_commit_notify(c, SkyrimEceCommitTick, menu, idle ? &d.op : NULL) || !idle)
+    SkyrimEceFaceCommit face = {0};
+    const bool extended = skyrim_ece_nose_commit_notify(c, SkyrimEceCommitSupportsFace, menu, NULL);
+    if (!skyrim_ece_nose_commit_notify(c, extended ? SkyrimEceCommitTickFace : SkyrimEceCommitTick,
+                                       menu, idle ? &face.anchor : NULL) || !idle)
         goto out;
+    d.op = face.anchor;
+    if (face.fields > SKYRIM_ECE_COMMIT_FIELDS) goto fail;
+    d.fields = face.fields;
+    if (d.fields) {
+        (memmove)(d.edit, face.edit, d.fields * sizeof *d.edit);
+    } else {
+        d.fields = 1;
+        d.edit[0] = (SkyrimEceCommitField){.field = 1, .index = d.op.index, .bits = d.op.bits};
+    }
     if (!ece_begin(&d)) goto fail;
     c->r[1] = menu;
     M32(c->r[4] = sp - 4) = 0;
@@ -170,7 +191,8 @@ static void ece_retained(CPU *c, uint32_t menu) {
 
     if (!ece_event(&d, SkyrimEceCommitDispatch))
         goto out; /* The editor already reported its terminal result. */
-    (memmove)(d.expected + ECE_ROW_BYTES * d.op.index + 0x12C, &d.op.bits, 4);
+    for (unsigned i = 0; i < d.fields; ++i)
+        (memmove)(d.expected + ECE_ROW_BYTES * d.edit[i].index + 0x12C, &d.edit[i].bits, 4);
     if (!ece_current(&d)) goto fail;
 
     c->r[1] = menu;

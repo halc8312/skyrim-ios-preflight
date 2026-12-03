@@ -197,7 +197,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
             "${ece_sources}/ece_nose_witness.c" "${ece_sources}/ece_head_geometry.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_request.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_menu.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_live.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_trial.c"
-            "${ece_sources}/ece_nose_edit.c" "${ece_sources}/ece_nose_preview.c"
+            "${ece_sources}/ece_nose_edit.c" "${ece_sources}/ece_nose_preview.c" "${ece_sources}/ece_stock_pairs.c"
             "${ece_sources}/ece_tri_lease.c" "${ece_sources}/ece_tri_lease_stock.c" "${ece_sources}/ece_geometry_lease.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_save_host.c"
             "${SKYRIM_IOS_SAVE_WITNESS}/save_attempt.c" "${SKYRIM_IOS_SAVE_WITNESS}/runtime_save.c"

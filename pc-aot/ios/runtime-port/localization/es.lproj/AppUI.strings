@@ -816,3 +816,11 @@
 "ECE preset" = "Preajuste de ECE";
 "This save has no recorded player face." = "Esta partida no contiene datos del rostro del personaje del jugador.";
 "Could not create a standard ECE preset from this save." = "No se pudo crear un preajuste estándar de ECE a partir de esta partida.";
+"Standard face settings · %u/18" = "Ajustes faciales estándar · %u/18";
+"Standard face settings applied (%u/18). Check the face in the game." = "Se han aplicado los ajustes faciales estándar (%u/18). Comprueba el rostro en el juego.";
+"All selected face settings already match (%u/18)." = "Todos los ajustes faciales seleccionados ya coinciden (%u/18).";
+"Choose a preset to apply its standard face settings." = "Elige un preajuste para aplicar sus ajustes faciales estándar.";
+"Apply this preset to the female Nord in the ECE test profile? It contains %u of the 18 standard face settings." = "¿Quieres aplicar este preajuste a la nórdica del perfil de prueba de ECE? Incluye %u de los 18 ajustes faciales estándar.";
+"Apply face settings" = "Aplicar ajustes faciales";
+"This trial applies up to 18 standard face settings to a female Nord, including the nose, eyes, cheeks and jaw." = "Esta prueba permite aplicar a una nórdica hasta 18 ajustes faciales estándar, incluidos los de nariz, ojos, mejillas y mandíbula.";
+"After loading a copied save, tap the keyboard icon and type a backtick (`). If the game console opens, enter showracemenu and press Return." = "Tras cargar una copia de la partida, toca el icono del teclado y escribe un acento grave (`). Si se abre la consola del juego, escribe showracemenu y pulsa Intro.";

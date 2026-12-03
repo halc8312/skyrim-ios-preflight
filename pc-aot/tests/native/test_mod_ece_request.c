@@ -14,8 +14,8 @@ struct CPU { unsigned id; };
 static const struct CPU cpu = {1}, other = {2};
 enum { MENU = 0x20000, ACTOR = 0x30000, BASE = 0x40000 };
 static const uint8_t profile[16] = {0x33, 1}, another[16] = {0x33, 2};
-static const SkyrimEceChoice slot = {SKYRIM_ECE_IMPORTED, 40, {7}, 0.75f};
-static const SkyrimEceChoice bundled = {SKYRIM_ECE_BUNDLED, 0, {9}, -0.5f};
+static const SkyrimEceChoice slot = {.kind = SKYRIM_ECE_IMPORTED, .index = 40, .digest = {7}, .nose_height = 0.75f};
+static const SkyrimEceChoice bundled = {.kind = SKYRIM_ECE_BUNDLED, .digest = {9}, .nose_height = -0.5f};
 
 /* Only the fixture intercepts the monotonic clock. */
 static atomic_int seconds = 21;
@@ -29,7 +29,7 @@ int test_clock_gettime(clockid_t clk, struct timespec *ts) {
 static SkyrimEceOwner open_menu(void) {
     SkyrimEceScope scope = skyrim_ece_request_snapshot().scope;
     SkyrimEceOwner o;
-    assert(skyrim_ece_request_open(&scope, &cpu, MENU, ACTOR, BASE, &o));
+    assert(skyrim_ece_request_open(&scope, &cpu, MENU, ACTOR, BASE, false, &o));
     assert(o.scope.profile_generation == scope.profile_generation);
     assert(o.scope.menu_generation == scope.menu_generation + 1);
     return o;
@@ -69,10 +69,14 @@ static void initial(void) {
     seen = skyrim_ece_request_snapshot();
     assert(!skyrim_ece_request_select(&seen, SKYRIM_ECE_LIVE_MENU, &slot, &selected));
     const SkyrimEceChoice invalid[] = {
-        {SKYRIM_ECE_IMPORTED, 0, {1}, 0}, {SKYRIM_ECE_IMPORTED, 41, {1}, 0},
-        {SKYRIM_ECE_BUNDLED, 10, {1}, 0}, {0, 1, {1}, 0}, {SKYRIM_ECE_IMPORTED, 1, {0}, 0},
-        {SKYRIM_ECE_IMPORTED, 1, {1}, NAN}, {SKYRIM_ECE_IMPORTED, 1, {1}, INFINITY},
-        {SKYRIM_ECE_IMPORTED, 1, {1}, 1.00001f}, {SKYRIM_ECE_IMPORTED, 1, {1}, -1.00001f}
+        {.kind = SKYRIM_ECE_IMPORTED, .digest = {1}},
+        {.kind = SKYRIM_ECE_IMPORTED, .index = 41, .digest = {1}},
+        {.kind = SKYRIM_ECE_BUNDLED, .index = 10, .digest = {1}},
+        {.index = 1, .digest = {1}}, {.kind = SKYRIM_ECE_IMPORTED, .index = 1},
+        {.kind = SKYRIM_ECE_IMPORTED, .index = 1, .digest = {1}, .nose_height = NAN},
+        {.kind = SKYRIM_ECE_IMPORTED, .index = 1, .digest = {1}, .nose_height = INFINITY},
+        {.kind = SKYRIM_ECE_IMPORTED, .index = 1, .digest = {1}, .nose_height = 1.00001f},
+        {.kind = SKYRIM_ECE_IMPORTED, .index = 1, .digest = {1}, .nose_height = -1.00001f}
     };
     for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i)
         assert(!skyrim_ece_request_select(&seen, SKYRIM_ECE_NEXT_OPEN, &invalid[i], &selected));
@@ -94,7 +98,7 @@ static void initial(void) {
     assert(skyrim_ece_request_snapshot().scope.menu_generation == o.scope.menu_generation + 1);
     selected = select_in(SKYRIM_ECE_NEXT_OPEN, &bundled);
     /* An invalid first opening cannot migrate consent to the second. */
-    assert(!skyrim_ece_request_open(&selected.scope, &cpu, MENU, BASE, BASE, &o));
+    assert(!skyrim_ece_request_open(&selected.scope, &cpu, MENU, BASE, BASE, false, &o));
     o = open_menu();
     assert(!skyrim_ece_request_claim(&o, &live) && !skyrim_ece_request_snapshot().serial);
     assert(skyrim_ece_request_bind(NULL) && !skyrim_ece_request_snapshot().enabled);
@@ -139,7 +143,7 @@ static void identities(void) {
     assert(skyrim_ece_request_snapshot().scope.profile_generation == o.scope.profile_generation + 1);
     selected = select_in(SKYRIM_ECE_NEXT_OPEN, &bundled);
     assert(skyrim_ece_request_bind(another));
-    assert(!skyrim_ece_request_open(&selected.scope, &cpu, MENU, ACTOR, BASE, &o));
+    assert(!skyrim_ece_request_open(&selected.scope, &cpu, MENU, ACTOR, BASE, false, &o));
     o = open_menu();
     fresh = claim(&o, &slot);
     assert(!skyrim_ece_request_cancel(selected.serial) && fresh.serial > selected.serial);

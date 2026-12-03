@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from test_mod_ece_face_preview import IDS
+
 ROOT = Path(__file__).resolve().parents[1]
 PORT = ROOT / "ios/runtime-port"
 APPLY = ROOT / "experiments/classic-racemenu-apply"
@@ -47,7 +49,7 @@ class EceLiveTests(unittest.TestCase):
                 flags += ["-fno-pie", "-no-pie"]
         files = [PORT / (name + ".c") for name in (
             "mod_ece_live", "mod_ece_menu", "mod_ece_request", "mod_ece_slot", "mod_ece_trial", "mod_deploy")]
-        files += [APPLY / (name + ".c") for name in ("ece_nose_edit", "ece_nose_preview", "ece_tri_lease")]
+        files += [APPLY / (name + ".c") for name in ("ece_nose_edit", "ece_nose_preview", "ece_tri_lease", "ece_stock_pairs")]
         subprocess.run([cc, *flags, ROOT / "tests/native/test_mod_ece_live.c", *files,
                         "-lm", "-o", cls.driver], check=True, timeout=60)
 
@@ -59,7 +61,11 @@ class EceLiveTests(unittest.TestCase):
                 bundled = root / "Data/meshes/CharacterMakingExtender/Presets/Nordpreset1.slot"
                 imported.parent.mkdir(parents=True)
                 bundled.parent.mkdir(parents=True)
-                imported.write_bytes(SLOT)
+                preset = SLOT
+                if case.startswith("face_"):
+                    fields = (IDS[0], IDS[1], IDS[4]) if case == "face_sparse" else IDS
+                    preset = SLOT[:SLOT.rfind(b"12,")] + b"".join(f"{field}, 0.75\n".encode() for field in fields)
+                imported.write_bytes(preset)
                 bundled.write_bytes(SLOT.replace(b"0.75", b"0.750"))
                 chosen = bundled if case == "bundled" else imported
                 digest = hashlib.sha256(chosen.read_bytes()).hexdigest()
@@ -77,7 +83,7 @@ class EceLiveTests(unittest.TestCase):
                 self.assertEqual(marker.exists(), mode == "discard" or case == "existing")
                 self.assertEqual(bundled.read_bytes(), SLOT.replace(b"0.75", b"0.750"))
                 if case not in ("missing", "bytes"):
-                    self.assertEqual(imported.read_bytes(), SLOT)
+                    self.assertEqual(imported.read_bytes(), preset)
 
     def test_one_complete_menu_update(self):
         self.run_cases("success", "imported bundled")
@@ -89,6 +95,15 @@ class EceLiveTests(unittest.TestCase):
     def test_discard_incomplete_trial(self):
         self.run_cases("discard", "partial duplicate double_ui no_mark post_load post_reset post_root post_bits "
                        "post_npc post_shown post_pointer marker")
+
+    def test_apply_existing_face_and_preserve_omitted_fields(self):
+        self.run_cases("success", "face_all face_sparse")
+
+    def test_face_requires_the_same_load_and_unambiguous_live_rows(self):
+        self.run_cases("before", "face_other_save face_missing_slider face_duplicate")
+
+    def test_partial_face_stops_remaining_sliders(self):
+        self.run_cases("discard", "face_partial")
 
 
 if __name__ == "__main__":

@@ -174,7 +174,8 @@ static BOOL eceStage(NSString *argument) {
     return [NSProcessInfo.processInfo.arguments containsObject:argument];
 }
 uint32_t pc_guest_mod_hooks_compiled(void) {
-    return eceStage(@"-ECETrialSource") || eceStage(@"-ECETrialCopy") || eceStage(@"-ECETrialFallback")
+    return eceStage(@"-ECETrialSource") || eceStage(@"-ECETrialCopy") ||
+        eceStage(@"-ECETrialFace") || eceStage(@"-ECETrialFallback")
         ? PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT : 0;
 }
 bool ece_nose_edit_must_discard(void) { return skyrim_ece_request_snapshot().quarantined; }
@@ -184,7 +185,8 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
     if (!pc_guest_mod_hooks_compiled()) return;
     NSString *pid = active.lastPathComponent;
     BOOL source = [pid isEqual:@"ECED0001-0000-4000-8000-000000000001"];
-    if (!eceStage(@"-ECETrialCopy")) {
+    BOOL face = eceStage(@"-ECETrialFace");
+    if (!eceStage(@"-ECETrialCopy") && !face) {
         if (!source || skyrim_ece_request_snapshot().enabled)
             [NSException raise:NSInternalInconsistencyException format:@"Expected the ordinary ECE fixture profile"];
         if (eceStage(@"-ECETrialSource")) {
@@ -207,7 +209,7 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
         [NSException raise:NSInternalInconsistencyException format:@"Cannot bind fixture profile"];
     SkyrimEceView current = skyrim_ece_request_snapshot();
     SkyrimEceOwner owner;
-    if (!skyrim_ece_request_open(&current.scope, (const struct CPU *)&token, 0x10000, 0x20000, 0x30000, &owner))
+    if (!skyrim_ece_request_open(&current.scope, (const struct CPU *)&token, 0x10000, 0x20000, 0x30000, face, &owner))
         [NSException raise:NSInternalInconsistencyException format:@"Cannot open fixture menu"];
     __weak UIWindow *weakWindow = window;
     [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
@@ -224,8 +226,17 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
         uint8_t digest[CC_SHA256_DIGEST_LENGTH];
         if (!file.length || file.length > 512 || !CC_SHA256(file.bytes, (CC_LONG)file.length, digest) ||
             memcmp(digest, v.choice.digest, sizeof digest) || v.choice.kind != SKYRIM_ECE_BUNDLED ||
-            v.choice.index || v.choice.nose_height != -0.75f)
+            v.choice.index)
             [NSException raise:NSInternalInconsistencyException format:@"Wrong confirmed preset"];
+        if (face) {
+            SkyrimEceStockFace expected = {0};
+            if (!v.stock_face || skyrim_ece_slot_face_preview(file.bytes,file.length,&expected) != SKYRIM_ECE_SLOT_OK ||
+                __builtin_popcount(expected.present) != 2 || v.choice.face.present != expected.present ||
+                memcmp(v.choice.face.value,expected.value,sizeof expected.value))
+                [NSException raise:NSInternalInconsistencyException format:@"Wrong confirmed face values"];
+        } else if (v.choice.face.present || v.choice.nose_height != -0.75f) {
+            [NSException raise:NSInternalInconsistencyException format:@"Wrong confirmed nose height"];
+        }
         [timer invalidate];
         /* Simulate an interruption. The next real profile selection
          * must detect this durable marker and open the source again. */

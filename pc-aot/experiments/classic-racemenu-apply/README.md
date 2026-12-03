@@ -347,8 +347,29 @@ edit and a full game save and reload still require a device comparison.
 The preset details can show all 18 stock morph coefficients.
 `test_mod_ece_face_preview` checks the pinned original option table and
 the ECE package when owner inputs are set. `test_ece_nose_length` checks
-the second stock option separately on PC. Only Nose Height is enabled in
-the game trial.
+the second stock option separately on PC. Classic Lab 59 has the original
+single-field hook. A newly staged guest negotiates stock-face edits with
+the host and supports up to 18 fields on the same female Nord trial.
+
+The stock-face path resolves each selected field by the original slider
+type and FaceMorphs index, in FaceMorphs order. Before calling any
+setter, it validates all selected rows and source records and computes
+the entire expected result from the current face buffers. A preset
+updates only fields present in that file. The original slider, movie
+update, face-change flag and actor refresh handle the actual edit. The
+durable trial marker covers the entire operation. A failed partial
+application quarantines the copied profile.
+
+To try a character from an existing game, copy its save through the
+MOD save screen to the ECE test profile and load the copy. Use the game
+console to enter `showracemenu`, close the console, and keep the current
+race and sex. Apply a preset from Settings → MOD → MOD features →
+Enhanced Character Edit. After confirming the appearance in the game,
+save to a new slot in the test profile and reload it. The touch keyboard
+uses the base game's backtick key binding. Opening the console, when a
+save has already loaded, and observing the edit after a full save and
+reload are still iPhone test cases. Each game load retires the previous
+confirmation, even when the profile and memory addresses are reused.
 
 Two additional private-input comparisons run from this directory:
 `test_ece_face_displacement` reads the 18 signed stock fields on the six

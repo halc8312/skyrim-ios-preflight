@@ -72,3 +72,41 @@ bool skyrim_ece_menu_descriptors(SkyrimEceRead read, void *ctx, uint32_t menu, S
     op->actor=a; op->base=b; op->movie=movie; op->table=tab; op->count=n; op->index=nose;
     return true;
 }
+
+_Static_assert((int)SKYRIM_ECE_STOCK_FIELDS == (int)SKYRIM_ECE_COMMIT_FIELDS, "ECE face fields");
+
+bool skyrim_ece_menu_face(SkyrimEceRead read, void *ctx, const SkyrimEceCommit *anchor,
+                          const SkyrimEceStockFace *face, SkyrimEceFaceCommit *out) {
+    if (!anchor || !face || !out || !face->present || face->present >> SKYRIM_ECE_STOCK_FIELDS ||
+        !anchor->count || anchor->count > LIMIT || (anchor->table & 3) ||
+        anchor->table < FIRST || (uint64_t)anchor->table + anchor->count * STRIDE > END) return false;
+
+    const Map m = {read, ctx};
+    SkyrimEceCommitField resolved[SKYRIM_ECE_STOCK_FIELDS];
+    uint32_t found = 0;
+    for (unsigned i = 0; i < anchor->count; ++i) {
+        uint32_t row = anchor->table + i * STRIDE, type, field;
+        if (!word(m, row, 0x14, &type)) return false;
+        if (type != 2) continue;
+        if (!word(m, row, 0x120, &field)) return false;
+        if (field >= SKYRIM_ECE_STOCK_FIELDS || !(face->present & (1u << field))) continue;
+        const uint32_t bit = 1u << field;
+        float low, high, shown, chosen = face->value[field];
+        if ((found & bit) || !get(m, row, 0, &low, 4) || !get(m, row, 4, &high, 4) ||
+            !get(m, row, 0x12C, &shown, 4) || !(low >= -1 && high <= 1 && low < high) ||
+            !(chosen >= low && chosen <= high) || !(shown >= low && shown <= high))
+            return false;
+        SkyrimEceCommitField entry = {.field = field, .index = i};
+        if (chosen == shown) chosen = shown; /* Preserve the sign of an existing zero. */
+        memcpy(&entry.bits, &chosen, sizeof entry.bits);
+        resolved[field] = entry;
+        found |= bit;
+    }
+    if (found != face->present) return false;
+
+    SkyrimEceFaceCommit result = {.anchor = *anchor};
+    for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i)
+        if (found & (1u << i)) result.edit[result.fields++] = resolved[i];
+    *out = result;
+    return true;
+}

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #pragma once
+#include "PcGuestEceEdit.h"
 #include "ece_head_geometry.h"
 #include "racemenu_apply.h"
 
@@ -33,11 +34,14 @@ typedef struct {
 typedef struct {
     EceNoseTarget target;
     const struct CPU *owner;
-    uint32_t race, descriptor, morphs, parts[ECE_HEAD_PART_LIMIT];
+    uint32_t race, morphs, parts[ECE_HEAD_PART_LIMIT];
     uint32_t row, sliders, slider_count;
     uint32_t save_service, change_map, teb, thread_data;
-    float minimum, maximum, previous, chosen;
-    bool pending, recovery;
+    unsigned fields;
+    SkyrimEceCommitField edit[SKYRIM_ECE_COMMIT_FIELDS];
+    float minimum[SKYRIM_ECE_COMMIT_FIELDS], maximum[SKYRIM_ECE_COMMIT_FIELDS];
+    float previous[SKYRIM_ECE_COMMIT_FIELDS], chosen[SKYRIM_ECE_COMMIT_FIELDS];
+    bool pending, recovery, face;
 } EceNoseRequest;
 
 typedef enum {
@@ -48,8 +52,14 @@ typedef enum {
 
 bool ece_nose_edit_prepare(EceNoseRequest *request, const EceNoseOwnerOps *ops, void *context,
                            const char *slot, size_t length);
-/* Both cancel and submit consume the request. Stock runs at most once.
- * VERIFIED covers the menu, NPC scalar and every checked base morph
+/* Use the same retained owner for a set of signed stock fields in FaceMorphs
+ * order. Unknown, ambiguous or missing row mappings refuse the entire edit.
+ * The app supplies only fields that are present in the verified preset.
+ * The live face trial requires writable to be NULL. */
+bool ece_stock_edit_prepare(EceNoseRequest *request, const EceNoseOwnerOps *ops, void *context,
+                            const SkyrimEceFaceCommit *face);
+/* Both cancel and submit consume the request. Each chosen slider runs at most
+ * once. VERIFIED covers the menu, NPC fields and every checked base morph
  * vertex. It does not cover GFx refresh, MarkChanged, rendering or ESS.
  * Call discard if any required follow-through cannot be verified. */
 EceNoseEditResult ece_nose_edit_finish(EceNoseRequest *request, bool confirm, struct CPU *cpu,

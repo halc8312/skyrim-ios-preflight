@@ -23,7 +23,8 @@ enum {
 enum {
     ACCEPT, DISABLED, WRONG_TABLE, WRONG_CALLBACK, HIDDEN, RACE_BUSY, SEX_BUSY, UNSELECTED,
     UNREADY, DUPLICATE, TOO_MANY, UNINITIALIZED, REFUSED, NESTED, RESET, CHANGED, STALE,
-    BAD_PACKET, UI_FAILURE, SUPPRESSED, NO_MODEL, SYNC, ZERO_VALUE, CASES
+    BAD_PACKET, UI_FAILURE, SUPPRESSED, NO_MODEL, SYNC, ZERO_VALUE,
+    FACE, FACE_BAD_FIELD, FACE_PARTIAL_FIELD, CASES
 };
 uint8_t *MEM;
 bool skyrim_ece_nose_commit_selected;
@@ -36,14 +37,24 @@ bool skyrim_ece_nose_commit_notify(CPU *c, enum SkyrimEceCommitEvent event, uint
     assert(c == &cpu && menu == MENU && !returned);
     if (event == SkyrimEceCommitReset) { assert(!op); ++resets; return false; }
     assert(c->r[4] == STACK - 48 && c->r[1] == MENU && M32(DATA + 0x4AC) == 0x43);
-    if (event == SkyrimEceCommitTick) {
+    if (event == SkyrimEceCommitSupportsFace) { assert(!op); return mode >= FACE; }
+    if (event == SkyrimEceCommitTick || event == SkyrimEceCommitTickFace) {
         assert(!ticks++);
+        assert((event == SkyrimEceCommitTickFace) == (mode >= FACE));
         if (mode == RACE_BUSY || mode == SEX_BUSY) { assert(!op); return false; }
         assert(op && !op->ticket);
         *op = (SkyrimEceCommit){.ticket = 789, .actor = PLAYER, .base = BASE, .movie = MOVIE,
             .table = TABLE, .count = mode == TOO_MANY ? 257 : 2, .index = 1};
         const float selected = mode == ZERO_VALUE ? 0.0f : -0.375f;
         memcpy(&op->bits, &selected, sizeof selected);
+        if (event == SkyrimEceCommitTickFace) {
+            SkyrimEceFaceCommit *face = (SkyrimEceFaceCommit *)op;
+            face->fields = 2;
+            face->edit[0] = (SkyrimEceCommitField){.field = 0, .index = mode == FACE_BAD_FIELD};
+            const float first = 0.625f;
+            memcpy(&face->edit[0].bits, &first, sizeof first);
+            face->edit[1] = (SkyrimEceCommitField){.field = 1, .index = 1, .bits = op->bits};
+        }
         return mode != UNSELECTED;
     }
     assert(op && op->ticket == 789 && op->index == 1 && op->actor == PLAYER);
@@ -52,6 +63,7 @@ bool skyrim_ece_nose_commit_notify(CPU *c, enum SkyrimEceCommitEvent event, uint
         assert(!edits++);
         if (mode == REFUSED) return false;
         M32(NOSE + 0x12C) = op->bits;
+        if (mode == FACE) MF32(TABLE + 0x12C) = 0.625f;
         if (mode == RESET) skyrim_ece_commit_reset(c, menu);
         if (mode == CHANGED) MF32(TABLE + 0x12C) += 1;
         if (mode == NESTED) {
@@ -127,7 +139,8 @@ void f_958290(CPU *c) {
     assert(c->r[1] == VIEW && M32(c->r[4] + 4) == 0x1102168 && M32(c->r[4] + 12) == 17);
     uint32_t top = M32(ENV + 8);
     assert(M32(top + 4) == 4 && M32(top + 8) == 0x10E7464);
-    assert(MF64(top - 6 * 16 + 8) == 0.5 && MF64(top - 14 * 16 + 8) == MF32(NOSE + 0x12C));
+    assert(MF64(top - 6 * 16 + 8) == (mode == FACE ? 0.625 : 0.5) &&
+           MF64(top - 14 * 16 + 8) == MF32(NOSE + 0x12C));
     assert(MF64(top - 2 * 16 + 8) == -1 && MF64(top - 8 * 16 + 8) == UINT32_MAX);
     ++published;
     c->r[0] = mode != UI_FAILURE; c->r[4] += 16;
@@ -163,6 +176,9 @@ static void setup(void) {
     M32(0x1B18B94) = M32(NOSE + 0x18) = LABEL; M32(TABLE + 0x18) = mode == DUPLICATE ? LABEL : LABEL + 8;
     M32(NOSE + 0x14) = 2; M32(NOSE + 0x120) = 1; MF32(NOSE) = -1; MF32(NOSE + 4) = 1;
     MF32(NOSE + 0x12C) = 0.25f; MF32(TABLE + 0x12C) = 0.5f;
+    if (mode >= FACE) {
+        M32(TABLE + 0x14) = 2; M32(TABLE + 0x120) = 0; MF32(TABLE + 4) = 1;
+    }
     M32(TABLE + 0x10) = M32(TABLE + 0x124) = UINT32_MAX; MF64(0x108E948) = 4294967296.0;
     M32(0x1B2E8E4) = PLAYER; M32(PLAYER + 0x24) = BASE; M32(BASE) = 0x10A5964;
     M32(0x10A598C) = 0x55B970; M32(BASE + 0xC) = 7;
@@ -213,6 +229,14 @@ int main(void) {
         f_A5CD90(&cpu);
         bool success = mode == ACCEPT || mode == SYNC || mode == ZERO_VALUE;
         assert(cpu.r[4] == STACK + 4 && !M32(DATA + 0x4AC) && returned == 1);
+        if (mode >= FACE) {
+            assert(ticks == 1 && edits == (unsigned)(mode != FACE_BAD_FIELD));
+            assert(failures == (unsigned)(mode != FACE));
+            assert((mode == FACE) == (frees == 1 && published == 1 && marks == 1 &&
+                                     changes == 1 && updates == 1 && end == 1));
+            if (mode != FACE) assert(!frees && !published && !marks && !changes && !updates && !end);
+            continue;
+        }
         assert(ticks == (unsigned)(mode == ACCEPT || mode >= RACE_BUSY));
         assert(edits == (unsigned)(mode == ACCEPT || mode >= REFUSED));
         assert(failures == (unsigned)(mode >= UNREADY && !success && mode != REFUSED));

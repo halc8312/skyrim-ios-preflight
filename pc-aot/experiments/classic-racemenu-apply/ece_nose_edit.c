@@ -2,6 +2,7 @@
 #include "ece_nose_edit.h"
 #include "ece_geometry_lease.h"
 #include "ece_nose_preview.h"
+#include "ece_stock_pairs.h"
 #include "ece_tri_lease_stock.h"
 #include "mod_ece_slot.h"
 #include "mod_ece_tri_host.h"
@@ -88,13 +89,34 @@ static bool change_ready(const Edit *e, EceNoseRequest *r) {
            word(e, slots, index * 4, &r->thread_data) && byte(e, r->thread_data, 0x334, 1, 0);
 }
 
-/* A live selection must already be held. The two scalar values may
+static bool describe_fields(const Edit *e, EceNoseRequest *r, bool partial) {
+    for (unsigned i = 0; i < r->fields; ++i) {
+        const SkyrimEceCommitField *f = &r->edit[i];
+        if (f->field >= SKYRIM_ECE_COMMIT_FIELDS || f->index >= r->slider_count ||
+            (i && f->field <= r->edit[i - 1].field)) return false;
+        const uint32_t d = r->sliders + f->index * SLIDER_STRIDE;
+        float shown;
+        if (!equals(e, d, 0x14, 2) || !equals(e, d, 0x120, f->field) ||
+            !field(e, r->morphs, 4 * f->field, &r->previous[i], 4) ||
+            !field(e, d, 0x12C, &shown, 4) || !field(e, d, 0, &r->minimum[i], 4) ||
+            !field(e, d, 4, &r->maximum[i], 4) ||
+            !(r->minimum[i] >= -1 && r->maximum[i] <= 1 && r->minimum[i] < r->maximum[i]) ||
+            !(shown >= r->minimum[i] && shown <= r->maximum[i]) || !isfinite(r->previous[i]) ||
+            (!partial && memcmp(&shown, &r->previous[i], sizeof shown)) ||
+            !(r->chosen[i] >= r->minimum[i] && r->chosen[i] <= r->maximum[i]))
+            return false;
+    }
+    return true;
+}
+
+/* A live selection must already be held. Menu and NPC values may
  * disagree only in a post-stock inspection for partial writes. */
 static bool describe(const Edit *e, EceNoseRequest *r, bool partial) {
     const EceNoseTarget *t = &r->target;
     const SkyrimRaceMenuScope *s = &t->scope;
     uint32_t row, rows, n, table, label;
-    if (!s->profile_generation || !s->menu_generation || !t->face || !t->count ||
+    if (!r->fields || r->fields > SKYRIM_ECE_COMMIT_FIELDS ||
+        !s->profile_generation || !s->menu_generation || !t->face || !t->count ||
         t->count > ECE_HEAD_PART_LIMIT || !t->up || !t->down || t->up == t->down ||
         !equals(e, PLAYER, 0, s->actor) || !equals(e, s->actor, 0, PLAYER_TABLE) ||
         !equals(e, PLAYER_TABLE, 0x184, GET_FACE) || !equals(e, s->actor, 0x24, s->base) ||
@@ -114,17 +136,11 @@ static bool describe(const Edit *e, EceNoseRequest *r, bool partial) {
     r->row = rows + row * ROW_STRIDE;
     r->sliders = table;
     r->slider_count = n;
-    r->descriptor = table + t->index * SLIDER_STRIDE;
-    const uint32_t d = r->descriptor;
-    float shown;
+    const uint32_t d = table + t->index * SLIDER_STRIDE;
     if (!word(e, NAME, 0, &label) || !label || !equals(e, d, 0x18, label) ||
         !equals(e, d, 0x14, 2) || !equals(e, d, 0x120, 1) ||
         !word(e, s->base, 0x15C, &r->morphs) || r->morphs == DEFAULT_MORPHS ||
-        !field(e, r->morphs, 4, &r->previous, 4) || !field(e, d, 0x12C, &shown, 4) ||
-        !field(e, d, 0, &r->minimum, 4) || !field(e, d, 4, &r->maximum, 4) ||
-        !isfinite(shown) || !isfinite(r->previous) || (!partial && memcmp(&shown, &r->previous, 4)) ||
-        !(r->minimum >= -1 && r->maximum <= 1 && r->minimum < r->maximum) ||
-        shown < r->minimum || shown > r->maximum ||
+        !describe_fields(e, r, partial) ||
         !field(e, t->list, 0, r->parts, 4 * t->count)) return false;
     return change_ready(e, r) && live(e);
 }
@@ -134,7 +150,7 @@ static bool describe(const Edit *e, EceNoseRequest *r, bool partial) {
  * that could reacquire game locks. */
 static bool matches(const Edit *e, const float *expected, bool locked) {
     const EceNoseRequest *old = &e->request;
-    EceNoseRequest now = {.target = old->target};
+    EceNoseRequest now = *old;
     if (!live(e) || (!locked && !e->ops.current(e->context, &now.target))) return false;
     const EceNoseTarget *a = &old->target, *b = &now.target;
     return a->scope.profile_generation == b->scope.profile_generation &&
@@ -143,12 +159,13 @@ static bool matches(const Edit *e, const float *expected, bool locked) {
            a->face == b->face && a->list == b->list && a->count == b->count && a->index == b->index &&
            a->down == b->down && a->up == b->up && describe(e, &now, !expected) && old->race == now.race &&
            old->row == now.row && old->sliders == now.sliders && old->slider_count == now.slider_count &&
-           old->descriptor == now.descriptor && old->morphs == now.morphs &&
+           old->morphs == now.morphs &&
            old->save_service == now.save_service && old->change_map == now.change_map &&
            old->teb == now.teb && old->thread_data == now.thread_data &&
-           old->minimum == now.minimum && old->maximum == now.maximum &&
+           !memcmp(old->minimum, now.minimum, old->fields * sizeof(float)) &&
+           !memcmp(old->maximum, now.maximum, old->fields * sizeof(float)) &&
            !memcmp(old->parts, now.parts, 4 * b->count) &&
-           (!expected || !memcmp(&now.previous, expected, 4));
+           (!expected || !memcmp(now.previous, expected, old->fields * sizeof(float)));
 }
 
 /* The adapter already checked the current CPU, stack bounds and service.
@@ -206,15 +223,30 @@ static void leave(void) {
     atomic_flag_clear(&editing);
 }
 
-bool ece_nose_edit_prepare(EceNoseRequest *request, const EceNoseOwnerOps *ops, void *context,
-                           const char *slot, size_t length) {
+static bool prepare(EceNoseRequest *request, const EceNoseOwnerOps *ops, void *context,
+                    const SkyrimEceFaceCommit *face, float nose) {
     CPU *cpu = rt_current_cpu();
-    if (!request || request->pending || !cpu || !ops || !ops->read || !ops->current || !enter()) return false;
+    if (!request || request->pending || !cpu || !ops || !ops->read || !ops->current ||
+        (face && (ops->writable || !face->fields || face->fields > SKYRIM_ECE_COMMIT_FIELDS)) ||
+        !enter()) return false;
     Edit e = {.cpu = cpu, .memory = MEM, .ops = *ops, .context = context};
-    EceNoseRequest r = {0};
-    const bool ok = skyrim_ece_slot_stock_nose_height(slot, length, &r.chosen) == SKYRIM_ECE_SLOT_OK &&
-                    live(&e) && e.ops.current(e.context, &r.target) && describe(&e, &r, false) &&
-                    r.chosen >= r.minimum && r.chosen <= r.maximum;
+    EceNoseRequest r = {.fields = face ? face->fields : 1, .face = face != NULL};
+    bool ok = live(&e) && e.ops.current(e.context, &r.target);
+    if (face) {
+        memcpy(r.edit, face->edit, r.fields * sizeof *r.edit);
+        for (unsigned i = 0; i < r.fields; ++i) memcpy(&r.chosen[i], &r.edit[i].bits, sizeof(float));
+    } else {
+        r.edit[0] = (SkyrimEceCommitField){.field = 1, .index = r.target.index};
+        r.chosen[0] = nose;
+    }
+    ok = ok && describe(&e, &r, false);
+    if (ok && face) {
+        ok = r.target.scope.actor == face->anchor.actor && r.target.scope.base == face->anchor.base &&
+             r.target.index == face->anchor.index && r.sliders == face->anchor.table &&
+             r.slider_count == face->anchor.count;
+        for (unsigned i = 0; ok && i < r.fields; ++i)
+            if (r.chosen[i] == r.previous[i] && memcmp(&r.chosen[i], &r.previous[i], sizeof(float))) ok = false;
+    }
     if (ok) {
         r.owner = cpu;
         r.recovery = ops->writable != NULL;
@@ -223,6 +255,18 @@ bool ece_nose_edit_prepare(EceNoseRequest *request, const EceNoseOwnerOps *ops, 
     }
     leave();
     return ok;
+}
+
+bool ece_nose_edit_prepare(EceNoseRequest *request, const EceNoseOwnerOps *ops, void *context,
+                           const char *slot, size_t length) {
+    float nose;
+    return skyrim_ece_slot_stock_nose_height(slot, length, &nose) == SKYRIM_ECE_SLOT_OK &&
+           prepare(request, ops, context, NULL, nose);
+}
+
+bool ece_stock_edit_prepare(EceNoseRequest *request, const EceNoseOwnerOps *ops, void *context,
+                            const SkyrimEceFaceCommit *face) {
+    return face && prepare(request, ops, context, face, 0);
 }
 
 static bool read_held(void *ctx, uint32_t address, void *out, size_t size) {
@@ -252,7 +296,10 @@ static bool source(void *ctx, const EceHeadPart *p, uint32_t entry, uint32_t tri
     return true;
 }
 
-enum { MAX_RANGES = 3 + 6 * ECE_HEAD_PART_LIMIT, MAX_CHECKED_BYTES = 256 * 1024 };
+enum {
+    MAX_RANGES = 3 + (2 + 4 * SKYRIM_ECE_COMMIT_FIELDS) * ECE_HEAD_PART_LIMIT,
+    MAX_CHECKED_BYTES = 512 * 1024
+};
 
 /* Within a checked region only [first, first + length) is a possible
  * destination. Everything else must remain byte-identical. */
@@ -265,13 +312,23 @@ typedef struct {
     Range ranges[MAX_RANGES];
     unsigned count, head;
     size_t bytes, npc, shown, extra[ECE_HEAD_PART_LIMIT];
+    EceSignedRecord signs[ECE_HEAD_PART_LIMIT][SKYRIM_ECE_COMMIT_FIELDS][2];
     uint8_t *before, *removed, *expected, *actual;
 } Plan;
+
+static size_t npc_offset(const Plan *p, const EceNoseRequest *r, unsigned i) {
+    return p->npc + 4 * r->edit[i].field;
+}
+
+static size_t menu_offset(const Plan *p, const EceNoseRequest *r, unsigned i) {
+    return p->shown + r->edit[i].index * SLIDER_STRIDE + 0x12C;
+}
 
 static bool track(Plan *p, uint32_t address, unsigned size, unsigned first, unsigned length) {
     if (!size || address < 0x10000 || (address & 3) || (uint64_t)address + size > GUEST_VA_END ||
         first > size || length > size - first || p->count >= MAX_RANGES ||
-        size > MAX_CHECKED_BYTES - p->bytes) return false;
+        size > MAX_CHECKED_BYTES - p->bytes || ((size + 3u) & ~3u) > MAX_CHECKED_BYTES - p->bytes)
+        return false;
     for (unsigned i = 0; i < p->count; ++i) {
         const Range *r = &p->ranges[i];
         if ((length || r->length) && address < r->address + r->size && r->address < address + size)
@@ -296,11 +353,14 @@ static bool plan(Edit *e, const EceTriLeaseSet *set, Plan *p) {
     const EceGeometryLease *g = &update.geometry;
     if (!set->count || set->count > ECE_HEAD_PART_LIMIT || set->count != g->layout.count ||
         g->model_count < set->count || !track(p, r->row, ROW_STRIDE, 0, 0)) return false;
-    p->npc = p->bytes + 4;
-    if (!track(p, r->morphs, MORPH_BYTES, 4, 4)) return false;
+    p->npc = p->bytes;
+    if (!track(p, r->morphs, MORPH_BYTES, r->face ? 0 : 4, r->face ? MORPH_BYTES : 4)) return false;
     unsigned value = r->target.index * SLIDER_STRIDE + 0x12C;
-    p->shown = p->bytes + value;
-    if (!track(p, r->sliders, r->slider_count * SLIDER_STRIDE, value, 4)) return false;
+    const unsigned table_size = r->slider_count * SLIDER_STRIDE;
+    p->shown = p->bytes;
+    if (!track(p, r->sliders, table_size, r->face ? 0 : value, r->face ? table_size : 4)) return false;
+    EceStockPair pairs[SKYRIM_ECE_COMMIT_FIELDS];
+    if (r->face && !ece_stock_pairs_read(read_held, e, r->edit, r->fields, pairs)) return false;
     unsigned total = 0;
     p->head = set->count;
     for (unsigned i = 0; i < set->count; ++i) {
@@ -319,16 +379,32 @@ static bool plan(Edit *e, const EceTriLeaseSet *set, Plan *p) {
                 l->source.down_index != 12 || l->source.up_index != 13) return false;
             p->head = i;
         }
-        if (!m->extra && !m->extra_positions && l->source.without_nose) continue;
+        EceSignedRecord (*signs)[2] = p->signs[i];
+        if (r->face) {
+            if (!ece_stock_part_records(read_held, e, l, pairs, r->fields, signs)) return false;
+        } else {
+            EceSignState state = l->source.without_nose ? ECE_SIGN_VERIFIED_ABSENT : ECE_SIGN_PRESENT;
+            signs[0][0] = (EceSignedRecord){state, l->down};
+            signs[0][1] = (EceSignedRecord){state, l->up};
+        }
+        bool moves = false;
+        for (unsigned j = 0; j < r->fields; ++j) {
+            if (i == p->head && (!signs[j][0].address || !signs[j][1].address)) return false;
+            if (r->chosen[j] == r->previous[j]) continue;
+            for (unsigned k = 0; k < 2; ++k) {
+                if (!signs[j][k].address) continue;
+                if (!track_record(e, p, signs[j][k].address, n)) return false;
+                moves = true;
+            }
+        }
+        if (!m->extra && !m->extra_positions && !moves) continue;
         p->extra[i] = p->bytes;
         if (!m->extra || m->extra_vertices != n || m->extra_capacity < n ||
             m->extra_capacity > MAX_TOTAL_VERTICES ||
-            !track(p, m->extra_positions, m->extra_capacity * 12, 0, l->source.without_nose ? 0 : n * 12))
+            !track(p, m->extra_positions, m->extra_capacity * 12, 0, moves ? n * 12 : 0))
             return false;
         for (unsigned j = 0; j < i; ++j)
             if (m->extra == g->models[j].extra) return false;
-        if (!l->source.without_nose &&
-            (!track_record(e, p, l->down, n) || !track_record(e, p, l->up, n))) return false;
     }
     return p->head != set->count;
 }
@@ -351,7 +427,7 @@ static bool unlock(Edit *e) {
 
 static bool snapshot(Edit *e, const Plan *p, uint8_t *out) {
     if (!ece_geometry_lock(&update.geometry)) return false;
-    bool ok = matches(e, &e->request.previous, true) && sample(e, p, out);
+    bool ok = matches(e, e->request.previous, true) && sample(e, p, out);
     return unlock(e) && ok;
 }
 
@@ -369,26 +445,33 @@ static bool saved_bytes(void *ctx, uint32_t address, void *out, size_t size) {
 }
 
 static bool predict(const EceNoseRequest *r, const EceTriLeaseSet *set, Plan *p) {
-    if (memcmp(p->before + p->npc, &r->previous, 4) ||
-        memcmp(p->before + p->shown, &r->previous, 4)) return false;
-    memcpy(p->removed, p->before, p->bytes);
     memcpy(p->expected, p->before, p->bytes);
-    memcpy(p->expected + p->npc, &r->chosen, 4);
-    memcpy(p->expected + p->shown, &r->chosen, 4);
-    const bool crossing = (r->previous < 0 && r->chosen > 0) || (r->previous > 0 && r->chosen < 0);
-    for (unsigned i = 0; i < set->count; ++i) {
-        const EceTriLease *l = &set->leases[i];
-        if (!p->extra[i]) continue;
-        float *final = (float *)(p->expected + p->extra[i]);
-        float *removed = (float *)(p->removed + p->extra[i]);
-        if (!ece_nose_preview(saved_bytes, p, l->down, l->up, l->part.vertices,
-                              r->previous, r->chosen, final) ||
-            (crossing && !ece_nose_preview(saved_bytes, p, l->down, l->up, l->part.vertices,
-                                          r->previous, 0, removed))) return false;
+    if (p->removed) memcpy(p->removed, p->before, p->bytes);
+    for (unsigned j = 0; j < r->fields; ++j) {
+        const size_t npc = npc_offset(p, r, j), shown = menu_offset(p, r, j);
+        const float before = r->previous[j], chosen = r->chosen[j];
+        if (memcmp(p->before + npc, &before, 4) || memcmp(p->before + shown, &before, 4)) return false;
+        if (before == chosen) continue;
+        memcpy(p->expected + npc, &chosen, 4);
+        memcpy(p->expected + shown, &chosen, 4);
+        const bool crossing = (before < 0 && chosen > 0) || (before > 0 && chosen < 0);
+        for (unsigned i = 0; i < set->count; ++i) {
+            if (!p->extra[i]) continue;
+            const unsigned vertices = set->leases[i].part.vertices;
+            const EceSignedRecord *signs = p->signs[i][j];
+            float *final = (float *)(p->expected + p->extra[i]);
+            if (!ece_signed_pair_preview(saved_bytes, p, signs[0], signs[1], vertices, before, chosen, final) ||
+                (p->removed && crossing &&
+                 !ece_signed_pair_preview(saved_bytes, p, signs[0], signs[1], vertices, before, 0.0f,
+                                          (float *)(p->removed + p->extra[i]))))
+                return false;
+        }
     }
-    /* Refuse silent scalar-only edits, including the stock deadband. */
-    size_t head = p->extra[p->head];
-    return memcmp(p->expected + head, p->before + head, set->leases[p->head].part.vertices * 12u) != 0;
+    /* The original nose trial requires a visible displacement. Batch
+     * playback also accepts stock's scalar-only updates within its deadband. */
+    const size_t head = p->extra[p->head];
+    return head && (r->face ||
+        memcmp(p->expected + head, p->before + head, set->leases[p->head].part.vertices * 12u));
 }
 
 /* This is an exact restore, never a second slider invocation or an
@@ -397,8 +480,9 @@ static bool predict(const EceNoseRequest *r, const EceTriLeaseSet *set, Plan *p)
  * scalar. The temporary zero on crossing exists only on the stack. */
 static bool restore_locked(Edit *e, Plan *p) {
     if (!e->request.recovery || !e->ops.writable) return false;
-    if (!memcmp(p->actual + p->npc, p->before + p->npc, 4) &&
-        memcmp(p->actual + p->shown, p->before + p->shown, 4)) return false;
+    const size_t npc = npc_offset(p, &e->request, 0), shown = menu_offset(p, &e->request, 0);
+    if (!memcmp(p->actual + npc, p->before + npc, 4) &&
+        memcmp(p->actual + shown, p->before + shown, 4)) return false;
     for (unsigned i = 0; i < p->count; ++i) {
         const Range *r = &p->ranges[i];
         size_t begin = r->offset, first = begin + r->first, end = first + r->length;
@@ -421,7 +505,7 @@ static bool restore_locked(Edit *e, Plan *p) {
         if (r->length && memcmp(p->before + first, p->actual + first, r->length))
             memcpy(e->memory + r->address + r->first, p->before + first, r->length);
     }
-    return matches(e, &e->request.previous, true) && sample(e, p, p->actual) &&
+    return matches(e, e->request.previous, true) && sample(e, p, p->actual) &&
            !memcmp(p->actual, p->before, p->bytes);
 }
 
@@ -435,49 +519,62 @@ static bool postflight(Edit *e, const EceTriLeaseSet *set, Plan *p) {
         e->restored = ok;
     }
     if (!unlock(e) || !ok) return false;
-    const float *expected = e->restored ? &e->request.previous : &e->request.chosen;
+    const float *expected = e->restored ? e->request.previous : e->request.chosen;
     return current(e, expected) && ece_geometry_current(&update.geometry) && live(e);
 }
 
 static bool adjust(Edit *e, const EceTriLeaseSet *set, Plan *p) {
     const EceNoseRequest *r = &e->request;
     if (!snapshot(e, p, p->before) || !predict(r, set, p) ||
-        !current(e, &r->previous) || !ece_tri_lease_recheck(set) ||
+        !current(e, r->previous) || !ece_tri_lease_recheck(set) ||
         !snapshot(e, p, p->actual) || memcmp(p->before, p->actual, p->bytes) ||
-        !matches(e, &r->previous, false) || !ece_tri_stock_current(e->cpu) || !live(e)) return false;
+        !matches(e, r->previous, false) || !ece_tri_stock_current(e->cpu) || !live(e)) return false;
 
-    /* Only stock applies the edit. Its blocking manager and resource
-     * lookups must not run underneath the ordered CPU write locks. */
-    uint32_t args[] = {0, r->target.index};
-    memcpy(&args[0], &r->chosen, 4);
-    const CPU saved = *e->cpu;
-    e->cpu->r[1] = r->target.scope.menu;
-    e->ran = true;
-    rt_invoke(e->cpu, SET_SLIDER, 2, args);
-    *e->cpu = saved;
+    /* Only stock applies the edit. Its resource lookups must be outside
+     * the ordered CPU write locks. Stop on the first stale or partial store. */
+    float progress[SKYRIM_ECE_COMMIT_FIELDS];
+    memcpy(progress, r->previous, r->fields * sizeof(float));
+    for (unsigned i = 0; i < r->fields; ++i) {
+        if (r->chosen[i] == r->previous[i]) continue;
+        uint32_t args[] = {0, r->edit[i].index};
+        memcpy(&args[0], &r->chosen[i], 4);
+        const CPU saved = *e->cpu;
+        e->cpu->r[1] = r->target.scope.menu;
+        e->ran = true;
+        rt_invoke(e->cpu, SET_SLIDER, 2, args);
+        *e->cpu = saved;
+        progress[i] = r->chosen[i];
+        if (r->face && !matches(e, progress, false)) return false;
+    }
     return postflight(e, set, p);
 }
 
 static bool inspect(void *ctx, const EceTriLeaseSet *set) {
     Edit *e = ctx;
-    Plan p = {0};
-    if (!live(e) || !plan(e, set, &p)) return false;
-    p.before = calloc(4, p.bytes);
-    if (!p.before) return false;
-    p.removed = p.before + p.bytes;
-    p.expected = p.removed + p.bytes;
-    p.actual = p.expected + p.bytes;
-    bool ok = adjust(e, set, &p);
-    free(p.before);
+    if (!live(e)) return false;
+    Plan *p = calloc(1, sizeof *p);
+    if (!p) return false;
+    bool ok = plan(e, set, p);
+    const bool recovery = e->request.recovery;
+    if (ok) p->before = calloc(recovery ? 4 : 3, p->bytes);
+    if (p->before) {
+        p->expected = p->before + p->bytes;
+        p->actual = p->expected + p->bytes;
+        if (recovery) p->removed = p->actual + p->bytes;
+        ok = adjust(e, set, p);
+    } else ok = false;
+    free(p->before);
+    free(p);
     return ok;
 }
 
 static EceNoseEditResult run(Edit *e) {
     const EceNoseRequest *r = &e->request;
     const EceNoseTarget *t = &r->target;
-    if (!isfinite(r->chosen) || !matches(e, &r->previous, false) || r->chosen < r->minimum ||
-        r->chosen > r->maximum) return ECE_EDIT_REFUSED;
-    if (r->chosen == r->previous) return ECE_EDIT_UNCHANGED;
+    if (!matches(e, r->previous, false)) return ECE_EDIT_REFUSED;
+    bool changed = false;
+    for (unsigned i = 0; i < r->fields; ++i) changed |= r->chosen[i] != r->previous[i];
+    if (!changed) return ECE_EDIT_UNCHANGED;
     if (!ece_geometry_acquire(&update.geometry, e->cpu, t->face, t->list, t->count,
                               e->ops.read, e->context)) return ECE_EDIT_REFUSED;
     bool ok = false, released = false;
