@@ -532,6 +532,10 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [[self findRow:arabic ? @"ميزات التعديلات" : @"MODの機能"] tap];
     XCUIElement *feature = self.app.cells[@"mod-ece-preview"];
     XCTAssertTrue([feature waitForExistenceWithTimeout:8]);
+    NSString *subtitle = arabic
+        ? @"اطّلع على الخانات المحفوظة والإعدادات المسبقة المرفقة. تعرض صفحة التفاصيل الخيارات المتاحة للملف الشخصي المحدد."
+        : @"保存したスロットや同梱プリセットを確認できます。選択中のプロファイルで使える操作は詳細画面に表示されます。";
+    XCTAssertTrue(feature.staticTexts[subtitle].exists || [feature.label containsString:subtitle]);
     [feature tap];
 }
 
