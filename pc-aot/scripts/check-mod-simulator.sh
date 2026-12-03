@@ -96,6 +96,9 @@ elif sys.argv[4] == "native-menu":
     required = {"native-menu-compact"}
 elif sys.argv[4] == "ece-presets":
     required = ece | {"ece-bundled-arabic", "ece-bundled-japanese"}
+    if os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1":
+        required.update({"ece-parameters-japanese", "ece-parameters-arabic",
+                         "ece-edited-numbered-copy", "ece-preset-from-save"})
 elif sys.argv[4] == "enb-preset":
     required = {"enb-preset-archive", "enb-preset-folder", "enb-preset-restart"}
 elif os.environ.get("SKYRIM_IOS_SKSE_DLL_PROBE") == "1":

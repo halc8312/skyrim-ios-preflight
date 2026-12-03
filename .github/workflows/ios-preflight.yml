@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       ece_screens:
-        description: Check read-only ECE preset screens in Arabic and Japanese on the simulator
+        description: Check ECE preset editing, save export and trial screens in Arabic and Japanese
         type: boolean
         default: false
       ece_sdk:
@@ -322,6 +322,11 @@ jobs:
               -fobjc-arc -fmodules -O2 -Wall -Werror -I "$core" -I ios/runtime-port \
               -c "$src" -o "$RUNNER_TEMP/$(basename "$src" .m).o"
           done
+          # The standard SKSE-enabled app includes the editor without the
+          # Classic Lab guest hooks. Check its MOD settings entry points too.
+          xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+            -fobjc-arc -fmodules -DSKYRIM_IOS_CLASSIC_SKSE=1 -I ios/runtime-port -I ios/private-abi \
+            -I experiments/skse-cosave -fsyntax-only ios/runtime-port/mod_manager.m
           CC=clang PYTHONPATH="tests:$core" python3 -B -m unittest -v \
             test_mod_ece_part test_mod_ece_profile test_mod_ece_request test_mod_ece_live test_mod_ece_face_preview test_mod_ece_save_slot test_ece_tri_lease test_ece_nose_edit test_ui_language \
             test_ece_nose_length test_ece_face_displacement test_ece_stock_part_preview test_ece_extra_preview test_ece_slot_vertices test_ece_ess_face
