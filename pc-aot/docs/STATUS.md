@@ -20,6 +20,10 @@ ECEの頂点編集は、同梱の `ygNordpreset2.slot` と、それが対象と�
 
 所有者の入力を用いたPCの関連試験は124件中121件合格、失敗0件。PCで未実行だったFoundationの3件はMacで合格した。[Apple SDKとECE画面の検査](https://github.com/halc8312/skyrim-ios-preflight/actions/runs/47002936077/job/143900226584)では、iPhoneOS arm64向けにCを16ファイルコンパイルした。Macの公開試験は合計69件中47件合格、22件スキップ。実物のゲームとMODを公開ランナーへ送っていない。iPhone 17 Pro Max相当のシミュレーターで、日本語・アラビア語の一覧と詳細、試験プロファイルの作成、確認・取消、失敗後の復帰が通った。
 
+[初回の全体検査](https://github.com/halc8312/skyrim-ios-preflight/actions/runs/46998120548/job/143882999615)は、ENB試験が設定の画面外にある行を探している間に時間切れになった。テストの開始位置を実際のMOD欄に合わせ、行の選択・取り込み・再起動・保存内容の検査を維持した。[配布候補の全体検査](https://github.com/halc8312/skyrim-ios-preflight/actions/runs/47003511567/job/143902297849)は合格。iPhone向けリンク、翻訳機能、ENBの入れ直しを含む3件の画面試験が通った。
+
+本人用のClassic Lab 59は `155c4a99` のホストと所有者のゲストを使って非公開で署名した。Tailscale経由の配布ファイルが元の署名済みIPAと一致することを確認。通常版58・友人用の配布物・mainは変更していない。ゲームデータやECEの配布物をIPAに同梱していない。実機インストール、顔の変化と保存後の保持は未確認。
+
 実機の画面に出た顔や、ゲーム内セーブを再ロードした後の比較は未確認。追加スライダー、頂点編集、ygNord、任意のWindows DLLの実行を有効にする変更はない。
 
 **2026-12-02　Enhanced Character Edit 1.59の同梱プリセットと鼻の高さ**
