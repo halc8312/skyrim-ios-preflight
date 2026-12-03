@@ -389,6 +389,13 @@ An unchanged value can match. Exit 1 means absent data or a different value.
 Exit 2 means invalid, unsupported or unavailable input. Use saves from the same
 character yourself. The tool cannot establish their shared history.
 
+Use `--preset SELECTED.slot` in place of `--expected` to compare the
+Nose Height to the original preset without transcribing a rounded number
+from the screen. The checker reads that single local file and uses the
+legacy scale or version 2 rule in effect at the Nose Height row. It
+checks all ten supplied presets against the app reader in the owner
+test. It prints neither the preset's contents nor a file path.
+
 The file table and NPC change-form layout were checked against the
 [FallrimTools LE reader](https://github.com/mdfairch/FallrimTools/blob/61bb57d895f023617cb55045a4907849fd1ff566/src/main/java/resaver/ess/ChangeFormNPC.java)
 and the fixed game. The parser only accepts classic version 9, form 74, player

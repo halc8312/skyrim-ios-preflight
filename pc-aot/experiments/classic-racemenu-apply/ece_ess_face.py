@@ -7,10 +7,12 @@ not a save repairer or proof that two saves belong to the same character.
 # SPDX-License-Identifier: GPL-3.0-only
 import argparse
 from dataclasses import dataclass, field
+from decimal import Decimal
 import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 import struct
 import zlib
@@ -204,7 +206,7 @@ def inspect(data):
     return player or Face("player-not-recorded")
 
 
-def read_save(path):
+def _read_selected(path, limit):
     """Read one explicitly named regular file. Do not follow the leaf symlink."""
     try:
         p = Path(path)
@@ -213,7 +215,7 @@ def read_save(path):
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(p, flags), "rb") as f:
             a = os.fstat(f.fileno())
-            if not stat.S_ISREG(a.st_mode) or a.st_size > MAX_SAVE:
+            if not stat.S_ISREG(a.st_mode) or a.st_size > limit:
                 raise Invalid("invalid file or excessive size")
             data = f.read(a.st_size + 1)
             b = os.fstat(f.fileno())
@@ -221,7 +223,61 @@ def read_save(path):
                 raise Invalid("file changed during inspection")
     except OSError:
         raise Invalid("file unavailable") from None
-    return inspect(data)
+    return data
+
+
+def read_save(path):
+    return inspect(_read_selected(path, MAX_SAVE))
+
+
+SLOT_LIMIT = 1024 * 1024
+_SLOT_ROW = re.compile(rb"([+-]?)([0-9]+)[ \t]*,[ \t]*([+-]?[0-9]+(?:\.[0-9]+)?)")
+
+
+def preset_height(data):
+    """Use the ECE 1.59 default human preset's ID 12. Return no other data."""
+    if not data or len(data) > SLOT_LIMIT or b"\0" in data:
+        raise Invalid("invalid preset length or content")
+    header = pairs = version2 = False
+    found = None
+    for raw in data.removeprefix(b"\xef\xbb\xbf").split(b"\n"):
+        if len(raw) > 1024:
+            raise Invalid("preset line exceeds limit")
+        row = raw.lstrip(b" \t").rstrip(b" \t\r")
+        if not row:
+            continue
+        if not header:
+            if row != b"# CharacterMakingExtender face data":
+                raise Invalid("invalid preset header")
+            header = True
+            continue
+        if row.startswith(b"#"):
+            if row.startswith(b"# version:"):
+                if row != b"# version: 2.0":
+                    raise Invalid("unsupported preset version")
+                version2 = True
+            elif row == b"# 'uniqueID, value' pair":
+                if pairs:
+                    raise Invalid("duplicate preset section")
+                pairs = True
+            continue
+        m = _SLOT_ROW.fullmatch(row)
+        if not pairs or not m or len(m[3]) > 64 or int(m[2]) > 0xffffffff:
+            raise Invalid("invalid preset row")
+        if m[1] == b"-" or int(m[2]) != 12:
+            continue
+        if found is not None or len(m[3].partition(b".")[2]) > 6:
+            raise Invalid("ambiguous or unsupported Nose Height")
+        v = Decimal(m[3].decode("ascii"))
+        if abs(v) > 1_000_000:
+            raise Invalid("invalid preset Nose Height")
+        if not version2:
+            v *= Decimal("1.5")
+        # Decimal preserves the sign of zero. The original writes a binary32.
+        found = float(min(Decimal(1), max(Decimal(-1), v)))
+    if found is None:
+        raise Invalid("no Nose Height in preset")
+    return found
 
 
 def compare(before, after, expected=None):
@@ -241,10 +297,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("before")
     ap.add_argument("after")
-    ap.add_argument("--expected", type=float, help="optional expected normalized Nose Height")
+    target = ap.add_mutually_exclusive_group()
+    target.add_argument("--expected", type=float, help="optional expected normalized Nose Height")
+    target.add_argument("--preset", help="read the expected Nose Height from the actual ECE 1.59 slot")
     args = ap.parse_args()
     try:
-        output = compare(read_save(args.before), read_save(args.after), args.expected)
+        expected = preset_height(_read_selected(args.preset, SLOT_LIMIT)) if args.preset else args.expected
+        output = compare(read_save(args.before), read_save(args.after), expected)
     except Invalid as error:
         print(json.dumps({"error": str(error)}))
         return 2
