@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "ece_slot_vertices.h"
 
+#include <math.h>
 #include <string.h>
 
 enum { VERTEX_ID_BASE = 10000, LINE_LIMIT = 1024 };
@@ -128,5 +129,46 @@ EceVertexStatus ece_slot_vertices(const char *slot, size_t size, EceSlotVertices
             if (v.offset[i].present) return ECE_VERTEX_MALFORMED;
     }
     *out = v;
+    return ECE_VERTEX_OK;
+}
+
+static bool overlaps(const void *a, size_t na, const void *b, size_t nb) {
+    uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
+    return x <= y ? y-x < na : x-y < nb;
+}
+
+EceVertexStatus ece_slot_vertex_preview(const char *slot, size_t slot_size, EceVertexModel model,
+                                       const float *base, size_t components,
+                                       float *out, size_t capacity, uint16_t *moved) {
+    if (model != ECE_VERTEX_MODEL_MALE && model != ECE_VERTEX_MODEL_FEMALE) return ECE_VERTEX_UNSUPPORTED;
+    if (!slot || !slot_size || !base || !out || !moved || components != 3u * (unsigned)model ||
+        capacity < components) return ECE_VERTEX_MALFORMED;
+    if (slot_size > ECE_VERTEX_SLOT_LIMIT) return ECE_VERTEX_TOO_LARGE;
+    size_t bytes = components * sizeof(*out);
+    if (overlaps(base, bytes, out, bytes) || overlaps(base, bytes, moved, sizeof *moved) ||
+        overlaps(slot, slot_size, out, bytes) || overlaps(slot, slot_size, moved, sizeof *moved) ||
+        overlaps(out, bytes, moved, sizeof *moved)) return ECE_VERTEX_MALFORMED;
+    EceSlotVertices edits;
+    EceVertexStatus status = ece_slot_vertices(slot, slot_size, &edits);
+    if (status != ECE_VERTEX_OK) return status;
+    if (edits.vertex_num != (unsigned)model) return ECE_VERTEX_MODEL_MISMATCH;
+    for (size_t i = 0; i < components; ++i)
+        if (!isfinite(base[i])) return ECE_VERTEX_MALFORMED;
+    /* Slot validation enforces IDs for the authenticated model. A file
+     * includes at most 898 distinct offsets, each within [-1.27,+1.27].
+     * After this point there is no failing operation. Copy first to keep
+     * exact original bits on zero or absent offsets, including signed zero. */
+    memcpy(out, base, bytes);
+    uint16_t changed = 0;
+    for (unsigned i = 0; i < ECE_VERTEX_IDS; ++i) {
+        EceVertexOffset edit = edits.offset[i];
+        if (!edit.present) continue;
+        const int delta[3] = {edit.x, edit.y, edit.z};
+        for (unsigned k = 0; k < 3; ++k) {
+            if (delta[k]) out[3*i+k] = (float)((double)base[3*i+k] + delta[k] / 100.0);
+        }
+        if (memcmp(base + 3*i, out + 3*i, 3 * sizeof(*out))) ++changed;
+    }
+    *moved = changed;
     return ECE_VERTEX_OK;
 }

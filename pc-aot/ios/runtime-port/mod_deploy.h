@@ -49,6 +49,10 @@ int skyrim_mod_stage_racemenu_preset(const char *source, const char *name, const
  * after the attempt. The original file chosen by the user is never linked.
  * slot receives the valid filename's number, or 0 for an unrecognized name. */
 int skyrim_mod_publish_ece_slot(int profile, const char *staged, const char *name, unsigned *slot);
+/* Save a finished app-owned copy in the first free numbered slot. Existing
+ * slots always win, including concurrent publications. ENOSPC if full.
+ * slot receives the published number on success or zero on failure. */
+int skyrim_mod_publish_ece_copy(int profile, const char *staged, unsigned *slot);
 /* Read-only lookups relative to an open profile directory. Return 0 or an
  * errno code, including ENOENT for missing folders, EOVERFLOW for too many
  * entries. Listing reports names only (slot 1 is bit 0), not their safety. */

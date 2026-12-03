@@ -129,6 +129,24 @@ int main(int argc, char **argv) {
         printf("ece-slot %d %u\n", status, slot);
         return 0;
     }
+    if (!strcmp(argv[1], "ece-copy") && (argc == 4 || argc == 5)) {
+        int profile = open(argv[3], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (profile < 0) return 2;
+        if (argc == 5) {
+            char start;
+            puts("ready");
+            fflush(stdout);
+            if (strcmp(argv[4], "--wait") || read(STDIN_FILENO, &start, 1) != 1 || start != 'x') {
+                close(profile);
+                return 2;
+            }
+        }
+        unsigned slot = 83;
+        int status = skyrim_mod_publish_ece_copy(profile, argv[2], &slot);
+        close(profile);
+        printf("ece-copy %d %u\n", status, slot);
+        return 0;
+    }
     if (!strcmp(argv[1], "ece-bundled-name") && argc == 3) {
         const char *name = skyrim_mod_ece_bundled_name((unsigned)strtoul(argv[2], NULL, 10));
         if (name) puts(name);

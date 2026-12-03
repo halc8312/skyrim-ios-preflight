@@ -142,19 +142,22 @@ static unsigned moved(void) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 2 || (argc == 3 && !strcmp(argv[2], "--dense-xyz")));
 #ifdef _WIN32
     assert(_setmode(_fileno(stdin), _O_BINARY) != -1);
+    if (argc == 3) assert(_setmode(_fileno(stdout), _O_BINARY) != -1);
 #endif
     compressed = atoi(argv[1]) != 0;
     MEM = calloc(1, EXTENT); assert(MEM);
     SkyrimEceStockFace face = read_part();
-    for (unsigned i = 0; i < FIELDS; ++i) {
-        bind_field(i);
-        reset_shape(); adjust(-1); printf("%u ", moved());
-        reset_shape(); adjust(1); printf("%u ", moved());
-        adjust(0.375f); adjust(-0.625f); adjust(0.75f); adjust(0.75f); adjust(0);
-        adjust(-0.01f); adjust(0.005f); adjust(0);
+    if (argc == 2) {
+        for (unsigned i = 0; i < FIELDS; ++i) {
+            bind_field(i);
+            reset_shape(); adjust(-1); printf("%u ", moved());
+            reset_shape(); adjust(1); printf("%u ", moved());
+            adjust(0.375f); adjust(-0.625f); adjust(0.75f); adjust(0.75f); adjust(0);
+            adjust(-0.01f); adjust(0.005f); adjust(0);
+        }
     }
     /* Exercise only the 18 stock rows of the owned Nord preset in index
      * order. The fixture's transfer checks all 23 words after stock save
@@ -165,7 +168,9 @@ int main(int argc, char **argv) {
         adjust(face.value[i]);
     }
     assert(saved_nose_height(BASE, finish_face_update()) == face.value[1]);
-    printf("%u\n", moved());
+    if (argc == 3) {
+        assert(!compressed && fwrite(MEM + POSITIONS, 1, size(), stdout) == size());
+    } else printf("%u\n", moved());
     free(MEM);
     return 0;
 }

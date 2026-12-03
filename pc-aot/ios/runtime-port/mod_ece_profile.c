@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -138,6 +139,58 @@ static bool same_digest(const uint8_t actual[32], const char *expected) {
         if (hex[actual[i] >> 4] != expected[2 * i] || hex[actual[i] & 15] != expected[2 * i + 1]) return false;
     }
     return true;
+}
+
+static SkyrimEceProfileStatus read_preview_file(int root, const char *const *folders, size_t depth,
+    const FileIdentity *file, bool (*digest)(const void *, size_t, uint8_t[32]), uint8_t **out) {
+    int directory, fd;
+    SkyrimEceProfileStatus result = open_directory(root, folders, depth, &directory);
+    if (result != SKYRIM_ECE_PROFILE_MATCH) return result;
+    result = open_child(directory, file->name, O_NONBLOCK, &fd);
+    close(directory);
+    if (result != SKYRIM_ECE_PROFILE_MATCH) return result;
+
+    struct stat st;
+    uint8_t *bytes = NULL;
+    result = SKYRIM_ECE_PROFILE_UNREADABLE;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode)) {
+        if (st.st_size != (off_t)file->size) result = SKYRIM_ECE_PROFILE_NONDEFAULT;
+        else bytes = malloc(file->size);
+    }
+    if (bytes) {
+        size_t count = 0;
+        while (count < file->size) {
+            ssize_t n = read(fd, bytes + count, file->size - count);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            count += (size_t)n;
+        }
+        uint8_t hash[32], extra;
+        ssize_t tail;
+        do { tail = read(fd, &extra, 1); } while (tail < 0 && errno == EINTR);
+        if (count == file->size && tail == 0 && digest(bytes, count, hash))
+            result = same_digest(hash, file->sha256) ? SKYRIM_ECE_PROFILE_MATCH : SKYRIM_ECE_PROFILE_NONDEFAULT;
+    }
+    close(fd);
+    if (result == SKYRIM_ECE_PROFILE_MATCH) *out = bytes;
+    else free(bytes);
+    return result;
+}
+
+SkyrimEceProfileStatus skyrim_ece_profile_preview_assets(int data,
+    bool (*digest)(const void *, size_t, uint8_t[32]), SkyrimEcePreviewAssets *out) {
+    static const char *const settings[] = {"Meshes", "CharacterMakingExtender", "commonTriRaces"};
+    if (!out) return SKYRIM_ECE_PROFILE_UNREADABLE;
+    *out = (SkyrimEcePreviewAssets){0};
+    if (data < 0 || !digest) return SKYRIM_ECE_PROFILE_UNREADABLE;
+    uint8_t *ini = NULL, *tri = NULL;
+    const FileIdentity *head = &parts[SKYRIM_ECE_PART_HEAD].file;
+    SkyrimEceProfileStatus result = read_preview_file(data, settings, 3, &common[0], digest, &ini);
+    if (result != SKYRIM_ECE_PROFILE_MATCH) return result;
+    result = read_preview_file(data, character_assets, ASSET_DEPTH, head, digest, &tri);
+    if (result != SKYRIM_ECE_PROFILE_MATCH) { free(ini); return result; }
+    *out = (SkyrimEcePreviewAssets){.ini=ini, .tri=tri, .ini_size=common[0].size, .tri_size=head->size};
+    return SKYRIM_ECE_PROFILE_MATCH;
 }
 
 static SkyrimEceProfileStatus check_file(int directory, const FileIdentity *file, SkyrimEceProfileDigest digest,

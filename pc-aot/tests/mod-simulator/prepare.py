@@ -24,6 +24,7 @@ TEST = "ModScreensUITests"
 SCHEME = "ModScreens"
 DLL_PROBE = ROOT / "experiments/skse-plugin-vm"
 COSAVE = ROOT / "experiments/skse-cosave"
+ECE_SOURCE = ROOT / "experiments/classic-racemenu-apply"
 
 
 def fixtures(directory):
@@ -144,10 +145,22 @@ def fixtures(directory):
     if os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1":
         companion = b"SKSE" + struct.pack("<10I", 1, 0x01070030, 0x09200000, 1, 0x4242, 1, 13, 0x41544144, 1, 1)
         (directory / "Authored Save.skse").write_bytes(companion + b"X")
+        if os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1":
+            # Full authored LE change form with a compressed player face. The
+            # ordinary header-only save still exercises the missing-plugin UI.
+            sys.path.insert(0, str(ECE_SOURCE))
+            try:
+                from test_ece_ess_face import entry, face, save as classic_save
+            finally:
+                sys.path.pop(0)
+            (directory / "Authored Face.ess").write_bytes(classic_save([entry(face(-0.375), compressed=True)]))
         slots = directory / "FacePresets"
         slots.mkdir()
         header = b"# CharacterMakingExtender face data\n# 'uniqueID, value' pair\n"
-        (slots / "_1_commonTriRaces.slot").write_bytes(header + b"# version: 2.0\n12, -0.25\n")
+        # The simulator will edit only ID 12 in a fresh numbered copy.
+        # Preserve the other stock row, the extension row and the comment.
+        (slots / "_1_commonTriRaces.slot").write_bytes(header + b"# version: 2.0\n"
+            b"13, +0.375000\n12, -0.25\n# authored extension setting\n501, +0.125000\n")
         (slots / "_40_commonTriRaces.slot").write_bytes(header + b"# version: 9.0\n12, 0.75\n")
         # A second profile has only loose presets. The last package wins.
         state = json.loads((directory / "initial-mod-state.json").read_text(encoding="utf-8"))
@@ -244,7 +257,10 @@ def project(work, sdl_prefix, archive_prefix):
         ref = obj("ref:"+str(path), "PBXFileReference", lastKnownFileType=filetype,
                   path=str(path), sourceTree="<absolute>")
         refs.append(ref)
-        return obj("build:"+str(path), "PBXBuildFile", fileRef=ref)
+        entry = obj("build:"+str(path), "PBXBuildFile", fileRef=ref)
+        if path == ECE_SOURCE / "ece_stock_part_preview.c":
+            objects[entry]["settings"] = {"COMPILER_FLAGS": "-ffp-contract=off"}
+        return entry
     def source_phase(name, sources):
         files = []
         types = {".m": "sourcecode.c.objc", ".c": "sourcecode.c.c", ".swift": "sourcecode.swift"}
@@ -272,7 +288,9 @@ def project(work, sdl_prefix, archive_prefix):
         app_sources.append("mod_hook_catalog.c")
     classic_enabled = os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1"
     if classic_enabled:
-        app_sources.extend(("mod_requirements.c", "mod_features.c", "mod_ece_slot.c"))
+        app_sources.extend(("mod_requirements.c", "mod_features.c", "mod_ece_slot.c", "mod_ece_profile.c", "mod_ece_save_slot.c",
+                            "mod_ece_editor.m", "mod_ece_preview.m"))
+        app_sources.extend(ECE_SOURCE / name for name in ("ece_stock_part_preview.c", "ece_tri_file.c"))
     # UIKit-only capability. The app uses the real menu request and
     # trial code, without a game framework or runtime hook selection.
     ece_enabled = os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1"
@@ -333,7 +351,8 @@ def project(work, sdl_prefix, archive_prefix):
         "SWIFT_VERSION":"6.0", "SWIFT_STRICT_CONCURRENCY":"complete",
         "HEADER_SEARCH_PATHS":[str(PORT),str(ROOT/"ios/private-abi"),str(sdl_prefix/"include"),str(archive_prefix/"include"),
                                str(COSAVE), *([str(DLL_PROBE)] if dll_enabled or classic_enabled else []),
-                               *([str(opaque), str(ROOT/"experiments"/"classic-racemenu-apply"),
+                               *([str(ECE_SOURCE)] if classic_enabled else []),
+                               *([str(opaque),
                                   str(ROOT/"experiments"/"fuz-voice")] if ece_enabled else [])],
         "SYSTEM_HEADER_SEARCH_PATHS":[str(ROOT/"vendor/bcdec"),str(ROOT/"vendor/stb")],
         "GCC_PREPROCESSOR_DEFINITIONS":["$(inherited)", "SKYRIM_HAVE_LIBARCHIVE=1", "SKYRIM_IOS_TOUCH_MENU_FIXTURE=1",
@@ -524,6 +543,27 @@ def verify_enb(container, assets, summary):
     print("Bare ENB ZIP and folder import, original launch path, and unchanged game, saves and plugins verified.")
 
 
+def verify_edited_ece_slot(original, edited):
+    before = original.read_bytes().splitlines(keepends=True)
+    after = edited.read_bytes().splitlines(keepends=True)
+    assert len(before) == len(after)
+    index, = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
+    height = re.compile(rb"[ \t]*12[ \t]*,[ \t]*([+-]?[0-9]+(?:\.[0-9]+)?)[ \t]*(?:\r?\n)?")
+    old_value, new_value = height.fullmatch(before[index]), height.fullmatch(after[index])
+    assert old_value and float(old_value[1]) == -0.25
+    assert new_value and 0.5 < float(new_value[1]) <= 1
+
+
+def verify_ece_slot_from_authored_save(slot):
+    lines = slot.read_bytes().decode("ascii").splitlines()
+    assert lines[0] == "# CharacterMakingExtender face data" and "# version: 2.0" in lines
+    rows = [line.split(",") for line in lines if line.strip() and not line.startswith("#")]
+    assert len(rows) == 18 and all(len(parts) == 2 for parts in rows)
+    expected = dict.fromkeys((13, 12, 15, 14, 16, 17, 18, 28, 29, 35, 36, 37, 39, 40, 41, 42, 43, 30), 0.0)
+    expected.update({13: 0.5, 12: -0.375})
+    assert {int(key): float(value) for key, value in rows} == expected
+
+
 if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
@@ -561,14 +601,21 @@ if __name__ == "__main__":
             assert copy["id"] == copy["eceTrialId"] != trial["id"] and copy["name"] == "ECE"
             assert str(uuid.UUID(copy["id"])).upper() == copy["id"].upper()
             assert copy["packages"] == trial["packages"] and copy["plugins"] == trial["plugins"]
-            for name in ("Authored Save.ess", "Authored Save.skse"):
+            expected_saves = {"Authored Save.ess", "Authored Save.skse", "Authored Face.ess"}
+            assert {p.name for p in (folder / "Saves").iterdir()} == expected_saves
+            for name in expected_saves:
                 assert (folder / "Saves" / name).read_bytes() == (opts.assets / name).read_bytes()
             for item in source.iterdir():
                 assert (folder / "CME_save" / item.name).read_bytes() == item.read_bytes()
+            edited = folder / "CME_save/_2_commonTriRaces.slot"
+            from_save = folder / "CME_save/_3_commonTriRaces.slot"
+            assert {p.name for p in (folder / "CME_save").iterdir()} == {p.name for p in source.iterdir()} | {edited.name, from_save.name}
+            verify_edited_ece_slot(source / "_1_commonTriRaces.slot", edited)
+            verify_ece_slot_from_authored_save(from_save)
             copied = base / "Profiles" / copy["id"]
             assert (copied / ".ece-edit-pending").is_file()
             assert not any(copied.rglob("*.slot")) and not any(copied.rglob("*.ess")) and not any(copied.rglob("*.skse"))
-            print("Verified the UIKit trial copy, confirmed selection, and fallback after a simulated interruption.")
+            print("Verified edited and save-derived slots, original bytes, profile isolation, trial selection and interruption fallback.")
         else:
             assert not any(folder.rglob("*.slot")) and not any(folder.rglob("*.ess"))
             print("Skipped trial UI. Set SKYRIM_TEST_ECE_TRIAL_UI=1 to exercise the additional screens.")

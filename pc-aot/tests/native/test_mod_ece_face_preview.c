@@ -4,19 +4,85 @@
 #include <string.h>
 #include <stdlib.h>
 #include <inttypes.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+static int edit_bytes(const char *slot, size_t length, int argc, char **argv) {
+    SkyrimEceStockFace desired = {0};
+    if (argc % 2) return 2;
+    for (int i = 0; i < argc; i += 2) {
+        char *end;
+        unsigned long field = strtoul(argv[i], &end, 10);
+        if (*end || field >= SKYRIM_ECE_STOCK_FIELDS) return 2;
+        desired.present |= UINT32_C(1) << field;
+        desired.value[field] = strtof(argv[i + 1], &end);
+        if (*end) return 2;
+    }
+    size_t needed = SIZE_MAX, written = SIZE_MAX;
+    SkyrimEceSlotStatus status = skyrim_ece_slot_edit(slot, length, &desired, desired.present, NULL, 0, &needed);
+    if (status != SKYRIM_ECE_SLOT_OK) {
+        char unchanged[32], out[32];
+        memset(unchanged, '!', sizeof unchanged);
+        memcpy(out, unchanged, sizeof out);
+        if (needed != SIZE_MAX ||
+            skyrim_ece_slot_edit(slot, length, &desired, desired.present, out, sizeof out, &written) != status ||
+            written != SIZE_MAX || memcmp(unchanged, out, sizeof out)) return 3;
+        return 64 + status;
+    }
+    if (!needed) return 3;
+    char *out = malloc(needed + 2);
+    if (!out) return 2;
+    memset(out, '!', needed + 2);
+    if (skyrim_ece_slot_edit(slot, length, &desired, desired.present, out + 1, needed - 1, &written) !=
+        SKYRIM_ECE_SLOT_SHORT_BUFFER || written != SIZE_MAX) { free(out); return 3; }
+    for (size_t i = 0; i < needed + 2; ++i)
+        if (out[i] != '!') { free(out); return 3; }
+    if (skyrim_ece_slot_edit(slot, length, &desired, desired.present, out + 1, needed, &written) !=
+        SKYRIM_ECE_SLOT_OK || written != needed || out[0] != '!' || out[needed + 1] != '!' ||
+        fwrite(out + 1, 1, needed, stdout) != needed) { free(out); return 3; }
+    free(out);
+    return 0;
+}
+
+static int check_bad_arguments(void) {
+    char slot[] = "# CharacterMakingExtender face data\n# 'uniqueID, value' pair\n12, 0\n";
+    char copy[sizeof slot];
+    memcpy(copy, slot, sizeof slot);
+    size_t length = sizeof slot - 1, result_length = SIZE_MAX;
+    SkyrimEceStockFace desired = {0};
+    if (skyrim_ece_slot_edit(slot, length, &desired, 2, NULL, 0, &result_length) != SKYRIM_ECE_SLOT_FIELD_ABSENT ||
+        skyrim_ece_slot_edit(slot, length, &desired, UINT32_C(1) << 31, NULL, 0, &result_length) != SKYRIM_ECE_SLOT_BAD_EDIT ||
+        skyrim_ece_slot_edit(slot, length, &desired, 0, NULL, 1, &result_length) != SKYRIM_ECE_SLOT_BAD_EDIT ||
+        skyrim_ece_slot_edit(slot, length, &desired, 0, slot, length, &result_length) != SKYRIM_ECE_SLOT_BAD_EDIT ||
+        skyrim_ece_slot_edit(slot, length, &desired, 0, NULL, 0, NULL) != SKYRIM_ECE_SLOT_BAD_EDIT ||
+        result_length != SIZE_MAX || memcmp(copy, slot, sizeof slot)) return 3;
+    return 0;
+}
 
 int main(int argc,char **argv) {
-    if (argc!=2) return 2;
+    if (argc == 2 && !strcmp(argv[1], "--edit-contract")) return check_bad_arguments();
+    const int editing = argc >= 3 && !strcmp(argv[1], "--edit");
+    if (!editing && argc!=2) return 2;
+#ifdef _WIN32
+    if (editing && _setmode(_fileno(stdout), _O_BINARY) == -1) return 2;
+#endif
     if (!strcmp(argv[1],"--ids")) {
         for (unsigned i=0;i<SKYRIM_ECE_STOCK_FIELDS;++i) printf("%u ",skyrim_ece_slot_field_id(i));
         return skyrim_ece_slot_field_id(SKYRIM_ECE_STOCK_FIELDS)!=0;
     }
-    FILE *f=fopen(argv[1],"rb");
+    FILE *f=fopen(argv[editing ? 2 : 1],"rb");
     if (!f) return 2;
     char *buf=malloc(SKYRIM_ECE_SLOT_LIMIT+1);
     if (!buf) { fclose(f); return 2; }
     size_t n=fread(buf,1,SKYRIM_ECE_SLOT_LIMIT+1,f);
     if (ferror(f) || fclose(f)) { free(buf); return 2; }
+    if (editing) {
+        int status = edit_bytes(buf, n, argc - 3, argv + 3);
+        free(buf);
+        return status;
+    }
     SkyrimEceStockFace face,original;
     memset(&face,0x5A,sizeof face); memcpy(&original,&face,sizeof face);
     SkyrimEceSlotStatus result=skyrim_ece_slot_face_preview(buf,n,&face); free(buf);

@@ -67,6 +67,17 @@ SkyrimEceProfileStatus skyrim_ece_profile_open_part(int data_fd, SkyrimEceProfil
                                                    SkyrimEcePart part, int *fd, struct stat *identity,
                                                    SkyrimEcePartInfo *info);
 
+typedef struct {
+    uint8_t *ini, *tri;
+    size_t ini_size, tri_size;
+} SkyrimEcePreviewAssets;
+
+/* Read the two files used by the standard female Nord model. The hash is
+ * calculated on the same private bytes the preview will consume. Free both
+ * buffers after a match. All fields are zero on failure. */
+SkyrimEceProfileStatus skyrim_ece_profile_preview_assets(int data_fd,
+    bool (*digest)(const void *, size_t, uint8_t[32]), SkyrimEcePreviewAssets *out);
+
 #ifdef __cplusplus
 }
 #endif

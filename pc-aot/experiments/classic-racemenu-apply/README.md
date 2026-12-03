@@ -396,6 +396,20 @@ legacy scale or version 2 rule in effect at the Nose Height row. It
 checks all ten supplied presets against the app reader in the owner
 test. It prints neither the preset's contents nor a file path.
 
+`python3 -B ece_ess_face.py SAVE.ess --export-slot _1_commonTriRaces.slot`
+writes a new numbered preset with the 18 standard human face slider values
+recorded in the save. Choose an unused destination. Rounding follows the
+six-decimal ECE format. Hair, part choices, custom sliders and vertex edits
+belong to other data. To check selected standard rows against a save, use
+`python3 -B ece_ess_face.py SAVE.ess --stock-preset SELECTED.slot`. Adding a
+second save also checks the other morphs and part choices for changes.
+
+In the iOS MOD settings, the active profile's ECE screen can create the same
+export from a selected save. Editing an existing bundled or numbered preset
+preserves every unedited row and publishes to the first unused slot in that
+profile. A front and side preview uses the authenticated ECE 1.59 standard
+female Nord head and its slider settings from the active Data view.
+
 The file table and NPC change-form layout were checked against the
 [FallrimTools LE reader](https://github.com/mdfairch/FallrimTools/blob/61bb57d895f023617cb55045a4907849fd1ff566/src/main/java/resaver/ess/ChangeFormNPC.java)
 and the fixed game. The parser only accepts classic version 9, form 74, player

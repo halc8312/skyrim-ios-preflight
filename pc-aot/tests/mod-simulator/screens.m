@@ -572,16 +572,85 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertEqual([XCTWaiter waitForExpectations:@[gone] timeout:8], XCTWaiterResultCompleted);
 }
 
+- (XCUIElement *)findECEEditorControl:(NSString *)identifier {
+    XCUIElement *item = [[self.app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:identifier].firstMatch;
+    if ([item waitForExistenceWithTimeout:1] && canHit(item)) return item;
+    XCUIElement *table = nil;
+    for (XCUIElement *candidate in self.app.tables.allElementsBoundByIndex.reverseObjectEnumerator) {
+        if (canHit(candidate)) { table = candidate; break; }
+    }
+    XCTAssertNotNil(table, @"No foreground preset editor for %@", identifier);
+    [table swipeDown];
+    for (NSUInteger i = 0; i < 9; ++i) {
+        if (canHit(item)) return item;
+        [table swipeUp];
+    }
+    XCTFail(@"Could not reach editor control %@. %@", identifier, self.app.debugDescription);
+    return item;
+}
+
+- (void)editNumberedECECopy {
+    // Start on #1 in the source profile. #1 and #40 already exist here.
+    XCUIElement *edit = self.app.navigationBars.buttons[@"ece-edit-copy"];
+    XCTAssertTrue([edit waitForExistenceWithTimeout:8]);
+    [edit tap];
+    XCUIElement *slider = [self findECEEditorControl:@"ece-slider-12"];
+    XCTAssertEqual(slider.elementType, XCUIElementTypeSlider);
+    [slider adjustToNormalizedSliderPosition:0.94];
+    [[self findECEEditorControl:@"ece-model-preview"] tap];
+    XCUIElement *unavailable = [[self.app descendantsMatchingType:XCUIElementTypeAny]
+                                 matchingIdentifier:@"ece-preview-unavailable"].firstMatch;
+    XCTAssertTrue([unavailable waitForExistenceWithTimeout:8]);
+    [self goBackFrom:@"頭部の形をプレビュー"];
+    XCUIElement *save = self.app.navigationBars.buttons[@"ece-save-copy"];
+    XCTAssertTrue([save waitForExistenceWithTimeout:8]);
+    [save tap];
+    XCUIElement *alert = self.app.alerts.firstMatch;
+    XCTAssertTrue([alert waitForExistenceWithTimeout:8]);
+    NSString *message = @"スロット2に保存しました。";
+    XCTAssertTrue(alert.staticTexts[message].exists || [alert.label containsString:message]);
+    [alert.buttons[@"OK"] tap];
+    NSString *prefix = @"スロット2 · 鼻の高さ ";
+    NSPredicate *match = [NSPredicate predicateWithFormat:@"label BEGINSWITH %@", prefix];
+    XCUIElement *newSlot = [self.app.staticTexts matchingPredicate:match].firstMatch;
+    XCTAssertTrue([newSlot waitForExistenceWithTimeout:8]);
+    NSString *row = newSlot.label;
+    NSString *value = [row substringFromIndex:prefix.length];
+    XCTAssertGreaterThan(value.doubleValue, 0.5);
+    XCTAssertLessThanOrEqual(value.doubleValue, 1.0);
+    [[self findRow:row] tap];
+    XCTAssertTrue([self.app.staticTexts[[@"鼻の高さ · " stringByAppendingString:value]] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(self.app.staticTexts[@"鼻の長さ · 0.375000"].exists);
+    [self capture:@"ece-edited-numbered-copy"];
+    [self goBackFrom:@"#2"];
+    XCTAssertTrue(self.app.staticTexts[@"スロット1 · 鼻の高さ -0.250000"].exists);
+}
+
+- (void)createECEPresetFromAuthoredSave {
+    NSString *title = @"セーブからプリセットを作成";
+    [self tapECEAction:title];
+    XCTAssertTrue([self.app.navigationBars[title] waitForExistenceWithTimeout:8]);
+    [[self findRow:@"Authored Face"] tap];
+    [self chooseECEAlert:@"スロット3に保存しました。" action:@"OK"];
+    NSString *row = @"スロット3 · 鼻の高さ -0.375000";
+    [[self findRow:row] tap];
+    XCTAssertTrue([self.app.staticTexts[@"鼻の高さ · -0.375000"] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(self.app.staticTexts[@"鼻の長さ · 0.500000"].exists);
+    [self capture:@"ece-preset-from-save"];
+    [self goBackFrom:@"#3"];
+}
+
 - (void)checkCopiedECETrial {
     NSArray<NSString *> *base = self.app.launchArguments;
     NSString *jaSlot = @"スロット1 · 鼻の高さ -0.250000";
     NSString *jaCreate = @"ECE試験用プロファイルを作成";
     [self reopenECE:base stage:@"-ECETrialSource" arabic:NO];
     XCTAssertTrue([self.app.staticTexts[jaSlot] waitForExistenceWithTimeout:8]);
-    [[self findRow:jaSlot] tap]; /* A normal profile opens the read-only details. */
+    [[self findRow:jaSlot] tap]; /* The ordinary profile opens the preset details. */
     XCTAssertTrue([self.app.staticTexts[@"鼻の高さ · -0.250000"] waitForExistenceWithTimeout:8]);
     XCTAssertFalse(self.app.alerts.firstMatch.exists);
-    [self goBackFrom:@"#1"];
+    [self editNumberedECECopy];
+    [self createECEPresetFromAuthoredSave];
     [self tapECEAction:jaCreate];
     [self chooseECEAlert:jaCreate action:@"キャンセル"];
     [self tapECEAction:jaCreate];
@@ -596,6 +665,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     NSString *choose = @"プリセットを選ぶと、その鼻の高さだけを反映できます。";
     XCTAssertTrue([self.app.staticTexts[choose] waitForExistenceWithTimeout:8]);
     XCTAssertFalse(self.app.staticTexts[jaSlot].exists || self.app.staticTexts[jaCreate].exists);
+    NSPredicate *edited = [NSPredicate predicateWithFormat:@"label BEGINSWITH %@", @"スロット2 · 鼻の高さ "];
+    XCTAssertFalse([self.app.staticTexts matchingPredicate:edited].firstMatch.exists);
     [self tapECEAction:@"Nordpreset1.slot · 鼻の高さ -0.750000"];
     XCUIElement *ja = self.app.alerts[@"Nordpreset1.slot"];
     XCTAssertTrue([ja waitForExistenceWithTimeout:8]);
@@ -621,6 +692,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertTrue([self.app.tables[@"ece-trial-confirmed"] waitForExistenceWithTimeout:8]);
     [self reopenECE:base stage:@"-ECETrialFallback" arabic:YES];
     XCTAssertTrue([self.app.staticTexts[@"الخانة 1 · ارتفاع الأنف \u200e-0.250000"] waitForExistenceWithTimeout:8]);
+    NSPredicate *restored = [NSPredicate predicateWithFormat:@"label BEGINSWITH %@", @"الخانة 2 · ارتفاع الأنف "];
+    XCTAssertTrue([self.app.staticTexts matchingPredicate:restored].firstMatch.exists);
     [self tapECEAction:@"إنشاء ملف اختبار ECE"];
     XCTAssertTrue([self.app.alerts[@"إنشاء ملف اختبار ECE"] waitForExistenceWithTimeout:8]);
     [self capture:@"ece-trial-fallback-arabic"];

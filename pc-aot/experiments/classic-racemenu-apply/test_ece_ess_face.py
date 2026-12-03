@@ -1,5 +1,7 @@
 """Authored classic saves for the read-only player FaceMorphs checker."""
 import contextlib
+import concurrent.futures
+import hashlib
 import io
 import json
 import os
@@ -94,7 +96,8 @@ class EssFaceTests(unittest.TestCase):
         self.assertEqual(len(presets), 10)
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / ("reader.exe" if os.name == "nt" else "reader")
-            subprocess.run([cc, "-std=c11", "-O2", "-I", root/"ios/runtime-port", root/"tests/native/test_mod_ece_slot.c",
+            crt = ["-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else []
+            subprocess.run([cc, "-std=c11", "-O2", *crt, "-I", root/"ios/runtime-port", root/"tests/native/test_mod_ece_slot.c",
                             root/"ios/runtime-port/mod_ece_slot.c", "-o", exe], check=True, timeout=60)
             for p in presets:
                 status, nominal = subprocess.check_output([exe, p, "stock"], text=True, timeout=10).split()
@@ -188,6 +191,196 @@ class EssFaceTests(unittest.TestCase):
             if os.name=="posix":
                 link=Path(tmp)/"link";link.symlink_to(a)
                 with self.assertRaises(f.Invalid): f.read_save(link)
+
+
+def stock_save(values, *, last=0.75, choices=(3, 2, 1, 0xffffffff)):
+    shape = b"\x01" + u(19) + struct.pack("<19f", *values, last) + u(4) + struct.pack("<4I", *choices)
+    return save([entry(face(shape=shape), compressed=True, width=2)])
+
+
+def run_cli(*args):
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        code = f.main([str(arg) for arg in args])
+    return code, json.loads(output.getvalue())
+
+
+class StockSlotTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.reader = None
+
+    def read_with_app(self, path):
+        cc = shutil.which(os.environ.get("CC", "cc"))
+        if not cc:
+            self.skipTest("native C compiler required to cross-check the app reader")
+        if self.reader is None:
+            root = Path(__file__).resolve().parents[2]
+            port = root / "ios/runtime-port"
+            exe = Path(self.tmp.name) / ("stock.exe" if os.name == "nt" else "stock")
+            flags = ["-D_CRT_SECURE_NO_WARNINGS"] if os.name == "nt" else []
+            if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
+                flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+                if sys.platform.startswith("linux"):
+                    flags += ["-fno-pie", "-no-pie"]
+            subprocess.run([cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *flags, "-I", port,
+                            root / "tests/native/test_mod_ece_face_preview.c", port / "mod_ece_slot.c",
+                            "-o", exe], check=True, timeout=60)
+            self.assertEqual(tuple(map(int, subprocess.check_output([exe, "--ids"]).split())), f.STOCK_IDS)
+            type(self).reader = exe
+        status, sizes, words = subprocess.check_output([self.reader, path], text=True, timeout=10).splitlines()
+        self.assertEqual(status, "0")
+        mask, others = map(int, sizes.split())
+        return mask, others, [int(word, 16) for word in words.split()]
+
+    def test_numbered_export_roundtrip_through_app_reader(self):
+        with tempfile.TemporaryDirectory() as directory:
+            before = Path(directory) / "private-character.ess"
+            destination = Path(directory) / "_10_commonTriRaces.slot"
+            values = [0.03125 * (i - 8) for i in range(18)]
+            values[1] = -0.0
+            values[8] = -1 / 3  # canonical six decimal places change the binary32
+            before.write_bytes(stock_save(values))
+            original = before.read_bytes()
+            code, report = run_cli(before, "--export-slot", destination)
+            self.assertEqual((code, report), (0, {"source": "present", "stock_fields_written": 18, "stock_fields_rounded": 1}))
+            slot = destination.read_bytes()
+            self.assertNotIn(b"private", slot)
+            self.assertNotIn(b"Skyrim", slot)
+            self.assertEqual(slot.count(b","), 19)  # pair header and 18 numeric rows
+            expected = [f.float_bits(float(format(v, ".6f"))) for v in values]
+            self.assertEqual(self.read_with_app(destination), ((1 << 18) - 1, 0, expected))
+            self.assertEqual(f.float_bits(f.preset_height(slot)), 0x80000000)
+            code, report = run_cli(before, "--stock-preset", destination)
+            self.assertEqual((code, report["stock_ids_mismatched"]), (1, [f.STOCK_IDS[8]]))
+            reloaded = Path(directory) / "after.ess"
+            reloaded.write_bytes(stock_save([float(format(v, ".6f")) for v in values]))
+            code, report = run_cli(before, reloaded, "--stock-preset", destination)
+            self.assertEqual((code, report["stock_ids_mismatched"], report["stock_ids_changed"]), (0, [], [f.STOCK_IDS[8]]))
+            self.assertEqual(before.read_bytes(), original)
+
+    def test_sparse_preset_and_other_face_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, final, slot = [Path(directory) / name for name in ("a.ess", "b.ess", "_1_commonTriRaces.slot")]
+            values = [0.0] * 18
+            base.write_bytes(stock_save(values))
+            # The legacy and v2 scale are attached to rows, not to the whole file.
+            slot.write_bytes(b"# CharacterMakingExtender face data\n# 'uniqueID, value' pair\n"
+                             b"13,0.25\n# version: 2.0\n12,-0.25\n-13,8\n170,0.3")
+            values[0:2] = [0.375, -0.25]
+            final.write_bytes(stock_save(values))
+            code, r = run_cli(base, final, "--stock-preset", slot)
+            self.assertEqual((code, r["stock_fields_compared"], r["stock_ids_changed"]), (0, 2, [13, 12]))
+            self.assertEqual(run_cli(final, "--stock-preset", slot)[0], 0)
+            values[5] = 0.125
+            for extra, choices in ((0.75, (3, 2, 1, 0xffffffff)), (1, (9, 2, 1, 0xffffffff))):
+                final.write_bytes(stock_save(values, last=extra, choices=choices))
+                code, r = run_cli(base, final, "--stock-preset", slot)
+                self.assertEqual((code, r["stock_ids_mismatched"], r["stock_ids_changed"]), (1, [], [13, 12, 17]))
+                self.assertEqual(r["nineteenth_morph_changed"], extra != 0.75)
+                self.assertEqual(r["presets_changed"], int(choices[0] != 3))
+            self.assertEqual(run_cli(base, final, "--stock")[0], 1)
+            self.assertEqual(run_cli(final, final, "--stock")[0], 0)
+            final.write_bytes(save([]))
+            self.assertEqual(run_cli(base, final, "--stock")[0], 1)
+            self.assertEqual(run_cli(final, "--stock-preset", slot)[0], 1)
+
+    def test_twelve_decimal_comparison_matches_the_app_at_binary32_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            slot = Path(directory) / "_2_commonTriRaces.slot"
+            slot.write_bytes(f.SLOT_HEADER + b"13,0.593740016222\n")
+            mask, _, values = self.read_with_app(slot)
+            self.assertEqual((mask, values[0]), (1, 0x3f17ff59))
+            self.assertEqual(f.float_bits(f.preset_values(slot.read_bytes())[13]), values[0])
+
+    def test_duplicate_known_preset_and_unrepresentable_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            slot = Path(directory) / "_1_commonTriRaces.slot"
+            for value in (b"13,0\n+013,0", b"13,0.1234567890123", b"13,1000001", b"170,5"):
+                with self.subTest(value=value), self.assertRaises(f.Invalid):
+                    f.preset_values(f.SLOT_HEADER + value)
+            complete = [0.5] * 18
+            complete[17] = 1.25
+            p = Path(directory) / "a.ess"
+            p.write_bytes(stock_save(complete))
+            self.assertEqual(run_cli(p, "--export-slot", slot)[0], 2)
+            self.assertFalse(slot.exists())
+            p.write_bytes(save([]))
+            self.assertEqual(run_cli(p, "--export-slot", slot), (1, {"source":"player-not-recorded"}))
+            self.assertFalse(slot.exists())
+
+    def test_existing_path_wrong_slot_and_interrupted_export(self):
+        face = f.inspect(stock_save([0.0] * 18))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("_01_commonTriRaces.slot", "_0_commonTriRaces.slot", "_41_commonTriRaces.slot",
+                         "Nordpreset1.slot", "game.ess"):
+                with self.assertRaises(f.Invalid):
+                    f.export_slot(face, root / name)
+            slot = root / "_40_commonTriRaces.slot"
+            with mock.patch.object(os, "fsync", side_effect=OSError):
+                with self.assertRaises(f.Invalid):
+                    f.export_slot(face, slot)
+            self.assertFalse(list(root.iterdir()))
+            slot.write_bytes(b"do not replace me")
+            with self.assertRaises(f.Invalid):
+                f.export_slot(face, slot)
+            self.assertEqual(slot.read_bytes(), b"do not replace me")
+            if os.name == "posix":
+                alias = root / "_2_commonTriRaces.slot"
+                alias.symlink_to(slot)
+                with self.assertRaises(f.Invalid):
+                    f.export_slot(face, alias)
+                self.assertTrue(alias.is_symlink())
+                self.assertEqual(slot.read_bytes(), b"do not replace me")
+
+    def test_two_simultaneous_exports_publish_only_one_complete_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "_8_commonTriRaces.slot"
+            faces = [f.inspect(stock_save([v] * 18)) for v in (-0.25, 0.5)]
+
+            def publish(face):
+                try:
+                    f.export_slot(face, dest)
+                except f.Invalid:
+                    return False
+                return True
+
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                winners = list(pool.map(publish, faces))
+            self.assertEqual(sum(winners), 1)
+            self.assertEqual(dest.read_bytes(), f.stock_slot(faces[winners.index(True)])[0])
+            self.assertEqual(list(dest.parent.iterdir()), [dest])
+
+    def test_owned_saves_export_for_the_app_and_all_packaged_preset_fields(self):
+        index = os.environ.get("SKYRIM_TEST_ECE_ESS_LIST")
+        directory = os.environ.get("SKYRIM_TEST_ECE_RELEASE_PRESETS")
+        if not index or not directory:
+            self.skipTest("owner's LE saves and ECE 1.59 presets required")
+        paths = [Path(row) for row in Path(index).read_text(encoding="utf-8-sig").splitlines() if row]
+        self.assertTrue(paths)
+        with tempfile.TemporaryDirectory() as out:
+            for i, path in enumerate(paths):
+                previous = hashlib.sha256(path.read_bytes()).digest()
+                face = f.read_save(path)
+                self.assertEqual(face.status, "present")
+                destination = Path(out) / f"_{1 + i % 40}_commonTriRaces.slot"
+                result = f.export_slot(face, destination)
+                mask, others, actual = self.read_with_app(destination)
+                self.assertEqual((mask, others), ((1 << 18) - 1, 0))
+                self.assertEqual(sum(a != b for a, b in zip(actual, face.morph)), result["stock_fields_rounded"])
+                self.assertEqual({f.STOCK_IDS[k]: v for k, v in enumerate(actual)},
+                                 {k: f.float_bits(v) for k,v in f.preset_values(destination.read_bytes()).items()})
+                self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), previous)
+                destination.unlink()
+        presets = sorted(Path(directory).glob("*.slot"))
+        self.assertEqual(len(presets), 10)
+        for preset in presets:
+            mask, _, words = self.read_with_app(preset)
+            expected = {setting: words[i] for i, setting in enumerate(f.STOCK_IDS) if mask & (1 << i)}
+            self.assertEqual({k: f.float_bits(v) for k, v in f.preset_values(preset.read_bytes()).items()}, expected)
 
 
 if __name__=="__main__":

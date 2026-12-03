@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "ece_extra_preview.h"
+#include "ece_tri_file.h"
 
 #include <float.h>
 #include <math.h>
@@ -126,22 +127,6 @@ static EceExtraStatus settings(EceExtraBytes ini, unsigned id, EceHumanGroup gro
     return slider ? result : ECE_EXTRA_NO_SLIDER;
 }
 
-static uint32_t u32(const uint8_t *p) {
-    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
-static int i16(const uint8_t *p) {
-    int value = (int)p[0] + 256 * (int)p[1];
-    return value < 32768 ? value : value - 65536;
-}
-
-static float real(const uint8_t *p) {
-    uint32_t bits = u32(p);
-    float f;
-    memcpy(&f, &bits, sizeof f);
-    return f;
-}
-
 typedef struct {
     const uint8_t *base, *triangles;
     uint32_t vertices, faces, uv;
@@ -162,51 +147,32 @@ typedef struct {
 } Pair;
 
 static EceExtraStatus scan(EceExtraBytes file, unsigned source, Shape *head, Pair *pairs, size_t pairs_count) {
-    const uint8_t *b = file.bytes;
-    if (file.length < 64) return ECE_EXTRA_MALFORMED;
-    if (memcmp(b, "FRTRI003", 8) || u32(b+16) || u32(b+20) || u32(b+24) || u32(b+32) != 1)
-        return ECE_EXTRA_UNSUPPORTED;
-    for (size_t i = 40; i < 64; i += 4) if (u32(b+i)) return ECE_EXTRA_UNSUPPORTED;
-    unsigned n = u32(b+8), faces = u32(b+12), uv = u32(b+28), count = u32(b+36);
-    if (!n || !faces || !uv || !count) return ECE_EXTRA_MALFORMED;
-    if (n > ECE_EXTRA_VERTICES || faces > 4096 || uv > 4096 || count > ECE_EXTRA_RECORDS) return ECE_EXTRA_LIMIT;
-    size_t off = 64 + 12*n + 24*faces + 8*uv;
-    if (off > file.length) return ECE_EXTRA_MALFORMED;
-    const uint8_t *base = b + 64, *tris = base + 12*n, *tex = tris + 12*faces;
-    for (unsigned k = 0; k < 3*n; ++k) if (!isfinite(real(base + k*4))) return ECE_EXTRA_MALFORMED;
-    for (unsigned k = 0; k < 2*uv; ++k) if (!isfinite(real(tex + k*4))) return ECE_EXTRA_MALFORMED;
-    for (unsigned k = 0; k < 3*faces; ++k)
-        if (u32(tris + k*4) >= n || u32(tex + 8*uv + k*4) >= uv) return ECE_EXTRA_MALFORMED;
-    if (source == ECE_EXTRA_CHARGEN) *head = (Shape){base, tris, n, faces, uv};
-    if (head->vertices != n || head->faces != faces || head->uv != uv ||
-        memcmp(head->triangles, tris, faces * 12)) return ECE_EXTRA_MESH;
+    EceTriFile tri;
+    EceTriStatus status = ece_tri_open(file.bytes, file.length, &tri);
+    if (status == ECE_TRI_LIMIT) return ECE_EXTRA_LIMIT;
+    if (status == ECE_TRI_UNSUPPORTED) return ECE_EXTRA_UNSUPPORTED;
+    if (status != ECE_TRI_OK) return ECE_EXTRA_MALFORMED;
+    if (source == ECE_EXTRA_CHARGEN) *head = (Shape){tri.base, tri.triangles, tri.vertices, tri.faces, tri.uv};
+    if (head->vertices != tri.vertices || head->faces != tri.faces || head->uv != tri.uv ||
+        memcmp(head->triangles, tri.triangles, tri.faces * 12)) return ECE_EXTRA_MESH;
     /* Unused add-ons can have different base positions or UV layouts.
      * Require the whole geometry block to agree on the two used sources. */
-    if ((source == ECE_EXTRA_BASE || source == ECE_EXTRA_CME) && memcmp(head->base, base, off - 64))
-        return ECE_EXTRA_MESH;
-    for (unsigned i = 0; i < count; ++i) {
-        if (file.length - off < 4) return ECE_EXTRA_MALFORMED;
-        unsigned len = u32(b + off); off += 4;
-        if (len < 2 || len > 256 || file.length - off < len + 4 + 6*n || b[off + len - 1])
-            return ECE_EXTRA_MALFORMED;
-        for (unsigned j = 0; j + 1 < len; ++j)
-            if (b[off+j] < 32 || b[off+j] >= 127) return ECE_EXTRA_MALFORMED;
-        const char *name = (const char *)(b + off);
-        off += len;
-        float scale = real(b + off);
-        if (!isfinite(scale) || scale <= 0) return ECE_EXTRA_MALFORMED;
+    if ((source == ECE_EXTRA_BASE || source == ECE_EXTRA_CME) &&
+        memcmp(head->base, tri.base, tri.offset - 64)) return ECE_EXTRA_MESH;
+    for (unsigned i = 0; i < tri.records; ++i) {
+        EceTriRecord record;
+        if (ece_tri_next(&tri, &record) != ECE_TRI_OK) return ECE_EXTRA_MALFORMED;
         bool used = false;
         for (size_t k = 0; k < pairs_count; ++k) {
             Pair *pair = &pairs[k];
-            int which = equal(name, pair->def.left) ? 0 : equal(name, pair->def.right) ? 1 : -1;
+            int which = equal(record.name, pair->def.left) ? 0 : equal(record.name, pair->def.right) ? 1 : -1;
             if (which < 0) continue;
             if (used || pair->side[which].triples) return ECE_EXTRA_AMBIGUOUS;
             used = true;
-            pair->side[which] = (Side){b + off + 4, scale, source, i};
+            pair->side[which] = (Side){record.triples, record.scale, source, i};
         }
-        off += 4 + 6*n;
     }
-    return off == file.length ? ECE_EXTRA_OK : ECE_EXTRA_MALFORMED;
+    return ECE_EXTRA_OK;
 }
 
 static bool overlap(const void *a, size_t na, const void *b, size_t nb) {
@@ -217,7 +183,7 @@ static bool overlap(const void *a, size_t na, const void *b, size_t nb) {
 static double distance2(const uint8_t *a, const uint8_t *b) {
     double sum = 0;
     for (unsigned j = 0; j < 3; ++j) {
-        double delta = (double)real(a + 4*j) - real(b + 4*j);
+        double delta = (double)ece_tri_float(a + 4*j) - ece_tri_float(b + 4*j);
         sum += delta * delta;
     }
     return sum;
@@ -233,7 +199,7 @@ static bool projected_geometry(const EceExtraInput *input, Shape head) {
     bool used[ECE_EXTRA_VERTICES] = {false};
     for (unsigned i = 0; i < head.faces; ++i) {
         const uint8_t *p = head.triangles + 12*i;
-        unsigned a = u32(p), b = u32(p+4), c = u32(p+8);
+        unsigned a = ece_tri_u32(p), b = ece_tri_u32(p+4), c = ece_tri_u32(p+8);
         if (!distance2(head.base + 12*a, head.base + 12*b) ||
             !distance2(head.base + 12*b, head.base + 12*c) ||
             !distance2(head.base + 12*c, head.base + 12*a)) return false;
@@ -311,12 +277,12 @@ static EceExtraStatus compose(Shape head, const Pair *pairs, size_t count, doubl
         const Side *s = &pairs[k].side[value < 0 ? 0 : 1];
         const double weight = (double)s->scale * fabs(value);
         for (unsigned j = 0; j < 3*head.vertices; ++j)
-            next[j] += weight * i16(s->triples + 2*j);
+            next[j] += weight * ece_tri_i16(s->triples + 2*j);
     }
     for (unsigned i = 0; i < head.vertices; ++i) {
         bool moved = false;
         for (unsigned j = 3*i; j < 3*i+3; ++j) {
-            const double src = real(head.base + 4*j);
+            const double src = ece_tri_float(head.base + 4*j);
             next[j] = next[j] ? src + next[j] : src;
             if (!isfinite(next[j]) || fabs(next[j]) > FLT_MAX) return ECE_EXTRA_MALFORMED;
             moved |= next[j] != src;

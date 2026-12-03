@@ -29,10 +29,28 @@ typedef enum {
     ECE_VERTEX_OK,
     ECE_VERTEX_MALFORMED,
     ECE_VERTEX_UNSUPPORTED,
-    ECE_VERTEX_TOO_LARGE
+    ECE_VERTEX_TOO_LARGE,
+    ECE_VERTEX_MODEL_MISMATCH
 } EceVertexStatus;
 
 /* Recognizes signed metadata in version 2.0 files. Legacy positive rows
  * can report an empty selection. Unknown negative IDs and other models
  * are unsupported. On failure out remains unchanged. */
 EceVertexStatus ece_slot_vertices(const char *slot, size_t size, EceSlotVertices *out);
+
+typedef enum { ECE_VERTEX_MODEL_MALE = 898, ECE_VERTEX_MODEL_FEMALE = 996 } EceVertexModel;
+
+/* Apply an ECE 1.59 slot's signed vertex offsets to a PRIVATE copy of
+ * authenticated mesh positions. The caller verifies that the source is
+ * the correct model and has the correct vertex order. Model size or the
+ * slot's race comment alone does not prove this.
+ *
+ * The input component count must exactly match model * 3. The output
+ * buffer may be larger. Source, output and moved must be disjoint. An
+ * explicit slot declaration for this model is required. The 996 model
+ * has 888 editable vertices; the remaining 108 are copied bit-for-bit.
+ * moved counts vertices with a changed coordinate. On failure
+ * no output is modified. This routine does not access the game or save. */
+EceVertexStatus ece_slot_vertex_preview(const char *slot, size_t slot_size, EceVertexModel model,
+                                       const float *base, size_t components,
+                                       float *out, size_t capacity, uint16_t *moved);

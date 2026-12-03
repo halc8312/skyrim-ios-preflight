@@ -9,6 +9,7 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -51,14 +52,60 @@ static bool hash_file(int fd, size_t length, uint8_t result[32]) {
     return waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0 && success;
 }
 
+static const void *preview_input[2];
+static size_t preview_length[2];
+static unsigned preview_calls;
+static bool refuse_second;
+
+static bool digest_preview(const void *bytes, size_t length, uint8_t result[32]) {
+    assert(preview_calls < 2 && length >= 32);
+    preview_input[preview_calls] = bytes;
+    preview_length[preview_calls++] = length;
+    if (refuse_second && preview_calls == 2) return false;
+    if (!python) {
+        memcpy(result, bytes, 32);
+        return true;
+    }
+    FILE *temp = tmpfile();
+    assert(temp && fwrite(bytes, 1, length, temp) == length && !fflush(temp));
+    rewind(temp);
+    bool ok = hash_file(fileno(temp), length, result);
+    assert(!fclose(temp));
+    return ok;
+}
+
+static int check_preview(int data) {
+    uint8_t sentinel = 0;
+    SkyrimEcePreviewAssets assets = {.ini = &sentinel, .tri = &sentinel, .ini_size = 10, .tri_size = 20};
+    SkyrimEceProfileStatus status = skyrim_ece_profile_preview_assets(data, digest_preview, &assets);
+    if (status == SKYRIM_ECE_PROFILE_MATCH) {
+        assert(preview_calls == 2 && assets.ini == preview_input[0] && assets.tri == preview_input[1]);
+        assert(assets.ini_size == preview_length[0] && assets.tri_size == preview_length[1]);
+    } else {
+        assert(!assets.ini && !assets.tri && !assets.ini_size && !assets.tri_size);
+    }
+    printf("%u %u %zu %zu\n", (unsigned)status, preview_calls, assets.ini_size, assets.tri_size);
+    free(assets.ini);
+    free(assets.tri);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     assert(argc == 3 || argc == 4);
-    const bool real = !strcmp(argv[2], "sha256");
-    assert((real && argc == 4) || (!real && argc == 3 && !strcmp(argv[2], "replay")));
+    const bool preview = !strncmp(argv[2], "preview-", 8);
+    const char *mode = preview ? argv[2] + 8 : argv[2];
+    const bool real = !strcmp(mode, "sha256");
+    refuse_second = preview && !strcmp(mode, "refuse-second");
+    assert((real && argc == 4) || (!real && argc == 3 && (!strcmp(mode, "replay") || refuse_second)));
     if (real) python = argv[3];
 
     int data = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     assert(data >= 0);
+    if (preview) {
+        int result = check_preview(data);
+        close(data);
+        return result;
+    }
     SkyrimEceProfileStatus status = skyrim_ece_profile_check_female_nord(data, real ? hash_file : replay_digest);
     close(data);
     printf("%u %u\n", (unsigned)status, digest_calls);

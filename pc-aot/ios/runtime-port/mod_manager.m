@@ -39,6 +39,8 @@
 #include "mod_requirements.h"
 #include "mod_features.h"
 #include "mod_ece_slot.h"
+#include "mod_ece_save_slot.h"
+#import "mod_ece_editor.h"
 #ifdef SKYRIM_IOS_ENB
 #include "enb_preset.h"
 #endif
@@ -331,6 +333,8 @@ static BOOL CreateEceTrial(NSString *sourceID) {
     [NSFileManager.defaultManager removeItemAtPath:ProfileDir(p) error:NULL];
     return NO;
 }
+#endif
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
 static bool EceDigest(const void *bytes,size_t n,uint8_t out[32]) {
     return bytes && n && n <= UINT32_MAX && CC_SHA256(bytes,(CC_LONG)n,out)!=NULL;
 }
@@ -2967,6 +2971,7 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 @property(nonatomic, copy) NSString *companionDirectory;
 @property(nonatomic) BOOL checkingCompanion;
+@property(nonatomic) BOOL chooseEceSave;
 #endif
 @end
 @implementation SKSaves
@@ -2978,6 +2983,10 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
     NSString *dir = SavesDir(); NSSet *loaded = LoadedPluginSet();
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
     self.companionDirectory = CanonicalSupportPath(dir);
+    if (self.chooseEceSave) {
+        self.title = T(@"Create preset from a save", @"セーブからプリセットを作成");
+        self.navigationItem.rightBarButtonItem = nil;
+    }
 #endif
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray *saves = SaveChecksIn(dir, loaded, 50);
@@ -3074,6 +3083,11 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { (void)t; (void)s; return self.saves.count ? (NSInteger)self.saves.count : 1; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
     (void)t; (void)s;
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+    if (self.chooseEceSave)
+        return T(@"Choose a save to copy its 18 standard face settings into a new preset in this profile.",
+                 @"セーブを選ぶと、顔の標準18項目をこのプロファイルの空きスロットにコピーします。");
+#endif
     NSString *check = T(@"Swipe a save left to copy it to another profile. The check uses this launch's plugin list and available files. Saving again after loading without a MOD removes its items and changes from the save.",
                        @"セーブを左にスワイプすると別のプロファイルへコピーできます。確認は今回のプラグイン一覧と利用できるファイルに基づきます。使っていたMODを外して読み込み、保存すると、そのMODの物や変化がセーブから消えます。");
     return [NSString stringWithFormat:@"%@\n\n%@", check,
@@ -3103,7 +3117,7 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
     if (saveCopyTargetID || self.preparingBackup || ![self.sourceProfileID isEqual:activeProfile] ||
         (NSUInteger)item.row >= self.saves.count) return nil;
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
-    if (self.checkingCompanion) return nil;
+    if (self.checkingCompanion || self.chooseEceSave) return nil;
 #endif
     NSString *name = self.saves[item.row][@"name"];
     UIContextualAction *copy = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
@@ -3126,12 +3140,66 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
             if (current) [self exportSave:name];
         }];
         [choices addObject:backup];
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+        if ([self.sourceProfileID isEqual:SelectedProfile()[@"id"]]) {
+            UIContextualAction *preset = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+                title:T(@"ECE preset", @"ECEプリセット") handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
+                BOOL current = self.navigationController.topViewController == self;
+                done(current);
+                if (current) [self exportEcePreset:name];
+            }];
+            [choices addObject:preset];
+        }
+#endif
     }
     UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:choices];
     actions.performsFirstActionWithFullSwipe = NO;
     return actions;
 }
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+static void PublishEditedEceSlot(NSString *pid, NSData *bytes, void (^completion)(int, unsigned));
+
+- (void)exportEcePreset:(NSString *)name {
+    NSString *pid = self.sourceProfileID;
+    if (self.preparingBackup || self.checkingCompanion || !self.companionDirectory ||
+        ![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] ||
+        ![name.lastPathComponent isEqual:name] || ![name.pathExtension.lowercaseString isEqual:@"ess"]) return;
+    self.checkingCompanion = YES;
+    NSString *path = self.companionDirectory;
+    dispatch_async(SaveCopyQueue(), ^{
+        int directory = OpenEceProfileDirectory(path);
+        int fd = directory < 0 ? -1 : openat(directory, name.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        char slotBytes[SKYRIM_ECE_SAVE_SLOT_CAPACITY];
+        size_t length = 0;
+        int error = fd < 0 ? errno : skyrim_ece_slot_from_save(fd, slotBytes, sizeof slotBytes, &length);
+        if (fd >= 0) close(fd);
+        if (directory >= 0) close(directory);
+        NSData *bytes = error ? nil : [NSData dataWithBytes:slotBytes length:length];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.navigationController.topViewController != self || ![pid isEqual:SelectedProfile()[@"id"]]) {
+                self.checkingCompanion = NO;
+                return;
+            }
+            void (^finished)(int, unsigned) = ^(int result, unsigned number) {
+                self.checkingCompanion = NO;
+                if (self.navigationController.topViewController != self) return;
+                NSString *message;
+                if (!result) message = [NSString stringWithFormat:T(@"Saved in slot %u.", @"スロット%uに保存しました。"), number];
+                else if (result == ENODATA) message = T(@"This save has no recorded player face.", @"このセーブにはプレイヤーの顔の記録がありません。");
+                else if (result == ESTALE) message = T(@"The save changed during the check. Try again.", @"確認中に保存内容が変わりました。もう一度お試しください。");
+                else if (result == ENOSPC) message = T(@"No free preset slot or device storage.", @"プリセットの空きスロットか端末の空き容量が足りません。");
+                else message = T(@"Could not create a standard ECE preset from this save.", @"このセーブからECEの標準プリセットを作成できませんでした。");
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:message message:nil preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:T(@"OK", @"OK") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                    if (!result && self.chooseEceSave) [self.navigationController popViewControllerAnimated:YES];
+                }]];
+                [self presentViewController:alert animated:YES completion:nil];
+            };
+            if (error) finished(error,0);
+            else PublishEditedEceSlot(pid, bytes, finished);
+        });
+    });
+}
 static NSString *CompanionResult(SkseInspectStatus status, const SkseInspectInfo *info) {
     switch (status) {
     case SKSE_INSPECT_OK:
@@ -3163,6 +3231,7 @@ static NSString *CompanionResult(SkseInspectStatus status, const SkseInspectInfo
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (saveCopyTargetID || self.preparingBackup || !self.companionDirectory || self.checkingCompanion ||
         (NSUInteger)indexPath.row >= self.saves.count) return;
+    if (self.chooseEceSave) { [self exportEcePreset:self.saves[indexPath.row][@"name"]]; return; }
     self.checkingCompanion = YES;
     NSString *directory = self.companionDirectory;
     NSString *name = self.saves[indexPath.row][@"name"];
@@ -3210,9 +3279,11 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
 @property(nonatomic, strong) NSURL *dllProbeFolder;
 #endif
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
 @property(nonatomic, copy) NSDictionary<NSNumber *,void (^)(void)> *eceActions;
 @property(nonatomic, copy) NSDictionary<NSNumber *,void (^)(void)> *eceDetails;
+@property(nonatomic, copy) void (^eceShown)(SKListController *);
+@property(nonatomic) NSUInteger eceLoadGeneration;
 #endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 @property(nonatomic, copy) NSString *raceMenuPackage;
@@ -3220,6 +3291,12 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #endif
 @end
 @implementation SKListController
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.eceShown) self.eceShown(self);
+}
+#endif
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
 - (void)checkPapyrusCalls {
     static BOOL busy; /* main thread only */
@@ -3299,7 +3376,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
     [self.navigationController pushViewController:check animated:YES];
 }
 #endif
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
 - (void)tableView:(UITableView *)t accessoryButtonTappedForRowWithIndexPath:(NSIndexPath *)p {
     (void)t;
     void (^details)(void)=self.eceDetails[@((NSUInteger)p.row)];
@@ -3317,7 +3394,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #endif
     return count;
 }
-#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_IOS_ECE_PRESET_EDIT)
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p {
     [t deselectRowAtIndexPath:p animated:YES];
     NSUInteger row = (NSUInteger)p.row;
@@ -3327,12 +3404,10 @@ static UITableViewCell *ReusableCell(UITableView *t) {
         --row;
     }
 #endif
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
     void (^ece)(void)=self.eceActions[@(row)];
     if (ece) { ece(); return; }
     void (^details)(void)=self.eceDetails[@(row)];
     if (details) { details(); return; }
-#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
     if (!self.raceMenuPackage || row != self.lines.count) return;
     NSMutableDictionary *profile = ProfileById(self.raceMenuProfile);
@@ -3389,7 +3464,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #endif
     c.textLabel.text = self.lines[row]; c.textLabel.numberOfLines = 0;
     c.textLabel.font = [UIFont systemFontOfSize:14]; c.selectionStyle = UITableViewCellSelectionStyleNone;
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
     if (self.eceActions[@(row)] || self.eceDetails[@(row)]) {
         c.selectionStyle=UITableViewCellSelectionStyleDefault;
         c.accessoryType=self.eceDetails[@(row)] && self.eceActions[@(row)] ?
@@ -3660,11 +3735,8 @@ typedef struct {
     int error;
     SkyrimEceSlotStatus status[40];
     float value[40];
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
     uint8_t digest[40][32];
-    SkyrimEceStockFace face[40];
     bool face_ok[40];
-#endif
 } EcePreviews;
 
 /* The selected profile can differ from the one actually deployed. Never
@@ -3673,6 +3745,12 @@ static NSString *LaunchedEceView(NSString *pid) {
     if (![pid isEqual:activeProfile] || !launchPackageIds.count || launchWithoutMods || launchPluginListFailed ||
         (![pid isEqual:@"default"] && !ValidId(pid))) return nil;
     return CanonicalSupportPath([[Base() stringByAppendingPathComponent:@"Views"] stringByAppendingPathComponent:pid]);
+}
+
+static NSString *EceDataDirectory(NSString *view) {
+    char data[PATH_MAX];
+    if (!view || skyrim_plugin_lookup_child_path(view.fileSystemRepresentation, "Data", data, sizeof data) != 1) return nil;
+    return [NSFileManager.defaultManager stringWithFileSystemRepresentation:data length:strlen(data)];
 }
 
 static EcePreviews InspectEcePresets(NSString *directory, BOOL bundled, BOOL values) {
@@ -3698,11 +3776,10 @@ static EcePreviews InspectEcePresets(NSString *directory, BOOL bundled, BOOL val
                             : skyrim_mod_read_ece_slot(fd, i + 1, &bytes, &length);
         result.status[i] = error ? SKYRIM_ECE_SLOT_MALFORMED :
             skyrim_ece_slot_stock_nose_height((const char *)bytes, length, &result.value[i]);
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-        result.face_ok[i]=!error && skyrim_ece_slot_face_preview((const char *)bytes,length,&result.face[i])==SKYRIM_ECE_SLOT_OK;
-        if (result.status[i]==SKYRIM_ECE_SLOT_OK && !EceDigest(bytes,length,result.digest[i]))
-            result.status[i]=SKYRIM_ECE_SLOT_MALFORMED;
-#endif
+        SkyrimEceStockFace face;
+        bool hashed = !error && EceDigest(bytes,length,result.digest[i]);
+        result.face_ok[i] = hashed && skyrim_ece_slot_face_preview((const char *)bytes,length,&face)==SKYRIM_ECE_SLOT_OK;
+        if (!hashed && result.status[i]==SKYRIM_ECE_SLOT_OK) result.status[i]=SKYRIM_ECE_SLOT_MALFORMED;
         free(bytes);
     }
     close(fd);
@@ -3734,48 +3811,69 @@ static NSString *EceStatusText(SkyrimEceView v) {
         return T(@"Open character creation with a female Nord, then return here.", @"ノルド女性のキャラクター作成画面を開いた状態で、ここに戻ってください。");
     return T(@"Choose a preset to apply only its Nose Height.", @"プリセットを選ぶと、その鼻の高さだけを反映できます。");
 }
-static void EceDetails(NSMutableDictionary *details,NSUInteger row,SKListController *screen,NSString *pid,
-                       NSString *name,const EcePreviews *rows,unsigned i) {
+#endif
+static void PublishEditedEceSlot(NSString *pid, NSData *bytes, void (^completion)(int, unsigned)) {
+    NSDictionary *profile = ProfileById(pid);
+    if (!profile || ![pid isEqual:SelectedProfile()[@"id"]]) { completion(ESTALE,0); return; }
+    int fd = OpenEceProfileDirectory(CanonicalSupportPath(ProfileDir(profile)));
+    if (fd < 0) { completion(errno,0); return; }
+    dispatch_async(ImportQueue(), ^{
+        NSString *stage = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        unsigned slot = 0;
+        NSError *writeError = nil;
+        int error;
+        if ([bytes writeToFile:stage options:NSDataWritingWithoutOverwriting error:&writeError]) {
+            error = skyrim_mod_publish_ece_copy(fd, stage.fileSystemRepresentation, &slot);
+            unlink(stage.fileSystemRepresentation);
+        } else {
+            error = [writeError.domain isEqualToString:NSCocoaErrorDomain] &&
+                writeError.code == NSFileWriteOutOfSpaceError ? ENOSPC : EIO;
+        }
+        close(fd);
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(error,slot); });
+    });
+}
+static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListController *screen, NSString *pid,
+                       NSString *name, const EcePreviews *rows, unsigned i, BOOL bundled) {
     if (!rows->face_ok[i]) return;
-    SkyrimEceStockFace face=rows->face[i];
-    __weak SKListController *weak=screen;
-    details[@(row)]=[^{
-        SKListController *current=weak;
-        if (!current || current.navigationController.topViewController!=current || ![pid isEqual:SelectedProfile()[@"id"]]) return;
-        NSArray<NSString *> *labels=@[
-            T(@"Nose length", @"鼻の長さ"),
-            T(@"Nose height", @"鼻の高さ"),
-            T(@"Jaw height", @"あごの高さ"),
-            T(@"Jaw width", @"あごの幅"),
-            T(@"Jaw depth", @"あごの前後"),
-            T(@"Cheek height", @"頬の高さ"),
-            T(@"Cheek width", @"頬の幅"),
-            T(@"Eye height", @"目の高さ"),
-            T(@"Eye spacing", @"目の間隔"),
-            T(@"Brow height", @"眉の高さ"),
-            T(@"Brow spacing", @"眉の間隔"),
-            T(@"Brow depth", @"眉の前後"),
-            T(@"Mouth height", @"口の高さ"),
-            T(@"Mouth depth", @"口の前後"),
-            T(@"Chin width", @"あご先の幅"),
-            T(@"Chin height", @"あご先の高さ"),
-            T(@"Chin depth", @"あご先の前後"),
-            T(@"Eye depth", @"目の前後")
-        ];
-        NSMutableArray *lines=[NSMutableArray array];
-        for (unsigned f=0;f<SKYRIM_ECE_STOCK_FIELDS;++f)
-            if (face.present & (UINT32_C(1)<<f))
-                [lines addObject:[NSString stringWithFormat:SKCurrentUILanguage()==SKUIArabic ? @"%@ · \u200e%.6f" : @"%@ · %.6f",labels[f],(double)face.value[f]]];
-        if (!lines.count) [lines addObject:T(@"No standard face values in this file.",@"このファイルには標準の顔の値が含まれていません。")];
-        if (face.other_rows) [lines addObject:[NSString stringWithFormat:T(@"Other preset entries: %u",@"その他のプリセット項目数：%u"),face.other_rows]];
-        SKListController *next=[[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
-        next.title=name; next.lines=lines;
-        next.footer=T(@"Preview for the default human slider settings in ECE 1.59. Viewing values does not change the character.",
-                      @"ECE 1.59の標準の人間用スライダー設定で換算した値です。表示しただけではキャラクターは変わりません。");
-        next.tableView.semanticContentAttribute=current.tableView.semanticContentAttribute;
-        [current.navigationController pushViewController:next animated:YES];
+    NSData *expected = [NSData dataWithBytes:rows->digest[i] length:sizeof rows->digest[i]];
+    __weak SKListController *weak = screen;
+    details[@(row)] = [^{
+        SKListController *current = weak;
+        if (!current || current.navigationController.topViewController != current || ![pid isEqual:SelectedProfile()[@"id"]]) return;
+        NSString *view = LaunchedEceView(pid);
+        NSString *profile = CanonicalSupportPath(ProfileDir(ProfileById(pid)));
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            NSString *data = EceDataDirectory(view);
+            int fd = OpenEceProfileDirectory(bundled ? data : profile);
+            uint8_t *bytes = NULL, hash[32];
+            size_t length = 0;
+            int error = fd < 0 ? errno : (bundled ? skyrim_mod_read_ece_bundled(fd,i,&bytes,&length)
+                                                  : skyrim_mod_read_ece_slot(fd,i+1,&bytes,&length));
+            if (fd >= 0) close(fd);
+            NSData *source = nil;
+            SkyrimEceStockFace face = {0};
+            if (!error && EceDigest(bytes,length,hash) && !memcmp(hash,expected.bytes,sizeof hash) &&
+                skyrim_ece_slot_face_preview((const char *)bytes,length,&face)==SKYRIM_ECE_SLOT_OK)
+                source = [NSData dataWithBytesNoCopy:bytes length:length freeWhenDone:YES];
+            else free(bytes);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (current.navigationController.topViewController != current || ![pid isEqual:SelectedProfile()[@"id"]]) return;
+                if (!source || (view && ![view isEqual:LaunchedEceView(pid)])) {
+                    Notice(T(@"Could not check the presets in this profile.", @"このプロファイルのプリセットを確認できませんでした。"));
+                    if (current.eceShown) current.eceShown(current);
+                    return;
+                }
+                UIViewController *editor = skyrim_ece_editor(name, source, face, data, ^(NSData *copy, void (^completion)(int,unsigned)) {
+                    PublishEditedEceSlot(pid,copy,completion);
+                });
+                editor.view.semanticContentAttribute = current.tableView.semanticContentAttribute;
+                [current.navigationController pushViewController:editor animated:YES];
+            });
+        });
     } copy];
 }
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 static void EcePick(SKListController *screen,NSString *pid,NSString *name,SkyrimEceChoice choice) {
     if (!screen || screen.navigationController.topViewController!=screen || screen.presentedViewController ||
         ![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] || !EceTrialProfile(ProfileById(pid))) return;
@@ -4038,23 +4136,29 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
     if ((NSUInteger)p.row >= self.found.count || self.found[p.row].unsignedIntValue != SKYRIM_FEATURE_ECE) return;
     NSString *pid = self.shownProfileID;
     if (![SelectedProfile()[@"id"] isEqual:pid]) { [self reload]; return; }
-    NSString *path = CanonicalSupportPath(ProfileDir(ProfileById(pid)));
-    NSString *view = LaunchedEceView(pid);
     SKListController *preview = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     preview.title = @"Enhanced Character Edit";
     preview.lines = @[T(@"Reading presets…", @"プリセットを読み込み中…")];
     preview.footer = T(@"Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged.",
                        @"鼻の高さを標準の範囲（−1〜+1）で表示します。キャラクターの外見やセーブは変更しません。");
     preview.tableView.semanticContentAttribute = t.semanticContentAttribute;
+    __weak typeof(self) weak = self;
+    preview.eceShown = ^(SKListController *list) { [weak reloadEceList:list profile:pid]; };
     [self.navigationController pushViewController:preview animated:YES];
+}
+- (void)reloadEceList:(SKListController *)preview profile:(NSString *)pid {
+    NSString *path = CanonicalSupportPath(ProfileDir(ProfileById(pid)));
+    NSString *view = LaunchedEceView(pid);
+    NSUInteger generation = ++preview.eceLoadGeneration;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         EcePreviews result = InspectEcePresets(path, NO, YES);
         EcePreviews bundled = InspectEcePresets(view, YES, YES);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (preview.navigationController.topViewController != preview) return;
+            if (preview.navigationController.topViewController != preview || preview.eceLoadGeneration != generation) return;
             NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            NSMutableDictionary *details = [NSMutableDictionary dictionary];
+            NSMutableDictionary *actions = [NSMutableDictionary dictionary];
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-            NSMutableDictionary *actions=[NSMutableDictionary dictionary], *details=[NSMutableDictionary dictionary];
             bool edit=false;
 #endif
             if (![SelectedProfile()[@"id"] isEqual:pid] || !ProfileById(pid)) {
@@ -4090,8 +4194,8 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                 for (unsigned i = 0; !result.error && i < 40; ++i) {
                     if (!(result.slots & (UINT64_C(1) << i))) continue;
                     NSString *value = EceValueText(result.status[i], result.value[i]);
+                    EceDetails(details,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,NO);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-                    EceDetails(details,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i);
                     if (edit) EceAction(actions,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,false);
 #endif
                     [lines addObject:[NSString stringWithFormat:T(@"Slot %u · %@", @"スロット%u · %@"), i + 1, value]];
@@ -4105,8 +4209,8 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                         NSString *name = @(skyrim_mod_ece_bundled_name(i));
                         if (SKCurrentUILanguage() == SKUIArabic)
                             name = [NSString stringWithFormat:@"\u2066%@\u2069", name];
+                        EceDetails(details,lines.count,preview,pid,name,&bundled,i,YES);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-                        EceDetails(details,lines.count,preview,pid,name,&bundled,i);
                         if (edit) EceAction(actions,lines.count,preview,pid,name,&bundled,i,true);
 #endif
                         [lines addObject:[NSString stringWithFormat:@"%@ · %@", name, EceValueText(bundled.status[i], bundled.value[i])]];
@@ -4115,9 +4219,21 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                     [lines addObject:T(@"Enable ECE 1.59 in this profile and restart to see its bundled presets. You can also import a numbered .slot file (1–40).",
                         @"このプロファイルでECE 1.59を有効にして再起動すると、同梱プリセットを確認できます。番号付きの .slot ファイル（1〜40番）も追加できます。")];
                 }
+                if ([pid isEqual:activeProfile]) {
+                    __weak SKListController *weakList = preview;
+                    actions[@(lines.count)] = [^{
+                        SKListController *list = weakList;
+                        if (list.navigationController.topViewController != list || ![pid isEqual:SelectedProfile()[@"id"]]) return;
+                        SKSaves *saves = [[SKSaves alloc] initWithStyle:UITableViewStyleInsetGrouped];
+                        saves.chooseEceSave = YES;
+                        [list.navigationController pushViewController:saves animated:YES];
+                    } copy];
+                    [lines addObject:T(@"Create preset from a save", @"セーブからプリセットを作成")];
+                }
             }
+            preview.eceDetails=details;
+            preview.eceActions=actions;
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-            preview.eceActions=actions; preview.eceDetails=details;
             if (edit) preview.footer=T(@"Only Nose Height changes. Other sliders, hair, and custom races stay as they are.",
                                        @"変更するのは鼻の高さだけです。他のスライダー、髪、カスタム種族は変更しません。");
 #endif

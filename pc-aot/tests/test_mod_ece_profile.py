@@ -62,6 +62,63 @@ class EceProfileTests(unittest.TestCase):
         command = [self.binary, self.data, "replay"] if data is None else [self.binary, data, "sha256", sys.executable]
         return tuple(map(int, subprocess.check_output(command, text=True, timeout=10).split()))
 
+    def preview(self, root=None, *, real=False, refuse_second=False):
+        command = [self.binary, root or self.data]
+        if real:
+            command.extend(["preview-sha256", sys.executable])
+        else:
+            command.append("preview-refuse-second" if refuse_second else "preview-replay")
+        return tuple(map(int, subprocess.check_output(command, text=True, timeout=10).split()))
+
+    def release_file(self, root, relative):
+        source = root
+        for component in relative.parts:
+            candidates = [p for p in source.iterdir() if p.name.lower() == component.lower()]
+            self.assertEqual(len(candidates), 1)
+            source = candidates[0]
+        return source
+
+    def test_preview_returns_both_authenticated_buffers(self):
+        # The C driver checks the consumed buffers and lengths against those
+        # presented to the digest callback, even when filenames differ in case.
+        ini = self.data / SLIDERS
+        ini.rename(ini.with_name(ini.name.lower()))
+        self.assertEqual(self.preview(), (MATCH, 2, MARKERS[SLIDERS][0], MARKERS[FACE][0]))
+        self.assertEqual(self.preview(refuse_second=True), (UNREADABLE, 2, 0, 0))
+
+    def test_preview_missing_ini_or_bad_head_never_exposes_partial_assets(self):
+        head = self.data / FACE
+        with head.open("r+b") as stream:
+            stream.write(b"wrong same-length head")
+        self.assertEqual(self.preview(), (NONDEFAULT, 2, 0, 0))
+        head.write_bytes(b"truncated")
+        self.assertEqual(self.preview(), (NONDEFAULT, 1, 0, 0))
+        head.unlink()
+        self.assertEqual(self.preview(), (MISSING, 1, 0, 0))
+        ini = self.data / SLIDERS
+        ini.unlink()
+        self.assertEqual(self.preview(), (MISSING, 0, 0, 0))
+        ini.symlink_to(head)
+        self.assertEqual(self.preview(), (UNREADABLE, 0, 0, 0))
+
+    def test_preview_reads_exact_pinned_bytes_and_rejects_a_changed_last_byte(self):
+        directory = os.environ.get("SKYRIM_TEST_ECE_DEFAULT_DATA")
+        if not directory:
+            self.skipTest("owner's default ECE 1.59 Data files required")
+        root = Path(directory)
+        expected = (MATCH, 2, MARKERS[SLIDERS][0], MARKERS[FACE][0])
+        self.assertEqual(self.preview(root, real=True), expected)
+        for relative in (FACE, SLIDERS):
+            shutil.copyfile(self.release_file(root, relative), self.data / relative)
+        self.assertEqual(self.preview(real=True), expected)
+        for relative, checked in ((FACE, 2), (SLIDERS, 1)):
+            with (self.data / relative).open("r+b") as copy:
+                copy.seek(-1, os.SEEK_END)
+                last = copy.read(1)
+                copy.seek(-1, os.SEEK_END)
+                copy.write(bytes([last[0] ^ 1]))
+            self.assertEqual(self.preview(real=True), (NONDEFAULT, checked, 0, 0))
+
     def test_default_files_and_case_variations(self):
         self.assertEqual(self.checked(), (MATCH, len(MARKERS)))
         (self.data / FACE).rename(self.data / FACE.with_name(FACE.name.lower()))
@@ -165,12 +222,7 @@ class EceProfileTests(unittest.TestCase):
         for path in MARKERS:
             target = self.data / path
             # Preserve the release member's original spelling for private staged input.
-            source = root
-            for component in path.parts:
-                candidates = [p for p in source.iterdir() if p.name.lower() == component.lower()]
-                self.assertEqual(len(candidates), 1)
-                source = candidates[0]
-            shutil.copyfile(source, target)
+            shutil.copyfile(self.release_file(root, path), target)
         self.assertEqual(self.checked(self.data), (MATCH, len(MARKERS)))
         with (self.data / FACE).open("r+b") as stream:
             stream.seek(-1, os.SEEK_END)

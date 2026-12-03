@@ -14,7 +14,10 @@ typedef enum {
     SKYRIM_ECE_SLOT_MALFORMED,
     SKYRIM_ECE_SLOT_NO_NOSE_HEIGHT,
     SKYRIM_ECE_SLOT_BAD_NOSE_HEIGHT,
-    SKYRIM_ECE_SLOT_UNSUPPORTED_VERSION
+    SKYRIM_ECE_SLOT_UNSUPPORTED_VERSION,
+    SKYRIM_ECE_SLOT_FIELD_ABSENT,
+    SKYRIM_ECE_SLOT_BAD_EDIT,
+    SKYRIM_ECE_SLOT_SHORT_BUFFER
 } SkyrimEceSlotStatus;
 
 /* Read-only correspondence between the default human ECE 1.59 slider
@@ -27,6 +30,21 @@ typedef struct {
 } SkyrimEceStockFace;
 unsigned skyrim_ece_slot_field_id(unsigned index);
 SkyrimEceSlotStatus skyrim_ece_slot_face_preview(const char *slot, size_t length, SkyrimEceStockFace *out);
+
+/* Make a separate preset from a validated source. changed is a mask of field
+ * indices present in both the source and values; unselected values are ignored.
+ * Each changed normalized value must be finite and in [-1, 1]. Only the
+ * selected numeric tokens are replaced. An already equal value, including
+ * its zero sign, retains its original spelling. New tokens use six decimal
+ * places in the scale of the original row (1.5 multiplier in legacy rows).
+ * The decoded value can differ from the request by up to 0.0000008.
+ *
+ * With output == NULL and capacity == 0, returns the exact byte length. A
+ * second call with a separate buffer writes that many bytes without a NUL.
+ * Source and destination must stay disjoint and stable during each call.
+ * On any error neither output nor result_length is changed. */
+SkyrimEceSlotStatus skyrim_ece_slot_edit(const char *slot, size_t length, const SkyrimEceStockFace *values,
+                                       uint32_t changed, char *output, size_t capacity, size_t *result_length);
 
 /* Read the raw signed NoseUpDown value (ID 12) of an ECE LE face slot.
  * The caller retains the source. The output is written only on success.

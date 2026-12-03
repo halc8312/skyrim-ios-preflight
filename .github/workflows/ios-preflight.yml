@@ -309,18 +309,23 @@ jobs:
           test "$(git -C "$SKYRIM_SKYDREAM_SOURCE" rev-parse HEAD)" = "$commit"
           core=experiments/classic-racemenu-apply
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-          for src in ios/runtime-port/mod_ece_{profile,slot,tri_host,request,menu,trial,live}.c \
-              "$core"/ece_{head_geometry,nose_witness,geometry_lease,tri_lease,tri_lease_stock,nose_preview,nose_edit,extra_preview,slot_vertices}.c; do
+          for src in ios/runtime-port/mod_ece_{profile,slot,save_slot,tri_host,request,menu,trial,live}.c \
+              "$core"/ece_{head_geometry,nose_witness,geometry_lease,tri_file,stock_part_preview,tri_lease,tri_lease_stock,nose_preview,nose_edit,extra_preview,slot_vertices}.c; do
             echo "Checking $src"
             xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
               -std=gnu11 -O2 -Wall -Wextra -Werror -I "$core" -I ios/runtime-port -I ios/private-abi \
               -I experiments/fuz-voice -isystem "$SKYRIM_SKYDREAM_SOURCE/runtime" \
               -c "$src" -o "$RUNNER_TEMP/$(basename "$src" .c).o"
           done
+          for src in ios/runtime-port/mod_ece_{editor,preview}.m; do
+            xcrun --sdk iphoneos clang -target arm64-apple-ios18.0 -isysroot "$sdk" \
+              -fobjc-arc -fmodules -O2 -Wall -Werror -I "$core" -I ios/runtime-port \
+              -c "$src" -o "$RUNNER_TEMP/$(basename "$src" .m).o"
+          done
           CC=clang PYTHONPATH="tests:$core" python3 -B -m unittest -v \
-            test_mod_ece_part test_mod_ece_profile test_mod_ece_request test_mod_ece_live test_mod_ece_face_preview test_ece_tri_lease test_ece_nose_edit test_ui_language \
-            test_ece_nose_length test_ece_face_displacement test_ece_extra_preview test_ece_slot_vertices test_ece_ess_face
-          CC=clang PYTHONPATH=tests python3 -B -m unittest -v -k ece_bundled test_mod_archive
+            test_mod_ece_part test_mod_ece_profile test_mod_ece_request test_mod_ece_live test_mod_ece_face_preview test_mod_ece_save_slot test_ece_tri_lease test_ece_nose_edit test_ui_language \
+            test_ece_nose_length test_ece_face_displacement test_ece_stock_part_preview test_ece_extra_preview test_ece_slot_vertices test_ece_ess_face
+          CC=clang PYTHONPATH=tests python3 -B -m unittest -v -k ece_ test_mod_archive
       - name: Prepare the pinned simulator dependencies
         if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens }}
         working-directory: pc-aot

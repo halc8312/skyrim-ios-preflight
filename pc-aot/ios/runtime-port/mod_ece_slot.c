@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "mod_ece_slot.h"
 #include <limits.h>
+#include <math.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -9,6 +10,18 @@ enum { NOSE_HEIGHT_ID = 12, SLOT_LINE_LIMIT = 1024, NUMBER_LIMIT = 64, ECE_FRACT
 typedef struct {
     const char *next, *end;
 } SlotText;
+
+typedef struct {
+    SlotText number;
+    size_t line_length;
+    unsigned index;
+    bool legacy;
+} StockRow;
+
+typedef struct {
+    StockRow row[SKYRIM_ECE_STOCK_FIELDS];
+    unsigned count;
+} StockRows;
 
 static void skip_space(SlotText *text) {
     while (text->next < text->end && (*text->next == ' ' || *text->next == '\t')) ++text->next;
@@ -82,7 +95,7 @@ static float converted(double x,bool stock,bool legacy) {
     return (float)x;
 }
 static SkyrimEceSlotStatus read_values(const char *slot, size_t length, bool stock,
-                                       float *out, SkyrimEceStockFace *face) {
+                                       float *out, SkyrimEceStockFace *face, StockRows *rows) {
     SkyrimEceStockFace parsed = {0};
     if (length > SKYRIM_ECE_SLOT_LIMIT) return SKYRIM_ECE_SLOT_TOO_LARGE;
     if (!slot || !length || (!out && !face) || memchr(slot, '\0', length)) return SKYRIM_ECE_SLOT_MALFORMED;
@@ -95,7 +108,8 @@ static SkyrimEceSlotStatus read_values(const char *slot, size_t length, bool sto
     while (slot < end) {
         const char *newline = memchr(slot, '\n', (size_t)(end - slot));
         const char *line_end = newline ? newline : end;
-        if ((size_t)(line_end - slot) > SLOT_LINE_LIMIT) return SKYRIM_ECE_SLOT_MALFORMED;
+        const size_t line_length = (size_t)(line_end - slot);
+        if (line_length > SLOT_LINE_LIMIT) return SKYRIM_ECE_SLOT_MALFORMED;
         SlotText line = {slot, line_end};
         slot = newline ? newline + 1 : end;
         skip_space(&line);
@@ -135,6 +149,7 @@ static SkyrimEceSlotStatus read_values(const char *slot, size_t length, bool sto
                 return nose ? SKYRIM_ECE_SLOT_BAD_NOSE_HEIGHT : SKYRIM_ECE_SLOT_MALFORMED;
             parsed.present |= bit;
             parsed.value[index]=converted(value,true,legacy);
+            if (rows) rows->row[rows->count++] = (StockRow){line, line_length, index, legacy};
         } else if (face && !negative && id) {
             ++parsed.other_rows;
         }
@@ -154,13 +169,94 @@ static SkyrimEceSlotStatus read_values(const char *slot, size_t length, bool sto
 }
 
 SkyrimEceSlotStatus skyrim_ece_slot_read_nose_height(const char *slot, size_t length, float *out) {
-    return read_values(slot, length, false, out, NULL);
+    return read_values(slot, length, false, out, NULL, NULL);
 }
 
 SkyrimEceSlotStatus skyrim_ece_slot_stock_nose_height(const char *slot, size_t length, float *out) {
-    return read_values(slot, length, true, out, NULL);
+    return read_values(slot, length, true, out, NULL, NULL);
 }
 
 SkyrimEceSlotStatus skyrim_ece_slot_face_preview(const char *slot,size_t length,SkyrimEceStockFace *out) {
-    return read_values(slot,length,true,NULL,out);
+    return read_values(slot,length,true,NULL,out,NULL);
+}
+
+typedef struct {
+    SlotText original;
+    char replacement[sizeof("-1.000000") - 1];
+    size_t length;
+} StockEdit;
+
+static size_t write_stock_number(float value, bool legacy, char *text) {
+    double magnitude = value;
+    size_t at = 0;
+    if (signbit(value)) {
+        text[at++] = '-';
+        magnitude = -magnitude;
+    }
+    if (legacy) magnitude /= 1.5;
+    const unsigned millionths = (unsigned)(magnitude * 1000000.0 + 0.5);
+    text[at++] = (char)('0' + millionths / 1000000u);
+    text[at++] = '.';
+    for (unsigned place = 100000u; place; place /= 10u)
+        text[at++] = (char)('0' + millionths / place % 10u);
+    return at;
+}
+
+static bool overlaps(const void *a, size_t a_length, const void *b, size_t b_length) {
+    const uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
+    return a_length && b_length && (x <= y ? y - x < a_length : x - y < b_length);
+}
+
+SkyrimEceSlotStatus skyrim_ece_slot_edit(const char *slot, size_t length, const SkyrimEceStockFace *values,
+                                       uint32_t changed, char *output, size_t capacity, size_t *result_length) {
+    const uint32_t valid_fields = (UINT32_C(1) << SKYRIM_ECE_STOCK_FIELDS) - 1;
+    if (!values || !result_length || (!output && capacity) || (changed & ~valid_fields))
+        return SKYRIM_ECE_SLOT_BAD_EDIT;
+    if (overlaps(result_length, sizeof *result_length, slot, length) ||
+        overlaps(result_length, sizeof *result_length, values, sizeof *values))
+        return SKYRIM_ECE_SLOT_BAD_EDIT;
+
+    SkyrimEceStockFace source;
+    StockRows rows = {0};
+    SkyrimEceSlotStatus status = read_values(slot, length, true, NULL, &source, &rows);
+    if (status != SKYRIM_ECE_SLOT_OK) return status;
+    if (changed & ~(source.present & values->present)) return SKYRIM_ECE_SLOT_FIELD_ABSENT;
+
+    StockEdit edits[SKYRIM_ECE_STOCK_FIELDS];
+    unsigned count = 0;
+    size_t needed = length;
+    for (unsigned i = 0; i < rows.count; ++i) {
+        StockRow row = rows.row[i];
+        if (!(changed & (UINT32_C(1) << row.index))) continue;
+        const float value = values->value[row.index], old = source.value[row.index];
+        if (!(value >= -1.0f && value <= 1.0f)) return SKYRIM_ECE_SLOT_BAD_EDIT;
+        if (value == old && signbit(value) == signbit(old)) continue;
+        StockEdit *edit = &edits[count++];
+        edit->original = row.number;
+        edit->length = write_stock_number(value, row.legacy, edit->replacement);
+        const size_t original_length = (size_t)(row.number.end - row.number.next);
+        if (row.line_length - original_length + edit->length > SLOT_LINE_LIMIT)
+            return SKYRIM_ECE_SLOT_TOO_LARGE;
+        needed = needed - original_length + edit->length;
+    }
+    if (needed > SKYRIM_ECE_SLOT_LIMIT) return SKYRIM_ECE_SLOT_TOO_LARGE;
+    if (output) {
+        if (capacity < needed) return SKYRIM_ECE_SLOT_SHORT_BUFFER;
+        if (overlaps(output, needed, slot, length) || overlaps(output, needed, values, sizeof *values) ||
+            overlaps(output, needed, result_length, sizeof *result_length)) return SKYRIM_ECE_SLOT_BAD_EDIT;
+        char *dest = output;
+        const char *from = slot;
+        for (unsigned i = 0; i < count; ++i) {
+            const StockEdit *edit = &edits[i];
+            size_t prefix = (size_t)(edit->original.next - from);
+            memcpy(dest, from, prefix);
+            dest += prefix;
+            memcpy(dest, edit->replacement, edit->length);
+            dest += edit->length;
+            from = edit->original.end;
+        }
+        memcpy(dest, from, (size_t)(slot + length - from));
+    }
+    *result_length = needed;
+    return SKYRIM_ECE_SLOT_OK;
 }

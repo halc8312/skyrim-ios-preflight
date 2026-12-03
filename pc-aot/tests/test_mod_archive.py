@@ -1,4 +1,5 @@
 """Real MOD archive reader, data-root detection and launch view; authored files only."""
+from contextlib import ExitStack
 import errno
 import hashlib
 import os
@@ -610,6 +611,80 @@ class ModArchiveTests(unittest.TestCase):
         self.assertEqual(self.run_driver("ece-slot", staged, end, other), f"ece-slot {errno.EEXIST} 40\n")
         self.assertEqual(occupied.read_bytes(), b"older case spelling")
         self.assertEqual(sum(p.name.lower() == end.lower() for p in occupied.parent.iterdir()), 1)
+
+    def test_ece_copy_publishes_in_first_free_numbered_slot(self):
+        profile = self.dir / "ece-edited"
+        profile.mkdir()
+        stage = self.dir / "edited-inbox.slot"
+        stage.write_bytes(b"first draft")
+        self.assertEqual(self.run_driver("ece-copy", stage, profile), "ece-copy 0 1\n")
+        stage.unlink()
+        self.assertEqual(self.ece_read(profile, 1), (0, b"first draft"))
+        cme = profile / "Documents/My Games/Skyrim/CME_save"
+        existing = cme / "_2_COMMONTRIRACES.SLOT"
+        existing.write_bytes(b"mixed-case occupied")
+        (cme / "_4_commonTriRaces.slot").write_bytes(b"canonical occupied")
+        stage.write_bytes(b"another draft")
+        self.assertEqual(self.run_driver("ece-copy", stage, profile), "ece-copy 0 3\n")
+        stage.unlink()
+        self.assertEqual(self.ece_read(profile, 3), (0, b"another draft"))
+        self.assertEqual(existing.read_bytes(), b"mixed-case occupied")
+        self.assertEqual(self.ece_read(profile, 4), (0, b"canonical occupied"))
+
+    def test_ece_copy_full_profile_and_invalid_stage_keep_all_files(self):
+        profile = self.dir / "ece-full"
+        cme = profile / "Documents/My Games/Skyrim/CME_save"
+        cme.mkdir(parents=True)
+        stage = self.dir / "ece-draft-input"
+        self.assertEqual(self.run_driver("ece-copy", stage, profile), f"ece-copy {errno.ENOENT} 0\n")
+        stage.touch()
+        self.assertEqual(self.run_driver("ece-copy", stage, profile), f"ece-copy {errno.EINVAL} 0\n")
+        self.assertEqual(list(cme.iterdir()), [])
+        self.assertEqual(stage.read_bytes(), b"")
+        expected = {f"_{i}_commonTriRaces.slot": bytes([i]) for i in range(1, 41)}
+        for name, data in expected.items():
+            (cme / name).write_bytes(data)
+        stage.write_bytes(b"this draft still belongs to its caller")
+        self.assertEqual(self.run_driver("ece-copy", stage, profile), f"ece-copy {errno.ENOSPC} 0\n")
+        self.assertEqual({p.name: p.read_bytes() for p in cme.iterdir()}, expected)
+        self.assertEqual(stage.read_bytes(), b"this draft still belongs to its caller")
+
+    def test_concurrent_ece_copy_publications_preserve_each_draft(self):
+        profile = self.dir / "ece-concurrent"
+        cme = profile / "Documents/My Games/Skyrim/CME_save"
+        cme.mkdir(parents=True)
+        (cme / "_1_commonTriRaces.slot").write_bytes(b"existing")
+        pairs = []
+        rpipe, wpipe = os.pipe()
+        with os.fdopen(rpipe, "rb") as gate, os.fdopen(wpipe, "wb") as release, ExitStack() as children:
+            try:
+                for i in range(12):
+                    staged = self.dir / f"concurrent-{i}.slot"
+                    staged.write_bytes(bytes([i, 17, 32]))
+                    process = children.enter_context(subprocess.Popen(
+                        [self.bin, "ece-copy", staged, profile, "--wait"],
+                        stdin=gate, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                    pairs.append((process, staged))
+                for process, _ in pairs:
+                    self.assertEqual(process.stdout.readline(), "ready\n")
+            finally:
+                release.write(b"x" * len(pairs))
+                release.flush()
+            published = {}
+            for process, staged in pairs:
+                out, err = process.communicate(timeout=15)
+                self.assertEqual(process.returncode, 0, err)
+                _, status, slot = out.split()
+                self.assertEqual(int(status), 0, out)
+                slot = int(slot)
+                self.assertNotIn(slot, published)
+                published[slot] = staged.read_bytes()
+                staged.unlink()
+            self.assertEqual(set(published), set(range(2, len(pairs) + 2)))
+            # Reads require a stable profile directory, including its siblings.
+            for slot, original in published.items():
+                self.assertEqual(self.ece_read(profile, slot), (0, original))
+        self.assertEqual(self.ece_read(profile, 1), (0, b"existing"))
 
     def test_ece_list_and_read_case_matched_paths_without_creating_files(self):
         profile = self.dir / "ece-lookup"

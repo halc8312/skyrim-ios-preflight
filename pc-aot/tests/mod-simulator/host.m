@@ -189,7 +189,7 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
             [NSException raise:NSInternalInconsistencyException format:@"Expected the ordinary ECE fixture profile"];
         if (eceStage(@"-ECETrialSource")) {
             NSURL *path = [[NSURL fileURLWithPath:active] URLByAppendingPathComponent:@"Documents/My Games/Skyrim"];
-            for (NSString *name in @[@"Authored Save.ess", @"Authored Save.skse"])
+            for (NSString *name in @[@"Authored Save.ess", @"Authored Save.skse", @"Authored Face.ess"])
                 copyFixture([fixtures URLByAppendingPathComponent:name],
                             [[path URLByAppendingPathComponent:@"Saves"] URLByAppendingPathComponent:name]);
             copyFixture([fixtures URLByAppendingPathComponent:@"FacePresets"], [path URLByAppendingPathComponent:@"CME_save"]);

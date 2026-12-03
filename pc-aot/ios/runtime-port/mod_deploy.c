@@ -382,6 +382,28 @@ int skyrim_mod_list_ece_slots(int profile, uint64_t *slots) {
     return ece_list(profile, ECE_PROFILE, slots);
 }
 
+int skyrim_mod_publish_ece_copy(int profile, const char *staged, unsigned *slot) {
+    if (!slot) return EINVAL;
+    *slot = 0;
+    uint64_t occupied = 0;
+    int error = skyrim_mod_list_ece_slots(profile, &occupied);
+    /* Concurrent publication can invalidate this optional directory snapshot.
+     * The exclusive publish below resolves each candidate against its current name. */
+    if (error == ESTALE) occupied = 0;
+    else if (error && error != ENOENT) return error;
+    for (unsigned n = 1; n <= 40; ++n) {
+        if (occupied & (UINT64_C(1) << (n - 1))) continue;
+        char name[ECE_NAME_SIZE];
+        ece_filename(n, name);
+        unsigned published = 0;
+        error = skyrim_mod_publish_ece_slot(profile, staged, name, &published);
+        if (error == EEXIST) continue;
+        if (!error) *slot = published;
+        return error;
+    }
+    return ENOSPC;
+}
+
 int skyrim_mod_list_ece_bundled(int data, uint64_t *mask) {
     return ece_list(data, ECE_BUNDLED, mask);
 }

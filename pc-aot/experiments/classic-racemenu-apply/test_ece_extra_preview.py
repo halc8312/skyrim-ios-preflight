@@ -101,7 +101,7 @@ class ExtraPreviewTests(unittest.TestCase):
             flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
             if sys.platform.startswith("linux"):
                 flags += ["-fno-pie", "-no-pie"]
-        subprocess.run([cc, *flags, HERE / "ece_extra_preview.c", HERE / "test_ece_extra_preview.c",
+        subprocess.run([cc, *flags, HERE / "ece_extra_preview.c", HERE / "ece_tri_file.c", HERE / "test_ece_extra_preview.c",
                         "-lm", "-o", cls.binary], cwd=temp.name, env={**os.environ, "TMPDIR": temp.name},
                        check=True, timeout=60)
 

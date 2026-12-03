@@ -151,12 +151,17 @@ target_sources(skyrim_ios_runtime PRIVATE
 target_include_directories(skyrim_ios_runtime PRIVATE "${cosave_source}")
 if(SKYRIM_IOS_CLASSIC_SKSE)
     set(skse_vm_source "${SKYRIM_IOS_ROOT}/experiments/skse-plugin-vm")
+    set(ece_sources "${SKYRIM_IOS_ROOT}/experiments/classic-racemenu-apply")
     target_sources(skyrim_ios_runtime PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_requirements.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_features.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_slot.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_slot.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_profile.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_save_slot.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_editor.m" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_preview.m"
+        "${ece_sources}/ece_stock_part_preview.c" "${ece_sources}/ece_tri_file.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/enb_ini.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_fx.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_preset.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_fuz.c"
         "${skse_vm_source}/classic_pex.c")
-    target_include_directories(skyrim_ios_runtime PRIVATE "${skse_vm_source}")
+    target_include_directories(skyrim_ios_runtime PRIVATE "${skse_vm_source}" "${ece_sources}")
+    set_property(SOURCE "${ece_sources}/ece_stock_part_preview.c" APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
     target_compile_definitions(skyrim_ios_runtime PRIVATE SKYRIM_IOS_CLASSIC_SKSE=1 SKYDREAM_SKSE=1)
     if(SKYRIM_IOS_ENB)
         set(enb_sources
@@ -171,7 +176,6 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
         set(skyui_density_source "${SKYRIM_IOS_ROOT}/experiments/classic-skyui-density")
         set(camera_sources "${SKYRIM_IOS_ROOT}/experiments/classic-camera")
         set(loading_menu_sources "${SKYRIM_IOS_ROOT}/experiments/classic-loading-menu")
-        set(ece_sources "${SKYRIM_IOS_ROOT}/experiments/classic-racemenu-apply")
         set(highheel_sources "${SKYRIM_IOS_ROOT}/experiments/classic-highheels")
         set(save_publication "${SKYRIM_IOS_ROOT}/experiments/classic-save-publish")
         target_sources(skyrim_ios_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/classic_vm_epoch.c"
@@ -182,7 +186,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_camera_host.c"
             "${loading_menu_sources}/loading_menu.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_loading_menu_host.c"
             "${loading_menu_sources}/menu_focus.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_menu_focus_host.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_profile.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_tri_host.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_tri_host.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_highheel_pex_host.c" "${highheel_sources}/highheel_identity.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_highheel_effect_host.c" "${highheel_sources}/highheel_effect.c"
             "${highheel_sources}/highheel_lifetimes.c"

@@ -21,7 +21,7 @@ import zlib
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "tests"))
 from test_mod_archive import ECE_BUNDLED, ECE_PRESETS
-from test_mod_ece_profile import MARKERS, RACE, SLIDERS
+from test_mod_ece_profile import FACE, MARKERS, RACE, SLIDERS
 from test_mod_ece_slot import HEADER, V2, action_body, instructions, pushed_pool_names
 
 V = HEADER + V2
@@ -86,6 +86,60 @@ class VertexSlotTests(unittest.TestCase):
         rows = b"".join(f"-{10000+i}, {0x808182}\n".encode() for i in reversed(range(898)))
         self.assertEqual(self.decode(V + rows + b"-800, 898\n800,897"),
                          expected(898, 897, edits=[(i, 1, 2, 3) for i in range(898)]))
+
+    def female_projection(self, before, slot, edits=()):
+        after = bytearray(before)
+        for i, delta in edits:
+            for axis, hundredths in enumerate(delta):
+                at = 12*i + 4*axis
+                if hundredths:
+                    old, = struct.unpack_from("<f", before, at)
+                    new = Decimal.from_float(old) + Decimal(hundredths) / 100
+                    struct.pack_into("<f", after, at, float(new))
+        self.assertTrue(after[12*888:] == before[12*888:])
+        out = subprocess.check_output([self.exe, "--female-projection"], input=before + after + slot,
+                                      cwd=self.exe.parent, timeout=10)
+        return tuple(map(int, out.split()))
+
+    def test_female_model_boundaries_and_mismatched_slots(self):
+        # An authored private buffer with a signed zero on every vertex.
+        before = struct.pack("<3f", 1.25, -0.0, -1.75) * 996
+        edits = ((0, (127, 0, -127)), (887, (0, 1, 0)))
+        rows = b"-10000,16678656\n-10887,8355967\n"  # FE7F00 and 7F807F
+        self.assertEqual(self.female_projection(before, V + META + rows, edits), (0, 2))
+        self.assertEqual(self.female_projection(before, V + META), (0, 0))
+        for slot, status in ((V+b"-800,898\n800,0\n"+rows, 4), (V+b"12,0\n", 4),
+                             (V+META+b"-10888,1\n", 1), (V+META+b"-10897,1\n", 1)):
+            with self.subTest(slot=slot):
+                self.assertEqual(self.female_projection(before, slot), (status, 65535))
+        damaged = bytearray(before)
+        struct.pack_into("<f", damaged, len(before)-4, float("nan"))
+        self.assertEqual(self.female_projection(damaged, V + META), (1, 65535))
+
+    def test_owned_female_head_and_picker_with_authored_offsets(self):
+        root = self.data()
+        tri = member(root, FACE).read_bytes()
+        self.assertEqual((len(tri), sha256(tri).hexdigest()), MARKERS[FACE])
+        config = member(root, SLIDERS.parent / "commonTri_vertexList.txt").read_bytes()
+        self.assertEqual(sha256(config).hexdigest(), VERTEX_MAP_PIN)
+        rows = config.split(b"[MainModel]")[1].split(b"\n[", 1)[0].splitlines()
+        name, = [row.split(b"=", 1)[1].strip() for row in rows if row.startswith(b"Name =")]
+        self.assertEqual(name.replace(b"\\", b"/").lower(), ("Data/"+FACE.as_posix()).encode().lower())
+        self.assertIn(b"VertexNum = 996", rows)
+        ids = [int(row.split(b",", 1)[0]) for row in rows if row[:1].isdigit()]
+        self.assertEqual(sorted(ids), list(range(888)))
+        picker = ids.index(887)
+        self.assertNotIn(picker, (0, 887))
+        self.assertEqual(struct.unpack_from("<8sI", tri), (b"FRTRI003", 996))
+        before = tri[64:64+12*996]
+        # Offset keys refer to actual model IDs. The independent picker
+        # index deliberately names a different vertex number.
+        edits = ((0, (0, -7, 12)), (887, (11, 0, -25)))
+        slot = V + f"800,{picker}\n-800,996\n".encode()
+        for index, delta in edits:
+            packed = int.from_bytes(bytes(x + 127 for x in delta), "big")
+            slot += f"-{10000+index},{packed}\n".encode()
+        self.assertEqual(self.female_projection(before, slot, edits), (0, 2))
 
     def test_invalid_or_ambiguous_input_preserves_output(self):
         malformed = (b"", HEADER, b"12,1", V + b"800,2", V + b"-800,996", V + b"-10000,0",
