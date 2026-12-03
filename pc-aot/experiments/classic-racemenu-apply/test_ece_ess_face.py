@@ -57,10 +57,11 @@ def entry(payload, *, key=0x400007, typ=9, version=74, flags=0x800, width=1, com
             + u(len(packed),width) + u(expanded if size is None else size,width) + packed)
 
 
-def save(changes, *, refs=(7,14), edition=9, form=74, master=b"Skyrim.esm", table_edit=None, trail=b""):
+def save(changes, *, refs=(7,14), edition=9, form=74, master=b"Skyrim.esm", mod=b"PrivateFixture.esp",
+         table_edit=None, trail=b""):
     hdr = u(edition) + u(12) + text(b"private-authored-character") + u(1)
     hdr += text(b"private-location") + text(b"1.2.3") + text(b"NordRace") + bytes(18) + u(1) + u(1)
-    plugins = bytes((2,)) + text(master) + text(b"PrivateFixture.esp")
+    plugins = bytes((2,)) + text(master) + text(mod)
     prefix = b"TESV_SAVEGAME" + u(len(hdr)) + hdr + bytes(3) + bytes((form,)) + u(len(plugins)) + plugins
     start = len(prefix) + 100
     forms = b"".join(changes) + trail
@@ -69,6 +70,13 @@ def save(changes, *, refs=(7,14), edition=9, form=74, master=b"Skyrim.esm", tabl
     table = [end, end+len(idtable), start, start, start, end, 0, 0, 0, len(changes)] + [0]*15
     if table_edit: table_edit(table)
     return prefix + struct.pack("<25I",*table) + forms + idtable
+
+
+def appearance_save(*, hair=0x400123, skin_tone=0x123456, skin=0x400456, parts=(0x400789, 0x400abc), **opts):
+    ref = lambda form: form.to_bytes(3, "big")
+    record = b"\x01" + ref(hair) + u(skin_tone) + ref(skin)
+    record += vcount(len(parts)) + b"".join(map(ref, parts)) + b"\x00"
+    return save([entry(record, width=2, compressed=True)], **opts)
 
 
 class EssFaceTests(unittest.TestCase):
@@ -160,6 +168,66 @@ class EssFaceTests(unittest.TestCase):
         self.assertNotIn("nose_height_matches",f.compare(a,f.Face("no-shape"),0.0))
         for invalid in (float("nan"),float("inf"),1.01):
             with self.assertRaises(f.Invalid): f.compare(a,b,invalid)
+
+    def test_appearance_resolves_save_specific_reference_ids(self):
+        before = f.inspect(appearance_save(), include_appearance=True)
+        rewritten = f.inspect(appearance_save(hair=3, skin=2, parts=(4, 1),
+                              refs=(0xabc, 0x456, 0x123, 0x789)), include_appearance=True)
+        self.assertEqual(before.status, "no-shape")
+        self.assertEqual(f.compare_appearance(before, rewritten), ({
+            "load_order_matches": True,
+            "hair_color_changed": False,
+            "skin_tone_changed": False,
+            "skin_texture_changed": False,
+            "head_parts_changed": False,
+        }, True))
+
+    def test_appearance_reports_only_recorded_changes(self):
+        before = f.inspect(appearance_save(), include_appearance=True)
+        after = f.inspect(appearance_save(hair=0, skin_tone=0xabcdef, parts=(0x400789,)),
+                          include_appearance=True)
+        output, comparable = f.compare_appearance(before, after)
+        self.assertTrue(comparable)
+        self.assertTrue(output["hair_color_changed"])
+        self.assertTrue(output["skin_tone_changed"])
+        self.assertTrue(output["head_parts_changed"])
+        self.assertFalse(output["skin_texture_changed"])
+        missing = f.inspect(save([]), include_appearance=True)
+        self.assertEqual(f.compare_appearance(before, missing), ({
+            "before": "recorded", "after": "player-not-recorded",
+        }, False))
+
+    def test_appearance_never_matches_unverified_refs(self):
+        before = f.inspect(appearance_save(), include_appearance=True)
+        dynamic = f.inspect(appearance_save(hair=0x800001, parts=(0x800002,)), include_appearance=True)
+        output, comparable = f.compare_appearance(before, dynamic)
+        self.assertFalse(comparable)
+        self.assertIsNone(output["hair_color_changed"])
+        self.assertIsNone(output["head_parts_changed"])
+        other_order = f.inspect(appearance_save(mod=b"Other.esp"), include_appearance=True)
+        output, comparable = f.compare_appearance(before, other_order)
+        self.assertFalse(comparable)
+        self.assertFalse(output["load_order_matches"])
+        self.assertIsNone(output["skin_texture_changed"])
+        self.assertFalse(output["skin_tone_changed"])
+        for data in (appearance_save(hair=42), appearance_save(hair=0xc00000), appearance_save(skin_tone=1 << 24)):
+            self.assertEqual(f.inspect(data).status, "no-shape")
+            with self.assertRaises(f.Invalid):
+                f.inspect(data, include_appearance=True)
+
+    def test_appearance_cli_is_read_only_and_redacted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = Path(tmp) / "private-before.ess", Path(tmp) / "private-after.ess"
+            original = appearance_save()
+            before.write_bytes(original)
+            after.write_bytes(original)
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                self.assertEqual(f.main([str(before), str(after), "--appearance"]), 0)
+            self.assertFalse(json.loads(stream.getvalue())["head_parts_changed"])
+            self.assertNotIn("private", stream.getvalue().lower())
+            self.assertEqual(before.read_bytes(), original)
+            self.assertEqual(after.read_bytes(), original)
 
     def test_readonly_cli_and_private_inputs_never_echoed(self):
         with tempfile.TemporaryDirectory() as tmp:

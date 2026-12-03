@@ -1912,7 +1912,10 @@ static int customDimensionText(NSString *text) {
     [self setNeedsLayout];
 }
 - (void)closeAppearance {
-    [self.window.rootViewController dismissViewControllerAnimated:YES completion:^{
+    UIViewController *root = self.window.rootViewController;
+    UIViewController *presented = root.presentedViewController;
+    if (!presented || presented.isBeingDismissed) return;
+    [root dismissViewControllerAnimated:YES completion:^{
         skyrim_mobile_menu_pause(SKYRIM_MENU_PAUSE_MODS, 0);
     }];
 }
@@ -1923,7 +1926,8 @@ static int customDimensionText(NSString *text) {
         !skyrim_mod_ece_shortcut_available() || self.editing || skyrim_benchmark_active()) return;
     [self clearInput];
     if (entry==SKYRIM_ECE_ENTRY_FACE) {
-        UIViewController *presets=skyrim_mod_ece_presets_controller();
+        __weak typeof(self) weak = self;
+        UIViewController *presets=skyrim_mod_ece_presets_controller(^{ [weak closeAppearance]; });
         if (!presets) return;
         UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:presets];
         nav.modalPresentationStyle=UIModalPresentationFullScreen;

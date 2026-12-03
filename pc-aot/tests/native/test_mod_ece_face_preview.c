@@ -75,7 +75,16 @@ static int check_taps(void) {
         ece_preview_pick((EcePreviewPoint){3,3}, points,order,3,indices,weights) != -1) return 3;
     memset(weights+3, 0, 3*sizeof *weights);
     weights[3].score[4] = 0.001f;
-    return ece_preview_pick((EcePreviewPoint){0.1,0.2}, points,order,3,indices,weights) != -1;
+    if (ece_preview_pick((EcePreviewPoint){0.1,0.2}, points,order,3,indices,weights) != -1) return 3;
+    /* The front triangle uses IDs 3..5 in reverse winding. The degenerate
+     * triangle covers nothing, and a fully ineligible triangle blocks taps
+     * to any editable surface behind it. */
+    if (ece_preview_pick_vertex((EcePreviewPoint){3,0.2}, points,order,3,indices,6) != 5 ||
+        ece_preview_pick_vertex((EcePreviewPoint){3,0.2}, points,order,3,indices,5) != 3 ||
+        ece_preview_pick_vertex((EcePreviewPoint){0.1,0.2}, points,order,3,indices,3) != -1 ||
+        ece_preview_pick_vertex((EcePreviewPoint){3,3}, points,order,3,indices,6) != -1 ||
+        ece_preview_pick_vertex((EcePreviewPoint){2,2}, points,order,3,indices,6) != 3) return 3;
+    return 0;
 }
 
 int main(int argc,char **argv) {

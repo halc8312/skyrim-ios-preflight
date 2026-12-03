@@ -157,7 +157,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_slot.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_profile.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_save_slot.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_editor.m" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_preview.m"
-        "${ece_sources}/ece_stock_part_preview.c" "${ece_sources}/ece_tri_file.c"
+        "${ece_sources}/ece_stock_part_preview.c" "${ece_sources}/ece_tri_file.c" "${ece_sources}/ece_slot_vertices.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/enb_ini.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_fx.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_preset.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_fuz.c"
         "${skse_vm_source}/classic_pex.c")
     target_include_directories(skyrim_ios_runtime PRIVATE "${skse_vm_source}" "${ece_sources}")

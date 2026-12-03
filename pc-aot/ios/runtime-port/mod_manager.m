@@ -3283,6 +3283,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 @property(nonatomic, copy) NSDictionary<NSNumber *,void (^)(void)> *eceActions;
 @property(nonatomic, copy) NSDictionary<NSNumber *,void (^)(void)> *eceDetails;
 @property(nonatomic, copy) void (^eceShown)(SKListController *);
+@property(nonatomic, copy) void (^eceReturnToCharacterMenu)(void);
 @property(nonatomic) NSUInteger eceLoadGeneration;
 #endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
@@ -4260,6 +4261,12 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
             if (![SelectedProfile()[@"id"] isEqual:pid] || !ProfileById(pid)) {
                 [lines addObject:T(@"Could not check the presets in this profile.", @"このプロファイルのプリセットを確認できませんでした。")];
             } else {
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                if (preview.eceReturnToCharacterMenu) {
+                    actions[@(lines.count)] = preview.eceReturnToCharacterMenu;
+                    [lines addObject:T(@"Hair, skin tone, and body weight", @"髪型・髪色・肌色・体重を編集")];
+                }
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
                 if ([pid isEqual:activeProfile] && (pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE)) {
                     [lines addObject:skyrim_ece_nose_app_observed()
@@ -4283,6 +4290,11 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                                                    @"この試験ではノルド女性に、鼻・目・頬・顎など標準の顔設定を最大18項目反映できます。")
                                                : T(@"Only Nose Height changes. Other sliders, hair, and custom races stay as they are.",
                                                    @"変更するのは鼻の高さだけです。他のスライダー、髪、カスタム種族は変更しません。");
+                            if (preview.eceReturnToCharacterMenu) {
+                                footer = [footer stringByAppendingFormat:@"\n%@", T(
+                                    @"Adjust hair style, hair color, skin tone, and weight in the game's character creation menu.",
+                                    @"髪型・髪色・肌色・体重は、ゲームのキャラクター作成画面で調整できます。")];
+                            }
                         } else if (edit && hasTrialSave) {
                             footer = T(@"After loading your copied save, open the system menu (START) and tap Edit appearance. When the console shows only showracemenu, confirm to run it. You can also enter showracemenu manually with the keyboard.",
                                        @"コピーしたセーブをロードし、STARTでシステムメニューを開いて「外見を編集」をタップします。コンソールの入力が showracemenu だけなら実行します。キーボードから手動で入力することもできます。");
@@ -4369,8 +4381,11 @@ BOOL skyrim_mod_ece_shortcut_available(void) {
     return [profile[@"id"] isEqual:activeProfile] && EceTrialProfile(profile) &&
         state.enabled && !state.quarantined && !ece_nose_edit_must_discard();
 }
-UIViewController *skyrim_mod_ece_presets_controller(void) {
-    return skyrim_mod_ece_shortcut_available() ? [SKFeatures presetsForProfile:activeProfile] : nil;
+UIViewController *skyrim_mod_ece_presets_controller(void (^returnToCharacterMenu)(void)) {
+    if (!skyrim_mod_ece_shortcut_available()) return nil;
+    SKListController *presets = [SKFeatures presetsForProfile:activeProfile];
+    presets.eceReturnToCharacterMenu = returnToCharacterMenu;
+    return presets;
 }
 #endif
 

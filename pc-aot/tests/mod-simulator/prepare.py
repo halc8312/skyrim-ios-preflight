@@ -290,7 +290,7 @@ def project(work, sdl_prefix, archive_prefix):
     if classic_enabled:
         app_sources.extend(("mod_requirements.c", "mod_features.c", "mod_ece_slot.c", "mod_ece_profile.c", "mod_ece_save_slot.c",
                             "mod_ece_editor.m", "mod_ece_preview.m"))
-        app_sources.extend(ECE_SOURCE / name for name in ("ece_stock_part_preview.c", "ece_tri_file.c"))
+        app_sources.extend(ECE_SOURCE / name for name in ("ece_stock_part_preview.c", "ece_tri_file.c", "ece_slot_vertices.c"))
     # UIKit-only capability. The app uses the real menu request and
     # trial code, without a game framework or runtime hook selection.
     ece_enabled = os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1"

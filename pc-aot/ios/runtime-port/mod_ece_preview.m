@@ -3,6 +3,7 @@
 #include "mod_ece_picking.h"
 #import "ui_language.h"
 #import <CommonCrypto/CommonDigest.h>
+#include "ece_slot_vertices.h"
 #include "ece_stock_part_preview.h"
 #include <fcntl.h>
 #include <float.h>
@@ -106,16 +107,39 @@ static int DepthOrder(const void *lhs, const void *rhs) {
 
 @interface SKEceRenderedHead : NSObject
 @property(nonatomic, strong) UIImage *image;
-@property(nonatomic, strong) NSData *points, *order;
+@property(nonatomic, strong) NSData *points, *order, *vertices;
+@property(nonatomic) SkyrimEceStockFace face;
 @property(nonatomic) CGSize size;
+@property(nonatomic) CGFloat scale;
 @property(nonatomic) BOOL side;
 @end
 @implementation SKEceRenderedHead
 @end
 
-static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace face, CGSize size, CGFloat scale, BOOL side) {
+static BOOL EqualVertices(NSData *a, NSData *b) { return a == b || (a && b && [a isEqualToData:b]); }
+
+static BOOL MatchesRender(SKEceRenderedHead *head, SkyrimEceStockFace face, NSData *vertices,
+                          CGSize size, CGFloat scale, BOOL side) {
+    if (!head || head.side != side || head.scale != scale || !CGSizeEqualToSize(head.size, size)) return NO;
+    SkyrimEceStockFace renderedFace = head.face;
+    return !memcmp(&renderedFace, &face, sizeof face) && EqualVertices(head.vertices, vertices);
+}
+
+static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace face, NSData *offsets,
+                                 CGSize size, CGFloat scale, BOOL side) {
     __attribute__((objc_precise_lifetime)) NSData *positions = Positions(source, face, nil);
     if (!positions) return nil;
+    if (offsets) {
+        EceSlotVertices edits;
+        if (offsets.length != sizeof edits) return nil;
+        [offsets getBytes:&edits length:sizeof edits];
+        NSMutableData *adjusted = [NSMutableData dataWithLength:positions.length];
+        size_t components = positions.length / sizeof(float);
+        uint16_t moved;
+        if (ece_slot_vertices_project(&edits, ECE_VERTEX_MODEL_FEMALE, positions.bytes, components,
+                adjusted.mutableBytes, components, &moved) != ECE_VERTEX_OK) return nil;
+        positions = adjusted;
+    }
     const float *xyz = positions.bytes, *neutral = source.neutral.bytes;
     const uint16_t *indices = source.indices.bytes;
     const NSUInteger vertices = positions.length / (3*sizeof(float)), triangles = source.indices.length / (3*sizeof(uint16_t));
@@ -152,7 +176,8 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
     format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
     SKEceRenderedHead *result = [SKEceRenderedHead new];
-    result.size = size; result.side = side;
+    result.size = size; result.side = side; result.scale = scale;
+    result.face = face; result.vertices = offsets;
     result.points = projected; result.order = sorted;
     result.image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
         CGContextRef ctx = context.CGContext;
@@ -180,21 +205,27 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
 
 @interface SKEceInlinePreview ()
 @property(nonatomic, strong) UIImageView *mesh;
+@property(nonatomic, strong) UIView *vertexMarker;
 @property(nonatomic, strong) UILabel *caption;
 @property(nonatomic, strong) UISegmentedControl *angles;
 @property(nonatomic, strong) UIActivityIndicatorView *spinner;
 @property(nonatomic, strong) SKEcePreviewSource *source;
 @property(nonatomic, strong) SKEceRenderedHead *rendered, *originalRender;
+@property(nonatomic, copy) NSData *offsets;
 @property(nonatomic) SkyrimEceStockFace draft, original;
 @property(nonatomic) BOOL busy, dirty, preparingPicking;
 @property(nonatomic) CGSize requestedSize;
+@property(nonatomic) CGFloat requestedScale;
 @end
 
 @implementation SKEceInlinePreview
+@synthesize vertexEditing = _vertexEditing, selectedVertex = _selectedVertex;
+
 - (instancetype)initWithDataPath:(NSString *)path face:(SkyrimEceStockFace)face {
     self = [super initWithFrame:CGRectZero];
     if (!self) return nil;
     _draft = face; _original = face;
+    _selectedVertex = -1;
     _mesh = [[UIImageView alloc] init];
     _mesh.backgroundColor = UIColor.secondarySystemBackgroundColor;
     _mesh.isAccessibilityElement = YES;
@@ -202,6 +233,14 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
     _mesh.accessibilityIdentifier = @"ece-preview-model";
     _mesh.userInteractionEnabled = YES;
     [_mesh addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(pick:)]];
+    _vertexMarker = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 12)];
+    _vertexMarker.hidden = YES;
+    _vertexMarker.userInteractionEnabled = NO;
+    _vertexMarker.backgroundColor = UIColor.systemBlueColor;
+    _vertexMarker.layer.cornerRadius = 6;
+    _vertexMarker.layer.borderColor = UIColor.whiteColor.CGColor;
+    _vertexMarker.layer.borderWidth = 2;
+    [_mesh addSubview:_vertexMarker];
     _angles = [[UISegmentedControl alloc] initWithItems:@[T(@"Front view", @"正面"), T(@"Side view", @"横顔")]];
     _angles.selectedSegmentIndex = 0;
     _angles.hidden = YES; _mesh.hidden = YES;
@@ -240,10 +279,10 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
             view.source = source;
             if (source) {
                 view.angles.hidden = NO;
-                view.caption.text = T(@"Standard female Nord head using the preset’s standard sliders.",
-                                      @"プリセットの標準項目を反映したノルド女性の頭部です。");
+                [view updateCaption];
                 [view requestRender];
             } else [view showUnavailable];
+            if (view.vertexAvailabilityChanged) view.vertexAvailabilityChanged(view.vertexEditingAvailable);
         });
     });
     return self;
@@ -256,57 +295,103 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
                       @"プレビューには、起動中のプロファイルにあるECE 1.59標準の女性用頭部とスライダー設定が必要です。");
 }
 - (void)setFace:(SkyrimEceStockFace)face {
-    if (!memcmp(&_draft, &face, sizeof face)) return;
+    [self setFace:face vertices:_offsets];
+}
+- (void)setFace:(SkyrimEceStockFace)face vertices:(NSData *)vertices {
+    if (!memcmp(&_draft, &face, sizeof face) && EqualVertices(_offsets, vertices)) return;
     _draft = face;
+    _offsets = [vertices copy];
     [self requestRender];
+}
+- (BOOL)vertexEditingAvailable {
+    // LoadSource authenticates the exact shipped standard female TRI.
+    return _source.neutral.length == 3u * ECE_VERTEX_MODEL_FEMALE * sizeof(float);
+}
+- (void)setVertexEditing:(BOOL)editing {
+    _vertexEditing = editing && self.vertexEditingAvailable;
+    [self updateVertexMarker];
+    if (_source && !_mesh.hidden) [self updateCaption];
+}
+- (void)setSelectedVertex:(NSInteger)selection {
+    _selectedVertex = selection;
+    [self updateVertexMarker];
+}
+- (BOOL)hasCurrentRender {
+    return MatchesRender(_rendered, _draft, _offsets, _mesh.bounds.size,
+                         MAX(1, self.traitCollection.displayScale), _angles.selectedSegmentIndex == 1);
+}
+- (void)updateVertexMarker {
+    if (!_vertexEditing || _selectedVertex < 0 || _selectedVertex >= ECE_VERTEX_FEMALE_EDITABLE ||
+        ![self hasCurrentRender] || _mesh.hidden) {
+        _vertexMarker.hidden = YES;
+        return;
+    }
+    const EcePreviewPoint *points = _rendered.points.bytes;
+    _vertexMarker.center = CGPointMake(points[_selectedVertex].x, points[_selectedVertex].y);
+    _vertexMarker.hidden = NO;
+}
+- (void)updateCaption {
+    _caption.accessibilityIdentifier = @"ece-preview-caption";
+    _caption.text = _vertexEditing || _offsets
+        ? T(@"Standard female Nord head", @"標準ノルド女性の頭部")
+        : T(@"Standard female Nord head using the preset’s standard sliders.",
+            @"プリセットの標準項目を反映したノルド女性の頭部です。");
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize size = _mesh.bounds.size;
-    if (!CGSizeEqualToSize(size, _requestedSize)) {
+    CGFloat scale = MAX(1, self.traitCollection.displayScale);
+    if (!CGSizeEqualToSize(size, _requestedSize) || scale != _requestedScale) {
         _requestedSize = size;
+        _requestedScale = scale;
         [self requestRender];
     }
 }
 - (void)requestRender {
     _dirty = YES;
+    [self updateVertexMarker];
     [self renderIfNeeded];
+}
+- (void)displayHead:(SKEceRenderedHead *)head {
+    [_spinner stopAnimating];
+    _mesh.image = head.image;
+    _mesh.hidden = NO;
+    _angles.hidden = NO;
+    _rendered = head;
+    [self updateVertexMarker];
+    [self updateCaption];
+    [self preparePicking];
 }
 - (void)renderIfNeeded {
     CGSize size = _mesh.bounds.size;
     if (!_dirty || !_source || size.width <= 24 || size.height <= 12) return;
     BOOL side = _angles.selectedSegmentIndex == 1;
+    CGFloat scale = MAX(1, self.traitCollection.displayScale);
     BOOL original = !memcmp(&_draft, &_original, sizeof _draft);
-    if (original && _originalRender && _originalRender.side == side && CGSizeEqualToSize(size, _originalRender.size)) {
-        _mesh.image = _originalRender.image;
-        _rendered = _originalRender;
+    if (original && MatchesRender(_originalRender, _draft, _offsets, size, scale, side)) {
+        [self displayHead:_originalRender];
         _dirty = NO;
         return;
     }
     if (_busy) return;
     _busy = YES; _dirty = NO;
-    CGFloat scale = MAX(1, self.traitCollection.displayScale);
     SkyrimEceStockFace face = _draft;
+    NSData *offsets = _offsets;
     SKEcePreviewSource *source = _source;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        SKEceRenderedHead *rendered = Render(source, face, size, scale, side);
+        SKEceRenderedHead *rendered = Render(source, face, offsets, size, scale, side);
         dispatch_async(dispatch_get_main_queue(), ^{
             SKEceInlinePreview *view = weakSelf;
             if (!view) return;
             view.busy = NO;
             if (original && rendered.image) view.originalRender = rendered;
             SkyrimEceStockFace latest = view.draft;
-            BOOL showingOriginal = !memcmp(&latest, &view->_original, sizeof latest);
-            if (showingOriginal == original && side == (view.angles.selectedSegmentIndex == 1) &&
-                CGSizeEqualToSize(size, view.mesh.bounds.size)) {
-                if (rendered.image) {
-                    [view.spinner stopAnimating];
-                    view.mesh.image = rendered.image;
-                    view.mesh.hidden = NO;
-                    view.rendered = rendered;
-                    [view preparePicking];
-                } else [view showUnavailable];
+            if (!memcmp(&face, &latest, sizeof latest) && EqualVertices(offsets, view.offsets) &&
+                side == (view.angles.selectedSegmentIndex == 1) && CGSizeEqualToSize(size, view.mesh.bounds.size) &&
+                scale == MAX(1, view.traitCollection.displayScale)) {
+                if (rendered.image) [view displayHead:rendered];
+                else [view showUnavailable];
             }
             [view renderIfNeeded];
         });
@@ -329,9 +414,17 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
     });
 }
 - (void)pick:(UITapGestureRecognizer *)tap {
-    if (!_source.influences || !self.partSelected || _rendered.side != (_angles.selectedSegmentIndex == 1) ||
-        !CGSizeEqualToSize(_mesh.bounds.size,_rendered.size)) return;
+    if (_mesh.hidden || ![self hasCurrentRender]) return;
     CGPoint point = [tap locationInView:_mesh];
+    if (_vertexEditing) {
+        if (!self.vertexSelected) return;
+        int vertex = ece_preview_pick_vertex((EcePreviewPoint){point.x,point.y}, _rendered.points.bytes,
+            _rendered.order.bytes, _rendered.order.length / sizeof(EceFaceOrder), _source.indices.bytes,
+            ECE_VERTEX_FEMALE_EDITABLE);
+        if (vertex >= 0) self.vertexSelected((NSUInteger)vertex);
+        return;
+    }
+    if (!_source.influences || !self.partSelected) return;
     int part = ece_preview_pick((EcePreviewPoint){point.x,point.y}, _rendered.points.bytes,
         _rendered.order.bytes, _rendered.order.length / sizeof(EceFaceOrder), _source.indices.bytes, _source.influences.bytes);
     if (part >= 0) self.partSelected((SKEceFacePart)part);

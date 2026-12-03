@@ -1,4 +1,4 @@
-"""Read-only ECE 1.59 vertex and metadata checks. No game or DLL execution.
+"""ECE 1.59 vertex and metadata checks on private copies. No game or DLL execution.
 
 Set SKYRIM_TEST_ECE_DEFAULT_DATA to the owned default package for the
 source-format evidence, ten preset checks and GNU objdump comparison.
@@ -66,6 +66,55 @@ class VertexSlotTests(unittest.TestCase):
     def decode(self, data):
         return tuple(map(int, subprocess.check_output([self.exe], input=data, cwd=self.exe.parent,
                                                       timeout=10).split()))
+
+    def edit(self, data, model, vertex, x, y, z):
+        command = [self.exe, "--edit", *map(str, (model, vertex, x, y, z))]
+        status, _, output = subprocess.check_output(command, input=data, cwd=self.exe.parent,
+                                                    timeout=10).partition(b"\n")
+        return int(status), output
+
+    def test_vertex_edit_preserves_other_rows_and_round_trips(self):
+        begin = b"\xef\xbb\xbf" + (V + META + b"12, -0.25\n-19,16777215\n19,0\n").replace(b"\n", b"\r\n")
+        source = begin + b" -010000 ,  +8355711.000000  \r\n# keep comment"
+        status, output = self.edit(source, 996, 0, 127, -127, 0)
+        self.assertEqual(status, 0)
+        self.assertEqual(output, begin + b" -010000 ,  16646271  \r\n# keep comment")
+        self.assertEqual(self.decode(output), expected(996, color=16777215, edits=[(0, 127, -127, 0)]))
+        self.assertEqual(self.edit(source, 996, 0, 0, 0, 0), (0, source))
+        status, added = self.edit(output, 996, 887, 0, 1, 0)
+        self.assertEqual((status, added), (0, output + b"\r\n-10887, 8355967\r\n"))
+        self.assertEqual(self.decode(added), expected(996, color=16777215,
+                                                     edits=[(0, 127, -127, 0), (887, 0, 1, 0)]))
+
+    def test_vertex_edit_requires_matching_model_and_bounded_offset(self):
+        source = V + META
+        for model, vertex, delta, status in ((898, 0, 1, 4), (996, 888, 1, 1), (997, 0, 1, 2),
+                                             (996, 0, 128, 1), (996, 0, -128, 1)):
+            with self.subTest(model=model, vertex=vertex, delta=delta):
+                self.assertEqual(self.edit(source, model, vertex, delta, 0, 0), (status, b""))
+        self.assertEqual(self.edit(HEADER + b"12,0", 996, 0, 1, 0, 0), (2, b""))
+        self.assertEqual(self.edit(source + b"-10000,NaN", 996, 0, 1, 0, 0), (1, b""))
+        self.assertEqual(self.edit(source, 996, 0, 0, 0, 0), (0, source))
+
+    def test_first_vertex_edit_initializes_metadata_in_v2_copy(self):
+        source = V + b"12, 0\n"
+        self.assertEqual(self.edit(source, 996, 0, 0, 0, 0), (0, source))
+        status, added = self.edit(source, 996, 0, 1, 0, 0)
+        self.assertEqual((status, added), (0, source + META + b"-10000, 8421247\n"))
+        self.assertEqual(self.decode(added), expected(996, edits=[(0, 1, 0, 0)]))
+
+    def test_batch_copy_replaces_existing_rows_in_source_order_then_appends(self):
+        raw = lambda rows: [str(element) for row in rows for element in row]
+        source = V + META + b"-10004, 0\n# keep\n-10001, 16646271\n12, 0.25"
+        rows = [(887, 0, 1, 0), (1, 0, 0, 0), (4, 127, -127, 0), (10, 1, 0, 0)]
+        result = subprocess.check_output([self.exe, "--edit-batch", *raw(rows)], input=source,
+                                         cwd=self.exe.parent, timeout=10)
+        self.assertEqual(result, b"0\n" + V + META + b"-10004, 16646271\n# keep\n-10001, 8355711\n12, 0.25\n"
+                         b"-10010, 8421247\n-10887, 8355967\n")
+        self.assertEqual(self.decode(result[2:]), expected(996, edits=rows))
+        for invalid in ((888, 1, 0, 0), (17, -128, 0, 0)):
+            self.assertEqual(subprocess.check_output([self.exe, "--edit-batch", *raw(rows + [invalid])],
+                                                    input=source, cwd=self.exe.parent, timeout=10), b"1\n")
 
     def data(self):
         folder = os.environ.get("SKYRIM_TEST_ECE_DEFAULT_DATA")
@@ -193,6 +242,14 @@ class VertexSlotTests(unittest.TestCase):
             if name == "ygNordpreset2.slot":
                 self.assertEqual((parsed[1], parsed[4], parsed[5]), (898, 147, 147))
                 self.assertEqual(tuple(sum(bool(r[i]) for r in edits) for i in (1, 2, 3)), (131, 9, 20))
+                vertex = edits[0][0]
+                status, output = self.edit(data, 898, vertex, 0, 0, 0)
+                self.assertEqual(status, 0)
+                self.assertEqual(self.decode(output), expected(898, int(rows[800]), int(rows.get(-19, 0)),
+                                                                [(vertex, 0, 0, 0), *edits[1:]]))
+                prefix = f"-{10000 + vertex},".encode()
+                self.assertEqual([row for row in output.splitlines(keepends=True) if not row.startswith(prefix)],
+                                 [row for row in data.splitlines(keepends=True) if not row.startswith(prefix)])
             elif name == "ygNordpreset1.slot":
                 self.assertEqual((parsed[1], bool(parsed[3]), parsed[4]), (996, True, 0))
             else:

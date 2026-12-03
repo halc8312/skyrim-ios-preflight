@@ -2,6 +2,7 @@
 #import "mod_ece_editor.h"
 #import "mod_ece_preview.h"
 #import "ui_language.h"
+#include "ece_slot_vertices.h"
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -10,15 +11,32 @@ static NSString *T(NSString *en, NSString *ja) {
     return SKUIString(SKCurrentUILanguage(), en, ja);
 }
 
+enum { VertexPart = SKEceFacePartJaw + 1, FirstAxis = SKYRIM_ECE_STOCK_FIELDS };
+
+typedef struct {
+    SkyrimEceStockFace face;
+    EceSlotVertices vertices;
+} EceDraft;
+
+static bool DifferentOffset(EceVertexOffset a, EceVertexOffset b) {
+    return a.x != b.x || a.y != b.y || a.z != b.z;
+}
+
+static NSData *VertexBytes(const EceSlotVertices *vertices) {
+    return [NSData dataWithBytes:vertices length:sizeof *vertices];
+}
+
 @interface SKEceEditor : UIViewController <UITableViewDataSource>
 @property(nonatomic, copy) NSData *source;
 @property(nonatomic, copy) NSString *dataPath;
 @property(nonatomic, copy) SKEcePublish publish;
 @property(nonatomic, copy) SKEceApply apply;
-@property(nonatomic) SkyrimEceStockFace initial, draft, dragStart;
+@property(nonatomic) SkyrimEceStockFace initial;
+@property(nonatomic, copy) NSArray<NSString *> *axisNames;
+@property(nonatomic) NSInteger selectedVertex;
 @property(nonatomic, copy) NSArray<NSString *> *names, *partNames;
 @property(nonatomic, copy) NSArray<NSNumber *> *fields;
-@property(nonatomic) SKEceFacePart part;
+@property(nonatomic) NSInteger part;
 @property(nonatomic) NSMutableArray<NSData *> *history;
 @property(nonatomic) SKEceInlinePreview *preview;
 @property(nonatomic) UIStackView *panes, *controls, *modelPanel;
@@ -28,10 +46,16 @@ static NSString *T(NSString *en, NSString *ja) {
 @property(nonatomic) UIBarButtonItem *saveButton;
 @property(nonatomic) NSLayoutConstraint *previewWidth, *previewHeight;
 @property(nonatomic) uint32_t changed;
-@property(nonatomic) BOOL working, swapped, dragging, recordedDrag;
+@property(nonatomic) unsigned changedVertices;
+@property(nonatomic) BOOL working, swapped, dragging, recordedDrag, vertexPreset;
 @end
 
-@implementation SKEceEditor
+@implementation SKEceEditor {
+    EceSlotVertices _initialVertices;
+    EceDraft _draft;
+    float _dragStartValue;
+    BOOL _refreshPartsAfterDrag;
+}
 - (UIButton *)icon:(NSString *)symbol label:(NSString *)label identifier:(NSString *)identifier action:(SEL)action {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
@@ -60,13 +84,38 @@ static NSString *T(NSString *en, NSString *ja) {
         T(@"Chin width", @"あご先の幅"), T(@"Chin height", @"あご先の高さ"),
         T(@"Chin depth", @"あご先の前後"), T(@"Eye depth", @"目の前後")];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.draft = self.initial;
+    _draft.face = self.initial;
+    self.selectedVertex = -1;
+    self.vertexPreset = ece_slot_vertices(self.source.bytes, self.source.length, &_initialVertices) == ECE_VERTEX_OK &&
+        _initialVertices.version_two &&
+        (!_initialVertices.vertex_num || _initialVertices.vertex_num == ECE_VERTEX_MODEL_FEMALE);
+    if (self.vertexPreset) {
+        _draft.vertices = _initialVertices;
+        _draft.vertices.vertex_num = ECE_VERTEX_MODEL_FEMALE;
+        _initialVertices.vertex_num = ECE_VERTEX_MODEL_FEMALE;
+    }
     self.history = [NSMutableArray array];
     self.partNames = @[T(@"Nose", @"鼻"), T(@"Eyes", @"目"), T(@"Brows", @"眉"),
-                       T(@"Cheeks", @"頬"), T(@"Mouth", @"口"), T(@"Jaw and chin", @"あご")];
-    self.preview = [[SKEceInlinePreview alloc] initWithDataPath:self.dataPath face:self.draft];
+                       T(@"Cheeks", @"頬"), T(@"Mouth", @"口"), T(@"Jaw and chin", @"あご"),
+                       T(@"Vertex editing", @"頂点編集")];
+    self.axisNames = @[T(@"X (left and right)", @"X（左右）"), T(@"Y (front and back)", @"Y（前後）"),
+                       T(@"Z (up and down)", @"Z（上下）")];
+    self.preview = [[SKEceInlinePreview alloc] initWithDataPath:self.dataPath face:_draft.face];
     __weak SKEceEditor *weak = self;
     self.preview.partSelected = ^(SKEceFacePart part) { [weak selectPart:part]; };
+    self.preview.vertexAvailabilityChanged = ^(BOOL available) {
+        SKEceEditor *editor = weak;
+        if (!editor || !editor.vertexPreset) return;
+        if (editor.dragging) {
+            editor->_refreshPartsAfterDrag = YES;
+            return;
+        }
+        NSInteger part = editor.part;
+        if ((!available && part == VertexPart) || (available && !editor.initial.present))
+            part = available ? VertexPart : SKEceFacePartNose;
+        [editor selectPart:part];
+    };
+    self.preview.vertexSelected = ^(NSUInteger vertex) { [weak selectVertex:vertex]; };
     self.compare = [[UISegmentedControl alloc] initWithItems:@[T(@"Before editing", @"編集前"), T(@"Current edit", @"編集中")]];
     self.compare.selectedSegmentIndex = 1;
     self.compare.accessibilityIdentifier = @"ece-compare";
@@ -149,7 +198,8 @@ static NSString *T(NSString *en, NSString *ja) {
     [[NSUserDefaults standardUserDefaults] setBool:self.swapped forKey:@"ECEControlsOnLeft"];
     [self layoutPanes];
 }
-- (void)selectPart:(SKEceFacePart)part {
+- (void)selectPart:(NSInteger)part {
+    if (self.dragging || self.working) return;
     NSMutableArray *fields = [NSMutableArray array];
     NSMutableIndexSet *available = [NSMutableIndexSet indexSet];
     for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i) {
@@ -157,10 +207,15 @@ static NSString *T(NSString *en, NSString *ja) {
         [available addIndex:SKEceFieldParts[i]];
         if (SKEceFieldParts[i] == part) [fields addObject:@(i)];
     }
-    if (!fields.count && available.count) return;
+    if (self.vertexPreset && self.preview.vertexEditingAvailable) [available addIndex:VertexPart];
+    if (part == VertexPart && [available containsIndex:VertexPart] && self.selectedVertex >= 0)
+        for (unsigned axis = 0; axis < 3; ++axis) [fields addObject:@(FirstAxis + axis)];
+    if (available.count && ![available containsIndex:part]) return;
     self.part = part;
     self.fields = fields;
     NSString *name = self.partNames[part];
+    if (part == VertexPart && self.selectedVertex >= 0)
+        name = [NSString stringWithFormat:@"%@ · %ld", name, (long)self.selectedVertex];
     [self.choosePart setTitle:available.count > 1 ? [name stringByAppendingString:@" ▾"] : name
                     forState:UIControlStateNormal];
     self.choosePart.enabled = available.count > 1;
@@ -169,13 +224,23 @@ static NSString *T(NSString *en, NSString *ja) {
     NSMutableArray *actions = [NSMutableArray array];
     [available enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) {
         UIAction *action = [UIAction actionWithTitle:self.partNames[i] image:nil identifier:nil
-            handler:^(UIAction *a) { [weak selectPart:(SKEceFacePart)i]; }];
+            handler:^(UIAction *a) { [weak selectPart:(NSInteger)i]; }];
         action.state = i == part ? UIMenuElementStateOn : UIMenuElementStateOff;
         [actions addObject:action];
     }];
     self.choosePart.menu = [UIMenu menuWithTitle:@"" children:actions];
+    self.preview.vertexEditing = part == VertexPart;
+    self.preview.selectedVertex = self.selectedVertex;
     [self.table reloadData];
     [self.table setContentOffset:CGPointZero animated:NO];
+    [self updateActions];
+    [self updatePreview];
+}
+- (void)selectVertex:(NSUInteger)vertex {
+    if (self.part != VertexPart || vertex >= ECE_VERTEX_FEMALE_EDITABLE || self.working || self.dragging) return;
+    self.selectedVertex = (NSInteger)vertex;
+    self.compare.selectedSegmentIndex = 1;
+    [self selectPart:VertexPart];
 }
 - (NSString *)valueText:(float)value {
     return [NSString stringWithFormat:SKCurrentUILanguage() == SKUIArabic ? @"\u200e%.6f" : @"%.6f", (double)value];
@@ -184,6 +249,8 @@ static NSString *T(NSString *en, NSString *ja) {
     return MAX((NSInteger)self.fields.count, 1);
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
+    if (self.part == VertexPart) return T(@"Edits use the standard female Nord reference head. Save a preset copy to keep the offsets.",
+                                         @"標準ノルド女性の頭部を使って編集します。調整を残すにはプリセットのコピーを保存してください。");
     if (!self.initial.other_rows) return nil;
     return [NSString stringWithFormat:T(@"Other preset entries: %u", @"その他のプリセット項目数：%u"), self.initial.other_rows];
 }
@@ -191,7 +258,8 @@ static NSString *T(NSString *en, NSString *ja) {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     if (!self.fields.count) {
         UIListContentConfiguration *content = [cell defaultContentConfiguration];
-        content.text = T(@"No standard face values in this file.", @"このファイルには標準の顔の値が含まれていません。");
+        content.text = self.part == VertexPart ? T(@"Tap the head to select a vertex.", @"頭部をタップして頂点を選びます。")
+            : T(@"No standard face values in this file.", @"このファイルには標準の顔の値が含まれていません。");
         content.textProperties.numberOfLines = 0;
         cell.contentConfiguration = content;
         return cell;
@@ -204,20 +272,24 @@ static NSString *T(NSString *en, NSString *ja) {
     label.tag = 100;
     label.text = [self fieldTitle:field];
     UISlider *slider = [[UISlider alloc] init];
+    slider.exclusiveTouch = YES;
     slider.tag = field;
-    slider.minimumValue = -1;
-    slider.maximumValue = 1;
-    slider.value = self.draft.value[field];
-    slider.accessibilityLabel = self.names[field];
+    slider.minimumValue = field < FirstAxis ? -1 : -1.27;
+    slider.maximumValue = -slider.minimumValue;
+    slider.value = [self valueForField:field];
+    NSString *fieldName = [self nameForField:field];
+    NSString *identifier = field < FirstAxis ? [NSString stringWithFormat:@"%u", skyrim_ece_slot_field_id(field)]
+                                            : [NSString stringWithFormat:@"vertex-%u", field - FirstAxis];
+    slider.accessibilityLabel = fieldName;
     slider.accessibilityValue = [self valueText:slider.value];
-    slider.accessibilityIdentifier = [NSString stringWithFormat:@"ece-slider-%u", skyrim_ece_slot_field_id(field)];
+    slider.accessibilityIdentifier = [@"ece-slider-" stringByAppendingString:identifier];
     [slider addTarget:self action:@selector(beginDrag:) forControlEvents:UIControlEventTouchDown];
     [slider addTarget:self action:@selector(changedSlider:) forControlEvents:UIControlEventValueChanged];
     [slider addTarget:self action:@selector(endDrag:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
-    UIButton *down = [self icon:@"minus" label:[NSString stringWithFormat:@"%@ −", self.names[field]]
-        identifier:[NSString stringWithFormat:@"ece-minus-%u", skyrim_ece_slot_field_id(field)] action:@selector(step:)];
-    UIButton *up = [self icon:@"plus" label:[NSString stringWithFormat:@"%@ +", self.names[field]]
-        identifier:[NSString stringWithFormat:@"ece-plus-%u", skyrim_ece_slot_field_id(field)] action:@selector(step:)];
+    UIButton *down = [self icon:@"minus" label:[NSString stringWithFormat:@"%@ −", fieldName]
+        identifier:[@"ece-minus-" stringByAppendingString:identifier] action:@selector(step:)];
+    UIButton *up = [self icon:@"plus" label:[NSString stringWithFormat:@"%@ +", fieldName]
+        identifier:[@"ece-plus-" stringByAppendingString:identifier] action:@selector(step:)];
     up.tag = (NSInteger)field + 1;
     down.tag = -up.tag;
     cell.isAccessibilityElement = NO;
@@ -233,37 +305,62 @@ static NSString *T(NSString *en, NSString *ja) {
     return cell;
 }
 - (NSString *)fieldTitle:(unsigned)field {
-    return [NSString stringWithFormat:@"%@ · %@", self.names[field], [self valueText:self.draft.value[field]]];
+    return [NSString stringWithFormat:@"%@ · %@", [self nameForField:field], [self valueText:[self valueForField:field]]];
 }
-- (void)remember:(SkyrimEceStockFace)state {
+- (NSString *)nameForField:(unsigned)field {
+    return field < FirstAxis ? self.names[field] : self.axisNames[field - FirstAxis];
+}
+- (float)valueForField:(unsigned)field {
+    if (field < FirstAxis) return _draft.face.value[field];
+    if (self.selectedVertex < 0) return 0;
+    EceVertexOffset offset = _draft.vertices.offset[self.selectedVertex];
+    const int8_t axes[] = {offset.x, offset.y, offset.z};
+    return axes[field - FirstAxis] / 100.0f;
+}
+- (void)remember {
     if (self.history.count >= 100) [self.history removeObjectAtIndex:0];
-    [self.history addObject:[NSData dataWithBytes:&state length:sizeof state]];
+    [self.history addObject:[NSData dataWithBytes:&_draft length:sizeof _draft]];
 }
 - (void)beginDrag:(UISlider *)slider {
     self.dragging = YES;
-    self.dragStart = self.draft;
+    _dragStartValue = [self valueForField:(unsigned)slider.tag];
     self.recordedDrag = NO;
+    [self updateActions];
 }
 - (void)endDrag:(UISlider *)slider {
-    unsigned field = (unsigned)slider.tag;
-    if (self.dragging && self.recordedDrag && self.draft.value[field] == self.dragStart.value[field])
+    if (self.dragging && self.recordedDrag && [self valueForField:(unsigned)slider.tag] == _dragStartValue)
         [self.history removeLastObject];
     self.dragging = NO;
-    [self updateActions];
+    if (_refreshPartsAfterDrag) {
+        _refreshPartsAfterDrag = NO;
+        [self selectPart:self.part];
+    } else [self updateActions];
 }
 - (void)setField:(unsigned)field value:(float)value {
     if (self.working) return;
-    value = fminf(1, fmaxf(-1, roundf(value * 1000.0f) / 1000.0f));
-    if (value == self.draft.value[field]) return;
+    BOOL vertexField = field >= FirstAxis;
+    if (vertexField && (field >= FirstAxis + 3 || self.part != VertexPart || self.selectedVertex < 0)) return;
+    float limit = vertexField ? 1.27f : 1.0f, scale = vertexField ? 100.0f : 1000.0f;
+    value = fminf(limit, fmaxf(-limit, roundf(value * scale) / scale));
+    if (value == [self valueForField:field]) return;
     if (!self.dragging || !self.recordedDrag) {
-        [self remember:self.draft];
+        [self remember];
         self.recordedDrag = self.dragging;
     }
-    SkyrimEceStockFace draft = self.draft;
-    draft.value[field] = value;
-    self.draft = draft;
-    if (value == self.initial.value[field]) self.changed &= ~(1u << field);
-    else self.changed |= 1u << field;
+    if (vertexField) {
+        NSUInteger vertex = (NSUInteger)self.selectedVertex;
+        EceVertexOffset *offset = &_draft.vertices.offset[vertex];
+        EceVertexOffset original = _initialVertices.offset[vertex];
+        BOOL wasChanged = DifferentOffset(*offset, original);
+        int8_t *axes[] = {&offset->x, &offset->y, &offset->z};
+        *axes[field - FirstAxis] = (int8_t)lroundf(value * 100.0f);
+        offset->present = original.present || offset->x || offset->y || offset->z;
+        self.changedVertices = self.changedVertices - wasChanged + DifferentOffset(*offset, original);
+    } else {
+        _draft.face.value[field] = value;
+        if (value == self.initial.value[field]) self.changed &= ~(1u << field);
+        else self.changed |= 1u << field;
+    }
     self.compare.selectedSegmentIndex = 1;
     [self updateActions];
     [self updatePreview];
@@ -271,27 +368,30 @@ static NSString *T(NSString *en, NSString *ja) {
 - (void)changedSlider:(UISlider *)slider {
     unsigned field = (unsigned)slider.tag;
     [self setField:field value:slider.value];
-    NSString *text = [self valueText:self.draft.value[field]];
-    slider.accessibilityValue = text;
-    NSIndexPath *path = [NSIndexPath indexPathForRow:[self.fields indexOfObject:@(field)] inSection:0];
+    slider.accessibilityValue = [self valueText:[self valueForField:field]];
+    NSUInteger row = [self.fields indexOfObject:@(field)];
+    if (row == NSNotFound) return;
+    NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:0];
     UILabel *label = (UILabel *)[[self.table cellForRowAtIndexPath:path].contentView viewWithTag:100];
     label.text = [self fieldTitle:field];
 }
 - (void)step:(UIButton *)sender {
     unsigned field = (unsigned)labs(sender.tag) - 1;
     float direction = sender.tag < 0 ? -1 : 1;
-    [self setField:field value:self.draft.value[field] + direction * 0.001f];
+    [self setField:field value:[self valueForField:field] + direction * (field < FirstAxis ? 0.001f : 0.01f)];
     [self.table reloadData];
 }
 - (void)undo {
     if (!self.history.count || self.working) return;
-    SkyrimEceStockFace draft;
-    [self.history.lastObject getBytes:&draft length:sizeof draft];
+    [self.history.lastObject getBytes:&_draft length:sizeof _draft];
     [self.history removeLastObject];
-    self.draft = draft;
     self.changed = 0;
     for (unsigned field = 0; field < SKYRIM_ECE_STOCK_FIELDS; ++field)
-        if (draft.value[field] != self.initial.value[field]) self.changed |= 1u << field;
+        if (_draft.face.value[field] != self.initial.value[field]) self.changed |= 1u << field;
+    unsigned changedVertices = 0;
+    for (unsigned i = 0; i < ECE_VERTEX_FEMALE_EDITABLE; ++i)
+        changedVertices += DifferentOffset(_draft.vertices.offset[i], _initialVertices.offset[i]);
+    self.changedVertices = changedVertices;
     self.compare.selectedSegmentIndex = 1;
     [self.table reloadData];
     [self updateActions];
@@ -302,25 +402,33 @@ static NSString *T(NSString *en, NSString *ja) {
     [self updatePreview];
 }
 - (void)updatePreview {
-    [self.preview setFace:self.compare.selectedSegmentIndex == 0 ? self.initial : self.draft];
+    BOOL before = self.compare.selectedSegmentIndex == 0;
+    NSData *vertices = self.part == VertexPart ? VertexBytes(before ? &_initialVertices : &_draft.vertices) : nil;
+    [self.preview setFace:before ? self.initial : _draft.face vertices:vertices];
 }
 - (void)updateActions {
     BOOL showingDraft = self.compare.selectedSegmentIndex == 1;
-    self.saveButton.enabled = showingDraft && !self.working && self.changed && self.publish != nil;
-    self.undoButton.enabled = self.history.count && !self.working;
-    self.compare.enabled = self.changed != 0;
-    self.applyButton.enabled = showingDraft && self.initial.present && !self.working;
+    BOOL changed = self.changed || self.changedVertices;
+    self.saveButton.enabled = showingDraft && !self.working && !self.dragging && changed && self.publish != nil;
+    self.undoButton.enabled = self.history.count && !self.working && !self.dragging;
+    self.compare.enabled = changed;
+    self.applyButton.hidden = !self.apply || self.part == VertexPart || self.changedVertices != 0;
+    self.applyButton.enabled = !self.applyButton.hidden && showingDraft && self.initial.present &&
+                               !self.working && !self.dragging;
     self.view.userInteractionEnabled = !self.working;
 }
 - (void)applyDraft { [self finishEdit:YES]; }
 - (void)saveCopy { [self finishEdit:NO]; }
 - (void)finishEdit:(BOOL)apply {
-    if (self.compare.selectedSegmentIndex != 1 || self.working || !self.initial.present || (apply ? !self.apply : (!self.changed || !self.publish))) return;
+    [self updateActions];
+    if (apply ? !self.applyButton.enabled : !self.saveButton.enabled) return;
     self.working = YES;
     [self updateActions];
     NSData *source = self.source;
-    SkyrimEceStockFace draft = self.draft;
+    SkyrimEceStockFace draft = _draft.face;
     uint32_t changed = self.changed;
+    NSData *originalVertices = self.changedVertices ? VertexBytes(&_initialVertices) : nil;
+    NSData *draftVertices = self.changedVertices ? VertexBytes(&_draft.vertices) : nil;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSData *output = source;
         if (changed) {
@@ -329,6 +437,22 @@ static NSString *T(NSString *en, NSString *ja) {
             NSMutableData *edited = status == SKYRIM_ECE_SLOT_OK ? [NSMutableData dataWithLength:length] : nil;
             if (edited) status = skyrim_ece_slot_edit(source.bytes, source.length, &draft, changed, edited.mutableBytes, edited.length, &length);
             output = status == SKYRIM_ECE_SLOT_OK ? edited : nil;
+        }
+        if (output && draftVertices) {
+            const EceSlotVertices *before = originalVertices.bytes, *after = draftVertices.bytes;
+            EceVertexOffset updates[ECE_VERTEX_IDS] = {0};
+            for (unsigned i = 0; i < ECE_VERTEX_FEMALE_EDITABLE; ++i) {
+                if (!DifferentOffset(before->offset[i], after->offset[i])) continue;
+                updates[i] = after->offset[i];
+                updates[i].present = true;
+            }
+            size_t length = 0;
+            EceVertexStatus status = ece_slot_vertices_edit(output.bytes, output.length, ECE_VERTEX_MODEL_FEMALE, updates,
+                                                            NULL, 0, &length);
+            NSMutableData *edited = status == ECE_VERTEX_OK ? [NSMutableData dataWithLength:length] : nil;
+            if (edited) status = ece_slot_vertices_edit(output.bytes, output.length, ECE_VERTEX_MODEL_FEMALE, updates,
+                                                        edited.mutableBytes, edited.length, &length);
+            output = status == ECE_VERTEX_OK ? edited : nil;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.navigationController.topViewController != self) {

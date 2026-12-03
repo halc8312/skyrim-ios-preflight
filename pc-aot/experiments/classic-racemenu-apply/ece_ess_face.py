@@ -4,6 +4,9 @@
 slot. The six-decimal format can round a binary32 value. The JSON reports how
 many fields rounded. The slot omits character names, the nineteenth morph,
 the four part presets, hair, race, custom sliders and vertex edits.
+--appearance compares recorded hair color, skin and head parts across two
+saves with the same plugin order. It reports differences without disclosing
+any of the recorded values.
 
 All saves are opened read-only. Reports contain no paths, character names or
 coefficients. When comparing two saves choose the same character yourself.
@@ -50,17 +53,28 @@ class Cursor:
     def field(self):
         return self.take(self.n(2))
 
-    def counted(self, width):
+    def count(self):
         start = self.n(1)
         tag = start & 3
         if tag == 3:
             raise Invalid("unsupported variable count")
-        count = (start | self.n(tag) << 8) >> 2
-        self.take(count * width)
+        return (start | self.n(tag) << 8) >> 2
+
+    def counted(self, width):
+        self.take(self.count() * width)
 
     def done(self):
         if self.at != len(self.b):
             raise Invalid("unrecognized trailing data")
+
+
+@dataclass(frozen=True)
+class Appearance:
+    plugins: tuple[bytes, ...] = field(repr=False)
+    hair_color: int | None = field(repr=False)
+    skin_tone: int = field(repr=False)
+    skin_texture: int | None = field(repr=False)
+    head_parts: tuple[int | None, ...] = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -69,9 +83,10 @@ class Face:
     morph: tuple = field(default=(), repr=False)
     preset: tuple = field(default=(), repr=False)
     wire: bytes = field(default=b"", repr=False, compare=False)
+    appearance: Appearance | None = field(default=None, repr=False, compare=False)
 
 
-def _face(flags, payload):
+def _face(flags, payload, *, plugins=(), decode_ref=None):
     if flags & ~KNOWN_FLAGS:
         raise Invalid("unsupported player change flags")
     c = Cursor(payload)
@@ -101,13 +116,22 @@ def _face(flags, payload):
             raise Invalid("unrecognized face marker")
         result = Face("no-face")
         if valid:
-            c.take(10)  # hair reference, skin colour and skin reference
-            c.counted(3)
+            hair, skin_tone, skin = c.take(3), c.n(4), c.take(3)
+            head_parts = c.take(3 * c.count())
+            appearance = None
+            if decode_ref is not None:
+                # The stock writer reads the TESNPC's uint8 head part count
+                # before writing the list with the save stream's count codec.
+                if len(head_parts) > 3 * 255 or skin_tone > 0xffffff:
+                    raise Invalid("unsupported appearance record")
+                appearance = Appearance(plugins, decode_ref(hair), skin_tone, decode_ref(skin), tuple(
+                    decode_ref(head_parts[i:i + 3]) for i in range(0, len(head_parts), 3)
+                ))
             wire_start = c.at
             valid = c.n(1)
             if valid not in (0, 1):
                 raise Invalid("unrecognized morph marker")
-            result = Face("no-shape")
+            result = Face("no-shape", appearance=appearance)
             if valid:
                 if c.n(4) != 19:
                     raise Invalid("unsupported morph count")
@@ -117,7 +141,7 @@ def _face(flags, payload):
                 if c.n(4) != 4:
                     raise Invalid("unsupported preset count")
                 presets = struct.unpack("<4I", c.take(16))
-                result = Face("present", struct.unpack("<19I", raw), presets, bytes(c.b[wire_start:c.at]))
+                result = Face("present", struct.unpack("<19I", raw), presets, bytes(c.b[wire_start:c.at]), appearance)
     if flags & (1 << 24):
         c.take(1)
     for i in (12, 13):
@@ -142,7 +166,7 @@ def _inflate(raw, expected):
     return b
 
 
-def inspect(data):
+def inspect(data, *, include_appearance=False):
     if len(data) > MAX_SAVE:
         raise Invalid("save exceeds limit")
     c = Cursor(data)
@@ -171,8 +195,11 @@ def inspect(data):
     count = plugins.n(1)
     if not count or bytes(plugins.field()).lower() != b"skyrim.esm":
         raise Invalid("missing base master")
+    names = [b"skyrim.esm"]
     for _ in range(count - 1):
-        plugins.field()
+        name = plugins.field()
+        if include_appearance:
+            names.append(bytes(name).lower())
     plugins.done()
     ids, tail, g1, g2, start, end, _, _, _, nchanges = struct.unpack("<10I", c.take(40))
     c.take(60)
@@ -185,6 +212,25 @@ def inspect(data):
     if nrefs > MAX_REFS:
         raise Invalid("form index exceeds limit")
     entries = refs.take(nrefs * 4)
+
+    def decode_ref(data):
+        number = int.from_bytes(data, "big")
+        kind, index = number >> 22, number & 0x3fffff
+        if not number:
+            return 0
+        if kind == 0 and 1 <= index <= nrefs:
+            form = struct.unpack_from("<I", entries, (index - 1) * 4)[0]
+            if form >> 24 == 255:
+                return None
+            if form >> 24 < count:
+                return form
+        elif kind == 1:
+            return index
+        elif kind == 2:
+            return None
+        raise Invalid("invalid appearance reference")
+
+    plugin_order = tuple(names)
     changes = Cursor(c.b[start:end])
     player = None
     for _ in range(nchanges):
@@ -205,7 +251,8 @@ def inspect(data):
             continue
         if typ != 9 or version != 74 or player is not None:
             raise Invalid("ambiguous or unsupported player base")
-        player = _face(flags, _inflate(payload, expanded))
+        player = _face(flags, _inflate(payload, expanded), plugins=plugin_order,
+                       decode_ref=decode_ref if include_appearance else None)
     changes.done()
     return player or Face("player-not-recorded")
 
@@ -230,8 +277,8 @@ def _read_selected(path, limit):
     return data
 
 
-def read_save(path):
-    return inspect(_read_selected(path, MAX_SAVE))
+def read_save(path, *, include_appearance=False):
+    return inspect(_read_selected(path, MAX_SAVE), include_appearance=include_appearance)
 
 
 SLOT_LIMIT = 1024 * 1024
@@ -399,6 +446,33 @@ def compare(before, after, expected=None):
     return result
 
 
+def compare_appearance(before, after):
+    left, right = before.appearance, after.appearance
+    if left is None or right is None:
+        return {
+            "before": "recorded" if left is not None else before.status,
+            "after": "recorded" if right is not None else after.status,
+        }, False
+    same_plugins = left.plugins == right.plugins
+    same_skin_tone = left.skin_tone == right.skin_tone
+
+    def ref_changed(old, new):
+        return old != new if same_plugins and old is not None and new is not None else None
+
+    head_parts = ref_changed(left.head_parts, right.head_parts)
+    if None in left.head_parts or None in right.head_parts:
+        head_parts = None
+    hair_color = ref_changed(left.hair_color, right.hair_color)
+    skin_texture = ref_changed(left.skin_texture, right.skin_texture)
+    return {
+        "load_order_matches": same_plugins,
+        "hair_color_changed": hair_color,
+        "skin_tone_changed": not same_skin_tone,
+        "skin_texture_changed": skin_texture,
+        "head_parts_changed": head_parts,
+    }, all(value is not None for value in (hair_color, skin_texture, head_parts))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""Examples:
   ece_ess_face.py SAVE.ess --export-slot _1_commonTriRaces.slot
@@ -406,6 +480,7 @@ def main(argv=None):
   ece_ess_face.py BEFORE.ess AFTER.ess --stock-preset SELECTED.slot
   ece_ess_face.py BEFORE.ess AFTER.ess --stock
   ece_ess_face.py BEFORE.ess AFTER.ess --preset SELECTED.slot
+  ece_ess_face.py BEFORE.ess AFTER.ess --appearance
 
 --stock-preset compares only the standard rows present in the preset. With a
 second save, it also checks that all unselected morphs and part choices stayed
@@ -419,18 +494,21 @@ rounding can differ from its source save by that rounding.""")
     target.add_argument("--export-slot", metavar="NEW.slot", help="write a new numbered preset from one save")
     target.add_argument("--stock-preset", metavar="PRESET.slot", help="check the supplied preset's standard sliders")
     target.add_argument("--stock", action="store_true", help="check two saves for identical morph and part values")
+    target.add_argument("--appearance", action="store_true", help="report whether appearance fields changed")
     args = ap.parse_args(argv)
     if args.export_slot and args.after:
         ap.error("--export-slot takes one input save")
     if not args.after and not (args.export_slot or args.stock_preset):
         ap.error("a second save is required for this comparison")
     try:
-        first = read_save(args.before)
+        first = read_save(args.before, include_appearance=args.appearance)
         if args.export_slot:
             if first.status == "present":
                 output, success = export_slot(first, args.export_slot), True
             else:
                 output, success = {"source": first.status}, False
+        elif args.appearance:
+            output, success = compare_appearance(first, read_save(args.after, include_appearance=True))
         elif args.stock or args.stock_preset:
             expected = None
             if args.stock_preset:

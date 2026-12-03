@@ -838,3 +838,11 @@
 "Edit appearance" = "Modifier l’apparence";
 "Run showracemenu" = "Exécuter showracemenu";
 "Continue only if the console input reads exactly showracemenu." = "Continuez uniquement si la ligne de saisie de la console contient exactement showracemenu.";
+"Hair, skin tone, and body weight" = "Cheveux, teint et poids";
+"Adjust hair style, hair color, skin tone, and weight in the game's character creation menu." = "Ajustez la coiffure, la couleur des cheveux, le teint et le poids dans le menu de création du personnage du jeu.";
+"Vertex editing" = "Modification des sommets";
+"X (left and right)" = "X (gauche et droite)";
+"Y (front and back)" = "Y (avant et arrière)";
+"Z (up and down)" = "Z (haut et bas)";
+"Edits use the standard female Nord reference head. Save a preset copy to keep the offsets." = "La modification utilise la tête de référence d’une Nordique standard. Enregistrez une copie du préréglage pour conserver les déplacements.";
+"Tap the head to select a vertex." = "Touchez la tête pour sélectionner un sommet.";
