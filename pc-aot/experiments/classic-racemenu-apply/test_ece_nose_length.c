@@ -40,6 +40,26 @@ int main(void) {
     assert(ece_nose_preview(read_length, heap, 0, 0, 9, -0.5f, 0.5f, at));
     assert(!ece_nose_preview(read_length, heap, 0x10000, 0, 9, -0.5f, 0.5f, at));
     assert(!memcmp(earlier, at, sizeof at));
+    const EceSignedRecord absent = {ECE_SIGN_VERIFIED_ABSENT, 0}, known = {ECE_SIGN_PRESENT, 0x10000};
+    const EceSignedRecord invalid[] = {{ECE_SIGN_UNKNOWN, 0}, {ECE_SIGN_UNKNOWN, 0x10000},
+        {ECE_SIGN_VERIFIED_ABSENT, 0x10000}, {ECE_SIGN_PRESENT, 0}, {ECE_SIGN_PRESENT, 0x8000}};
+    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        assert(!ece_signed_pair_preview(read_length, heap, known, invalid[i], 9, -0.5f, 0.5f, at));
+        assert(!ece_signed_pair_preview(read_length, heap, invalid[i], absent, 9, 0, 0, at));
+        assert(!memcmp(earlier, at, sizeof at));
+    }
+    assert(!ece_signed_pair_preview(read_length, heap, known, known, 9, -0.5f, 0.5f, at));
+    /* Negative is removed first crossing zero. If the second record's
+     * data cannot be read, none of that first change may be published. */
+    assert(!ece_signed_pair_preview(read_length, heap, known, (EceSignedRecord){ECE_SIGN_PRESENT, 0x20000},
+                                    9, -0.5f, 0.5f, at));
+    assert(!memcmp(earlier, at, sizeof at));
+    assert(ece_signed_pair_preview(read_length, heap, known, absent, 9, 0, 0.5f, at));
+    assert(!memcmp(earlier, at, sizeof at));
+    assert(ece_signed_pair_preview(read_length, heap, known, absent, 9, 0.5f, -0.5f, at));
+    assert(at[0] == -1.0f && at[1] == 0.5f);
+    assert(ece_signed_pair_preview(read_length, heap, known, absent, 9, -0.5f, 0.5f, at));
+    assert(!memcmp(earlier, at, sizeof at));
     return 0;
 }
 

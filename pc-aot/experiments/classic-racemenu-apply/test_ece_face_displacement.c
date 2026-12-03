@@ -100,6 +100,14 @@ static void adjust(float value) {
     assert(ece_nose_preview(guest_read, MEM, down.record, up.record, vertices,
                             old, value, predicted) == both_or_neither);
     if (!both_or_neither) assert(!memcmp(predicted, expected, size()));
+    /* read_part takes only tables validated to EOF and pinned by part.
+     * A zero ordinal in that table is positive evidence of absence. */
+    memcpy(predicted, expected, size());
+    EceSignedRecord signs[2] = {
+        {down.record ? ECE_SIGN_PRESENT : ECE_SIGN_VERIFIED_ABSENT, down.record},
+        {up.record ? ECE_SIGN_PRESENT : ECE_SIGN_VERIFIED_ABSENT, up.record}
+    };
+    assert(ece_signed_pair_preview(guest_read, MEM, signs[0], signs[1], vertices, old, value, predicted));
 
     /* Whether a record exists or not, stock visits each signed branch.
      * f_AC1070 checks the selector's hit/miss and every output component
@@ -121,7 +129,7 @@ static void adjust(float value) {
     for (unsigned i = 0; i < FIELDS; ++i)
         assert(M32(row(i) + 0x120) == i && M32(row(i) + 0x12C) == words[i]);
     assert(!memcmp(MEM + POSITIONS, expected, size()));
-    if (both_or_neither) assert(!memcmp(predicted, expected, size()));
+    assert(!memcmp(predicted, expected, size()));
     assert(!memcmp(MEM + MESH_POSITIONS, initial, size()));
     assert(M32(POSITIONS - 4) == 0xfeed1234 && M32(POSITIONS + size()) == 0xfeed1234);
 }

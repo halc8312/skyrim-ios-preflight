@@ -55,15 +55,23 @@ static bool step(EceNoseRead read, void *ctx, uint32_t addr, unsigned n, float w
     return out == n && in == r.stored;
 }
 
-bool ece_nose_preview(EceNoseRead read, void *ctx, uint32_t down, uint32_t up,
-                      uint16_t vertices, float old_value, float new_value, float *positions) {
+static bool resolved(EceSignedRecord record) {
+    return (record.state == ECE_SIGN_VERIFIED_ABSENT && !record.address) ||
+           (record.state == ECE_SIGN_PRESENT && record.address >= 0x10000);
+}
+static bool signed_step(EceNoseRead read, void *ctx, EceSignedRecord r, unsigned n, float w, float *dst) {
+    return r.state == ECE_SIGN_VERIFIED_ABSENT || step(read, ctx, r.address, n, w, dst);
+}
+
+bool ece_signed_pair_preview(EceNoseRead read, void *ctx, EceSignedRecord down, EceSignedRecord up,
+                             uint16_t vertices, float old_value, float new_value, float *positions) {
     if (!read || !positions || !vertices || vertices > ECE_NOSE_MAX_VERTICES ||
         !isfinite(old_value) || !isfinite(new_value) ||
         fabsf(old_value) > 1.0f || fabsf(new_value) > 1.0f ||
-        (!!up != !!down) || (up && up == down)) return false;
+        !resolved(down) || !resolved(up) || (up.address && up.address == down.address)) return false;
     for (unsigned i = 0; i < 3u * vertices; ++i)
         if (!isfinite(positions[i])) return false;
-    if (!up) return true;
+    if (!up.address && !down.address) return true;
     float next[3 * ECE_NOSE_MAX_VERTICES];
     const size_t size = 3u * vertices * sizeof(float);
     memcpy(next, positions, size);
@@ -71,13 +79,22 @@ bool ece_nose_preview(EceNoseRead read, void *ctx, uint32_t down, uint32_t up,
      * target bypasses the ordinary 0.01 deadband in the stock setter. */
     if (new_value == 0.0f || (old_value < 0.0f && new_value > 0.0f) ||
         (old_value > 0.0f && new_value < 0.0f)) {
-        if (!step(read, ctx, old_value < 0.0f ? down : up, vertices, -fabsf(old_value), next))
+        if (!signed_step(read, ctx, old_value < 0.0f ? down : up, vertices, -fabsf(old_value), next))
             return false;
         old_value = 0.0f;
     }
     const float delta = (float)((double)fabsf(new_value) - fabsf(old_value));
     if (fabsf(delta) > 0.01f &&
-        !step(read, ctx, new_value > 0.0f ? up : down, vertices, delta, next)) return false;
+        !signed_step(read, ctx, new_value > 0.0f ? up : down, vertices, delta, next)) return false;
     memcpy(positions, next, size);
     return true;
+}
+
+/* The live Nose Height check retains its original both-or-neither rule. */
+bool ece_nose_preview(EceNoseRead read, void *ctx, uint32_t down, uint32_t up,
+                      uint16_t vertices, float old_value, float new_value, float *positions) {
+    if (!!up != !!down) return false;
+    const EceSignState state = down ? ECE_SIGN_PRESENT : ECE_SIGN_VERIFIED_ABSENT;
+    return ece_signed_pair_preview(read, ctx, (EceSignedRecord){state, down},
+                                   (EceSignedRecord){state, up}, vertices, old_value, new_value, positions);
 }

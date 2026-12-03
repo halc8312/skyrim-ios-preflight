@@ -361,6 +361,23 @@ This is a mathematical preview on the default female head. The tool computes pos
 it neither executes the ECE DLL nor writes to a game object. Source data
 is supplied by the owner. No vertices, TRI files or presets are bundled.
 
+For ordinary stock sliders the PC prediction distinguishes a confirmed
+missing sign in a fully read part from an unresolved lookup. Six of the
+108 part/slider pairs in the supplied female head set have only one
+direction. The model skips that missing direction and still checks each
+component against the stock setter when a change crosses zero. A broken
+second record after a successful first step leaves all output untouched.
+The live Nose Height entry point keeps its existing two-sign check.
+
+The extended preview covers 67 pairs from the default CME, ECE and RANs
+heads, including a pair split across two sources. Across ten bundled
+presets, those pairs account for 69 of 478 nonzero entries. Entries from
+the stock system, other slider types, ambiguous IDs or absent records are
+counted separately. The preview requires corresponding indices and triangle
+order before transferring displacements from an alternate source. It does
+not transfer the other head's base positions or UVs. Passing this
+comparison does not verify a game's actor, race or evaluation order.
+
 ### Inspecting complete LE saves on the owner PC
 
 `python3 -B ece_ess_face.py BEFORE.ess AFTER.ess --expected VALUE` opens
@@ -382,6 +399,21 @@ existing owned-lift replay test to a private newline-separated list of copied
 saves. The fixture feeds their exact morph bytes to the reviewed stock reader
 and verifies all 23 words and the original bytes from the stock writer. This
 exercises the FaceMorphs subrecord, not a complete game session or iPhone load.
+
+### Vertex edits in numbered and bundled slots
+
+`ece_slot_vertices` decodes the ECE 1.59 default human menu's vertex
+offsets into signed XYZ hundredths on the PC. It keeps the picker's list
+position separate from the actual mesh vertex ID. The two supplied model
+lists have different orderings. A declaration of 898 or 996 vertices does
+not establish the actor, race or identity of a loaded mesh. Unknown model
+sizes, unknown negative IDs and duplicate or malformed entries do not
+produce a partial result. The reader does not open the game or modify a mesh.
+
+`test_ece_slot_vertices` exercises authored slots, the two editable vertex
+lists, the 1.59 menu and the owner's presets. One of the ten bundled slots
+has 147 nonzero offsets for the 898-vertex layout. None of those offsets
+are applied to the 996-vertex female Nord trial.
 
 When the owner sends diagnostics, `IOS_ECE_EDIT` carries only a terminal
 status. 6 means the guest accepted and verified the change, 7 means the
