@@ -34,6 +34,7 @@ static bool valid_choice(const SkyrimEceChoice *c) {
     if (!c || !nonzero(c->digest, sizeof c->digest) ||
         !((c->kind == SKYRIM_ECE_IMPORTED && c->index >= 1 && c->index <= 40) ||
           (c->kind == SKYRIM_ECE_BUNDLED && c->index < SKYRIM_ECE_BUNDLED_COUNT))) return false;
+    if (c->draft_fields & ~c->face.present) return false;
     if (!c->face.present) return isfinite(c->nose_height) && c->nose_height >= -1 && c->nose_height <= 1;
     if (!view.stock_face || c->face.present >> SKYRIM_ECE_STOCK_FIELDS) return false;
     for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i)
@@ -45,7 +46,7 @@ static bool valid_choice(const SkyrimEceChoice *c) {
 static bool same_choice(const SkyrimEceChoice *c) {
     return c && c->kind == view.choice.kind && c->index == view.choice.index &&
            !memcmp(c->digest, view.choice.digest, sizeof c->digest) &&
-           c->face.present == view.choice.face.present &&
+           c->draft_fields == view.choice.draft_fields && c->face.present == view.choice.face.present &&
            (c->face.present ? c->face.other_rows == view.choice.face.other_rows &&
                              !memcmp(c->face.value, view.choice.face.value, sizeof c->face.value)
                             : !memcmp(&c->nose_height, &view.choice.nose_height, sizeof c->nose_height));

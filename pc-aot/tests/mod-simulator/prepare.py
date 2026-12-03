@@ -297,7 +297,7 @@ def project(work, sdl_prefix, archive_prefix):
     if ece_enabled:
         if not classic_enabled:
             raise SystemExit("SKYRIM_TEST_ECE_TRIAL_UI requires the Classic ece-presets fixture")
-        app_sources.extend(("mod_ece_request.c", "mod_ece_trial.c"))
+        app_sources.extend(("mod_ece_request.c", "mod_ece_trial.c", "mod_ece_shortcut.c"))
         # PcGuestModHooksABI.h uses pointer types. No generated guest
         # headers, executable, layout or function table belongs here.
         opaque = work / "UIBoundary"
@@ -353,6 +353,7 @@ def project(work, sdl_prefix, archive_prefix):
                                str(COSAVE), *([str(DLL_PROBE)] if dll_enabled or classic_enabled else []),
                                *([str(ECE_SOURCE)] if classic_enabled else []),
                                *([str(opaque),
+                                  str(ROOT/"experiments"/"classic-loading-menu"),
                                   str(ROOT/"experiments"/"fuz-voice")] if ece_enabled else [])],
         "SYSTEM_HEADER_SEARCH_PATHS":[str(ROOT/"vendor/bcdec"),str(ROOT/"vendor/stb")],
         "GCC_PREPROCESSOR_DEFINITIONS":["$(inherited)", "SKYRIM_HAVE_LIBARCHIVE=1", "SKYRIM_IOS_TOUCH_MENU_FIXTURE=1",

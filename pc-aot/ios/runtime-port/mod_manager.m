@@ -3863,6 +3863,10 @@ static void PublishEditedEceSlot(NSString *pid, NSData *bytes, void (^completion
         dispatch_async(dispatch_get_main_queue(), ^{ completion(error,slot); });
     });
 }
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+static void EceConfirmChoice(UIViewController *presenter, NSString *pid, NSString *name, SkyrimEceChoice choice,
+                             SkyrimEceView seen);
+#endif
 static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListController *screen, NSString *pid,
                        NSString *name, const EcePreviews *rows, unsigned i, BOOL bundled) {
     if (rows->face_status[i] != SKYRIM_ECE_SLOT_OK) return;
@@ -3894,9 +3898,33 @@ static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListContr
                     if (current.eceShown) current.eceShown(current);
                     return;
                 }
-                UIViewController *editor = skyrim_ece_editor(name, source, face, data, ^(NSData *copy, void (^completion)(int,unsigned)) {
+                void (^applyDraft)(NSData *) = nil;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                __block __weak UIViewController *weakEditor = nil;
+                SkyrimEceView seen = skyrim_ece_request_snapshot();
+                if (seen.enabled && seen.menu_open && seen.stock_face && !seen.quarantined &&
+                    [pid isEqual:activeProfile] && EceTrialProfile(ProfileById(pid))) {
+                    applyDraft = ^(NSData *draft) {
+                        UIViewController *presenter = weakEditor;
+                        if (!presenter || presenter.navigationController.topViewController != presenter) return;
+                        SkyrimEceChoice choice = {.kind = bundled ? SKYRIM_ECE_BUNDLED : SKYRIM_ECE_IMPORTED,
+                                                  .index = bundled ? i : i + 1};
+                        if (skyrim_ece_slot_face_preview(draft.bytes, draft.length, &choice.face) != SKYRIM_ECE_SLOT_OK ||
+                            choice.face.present != face.present || choice.face.other_rows != face.other_rows) return;
+                        memcpy(choice.digest, expected.bytes, sizeof choice.digest);
+                        for (unsigned j = 0; j < SKYRIM_ECE_STOCK_FIELDS; ++j)
+                            if ((face.present & (1u << j)) && memcmp(&choice.face.value[j], &face.value[j], sizeof(float)))
+                                choice.draft_fields |= 1u << j;
+                        EceConfirmChoice(presenter, pid, name, choice, seen);
+                    };
+                }
+#endif
+                UIViewController *editor = skyrim_ece_editor_with_apply(name, source, face, data, ^(NSData *copy, void (^completion)(int,unsigned)) {
                     PublishEditedEceSlot(pid,copy,completion);
-                });
+                }, applyDraft);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                weakEditor = editor;
+#endif
                 editor.view.semanticContentAttribute = current.tableView.semanticContentAttribute;
                 [current.navigationController pushViewController:editor animated:YES];
             });
@@ -3904,17 +3932,22 @@ static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListContr
     } copy];
 }
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-static void EcePick(SKListController *screen,NSString *pid,NSString *name,SkyrimEceChoice choice) {
+static void EceConfirmChoice(UIViewController *screen, NSString *pid, NSString *name, SkyrimEceChoice choice,
+                             SkyrimEceView seen) {
     if (!screen || screen.navigationController.topViewController!=screen || screen.presentedViewController ||
         ![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] || !EceTrialProfile(ProfileById(pid))) return;
     SkyrimEceView v=skyrim_ece_request_snapshot(), selected={0};
     uuid_t uuid; NSUUID *identity=[[NSUUID alloc] initWithUUIDString:pid];
     if (!identity) return;
     [identity getUUIDBytes:uuid];
-    if (!v.enabled || memcmp(uuid,v.scope.profile,16) || !v.menu_open || EceFaceAwaitingGame(&v) ||
+    if (v.scope.profile_generation != seen.scope.profile_generation || v.scope.menu_generation != seen.scope.menu_generation ||
+        !v.enabled || memcmp(uuid,v.scope.profile,16) || !v.menu_open || EceFaceAwaitingGame(&v) ||
         v.stock_face != (choice.face.present != 0) ||
         !skyrim_ece_request_select(&v,SKYRIM_ECE_LIVE_MENU,&choice,&selected)) {
-        if (screen.eceShown) screen.eceShown(screen);
+        if ([screen isKindOfClass:SKListController.class]) {
+            SKListController *list = (SKListController *)screen;
+            if (list.eceShown) list.eceShown(list);
+        }
         skyrim_mobile_show_notice(EceStatusText(skyrim_ece_request_snapshot())); return;
     }
     NSString *question;
@@ -3940,6 +3973,8 @@ static void EcePick(SKListController *screen,NSString *pid,NSString *name,Skyrim
                 skyrim_ece_request_cancel(selected.serial);
                 skyrim_mobile_show_notice(EceStatusText(skyrim_ece_request_snapshot())); return;
             }
+            if (![screen isKindOfClass:SKListController.class])
+                [screen.navigationController popViewControllerAnimated:YES];
             skyrim_mobile_show_notice(T(@"Close Settings to apply. Return here to see the result.",
                                         @"設定を閉じると反映します。結果はこの画面で確認できます。"));
         }]];
@@ -3955,7 +3990,7 @@ static void EceAction(NSMutableDictionary *actions,NSUInteger row, SKListControl
     } else if (rows->status[i] != SKYRIM_ECE_SLOT_OK) return;
     memcpy(choice.digest,rows->digest[i],sizeof choice.digest);
     __weak SKListController *weak=screen;
-    actions[@(row)]=[^{ EcePick(weak,pid,name,choice); } copy];
+    actions[@(row)]=[^{ EceConfirmChoice(weak,pid,name,choice,skyrim_ece_request_snapshot()); } copy];
 }
 static void EceCreateAlert(SKListController *screen,NSString *pid) {
     if (!screen || screen.navigationController.topViewController!=screen || screen.presentedViewController) return;
@@ -4181,15 +4216,18 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
     if ((NSUInteger)p.row >= self.found.count || self.found[p.row].unsignedIntValue != SKYRIM_FEATURE_ECE) return;
     NSString *pid = self.shownProfileID;
     if (![SelectedProfile()[@"id"] isEqual:pid]) { [self reload]; return; }
+    [self.navigationController pushViewController:[SKFeatures presetsForProfile:pid] animated:YES];
+}
++ (SKListController *)presetsForProfile:(NSString *)pid {
     SKListController *preview = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     preview.title = @"Enhanced Character Edit";
     preview.lines = @[T(@"Reading presets…", @"プリセットを読み込み中…")];
-    preview.tableView.semanticContentAttribute = t.semanticContentAttribute;
-    __weak typeof(self) weak = self;
-    preview.eceShown = ^(SKListController *list) { [weak reloadEceList:list profile:pid]; };
-    [self.navigationController pushViewController:preview animated:YES];
+    if (SKCurrentUILanguage() == SKUIArabic)
+        preview.tableView.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
+    preview.eceShown = ^(SKListController *list) { [SKFeatures reloadEceList:list profile:pid]; };
+    return preview;
 }
-- (void)reloadEceList:(SKListController *)preview profile:(NSString *)pid {
++ (void)reloadEceList:(SKListController *)preview profile:(NSString *)pid {
     NSDictionary *profile = ProfileById(pid);
     NSString *path = CanonicalSupportPath(ProfileDir(profile));
     NSString *view = LaunchedEceView(pid);
@@ -4246,8 +4284,8 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                                                : T(@"Only Nose Height changes. Other sliders, hair, and custom races stay as they are.",
                                                    @"変更するのは鼻の高さだけです。他のスライダー、髪、カスタム種族は変更しません。");
                         } else if (edit && hasTrialSave) {
-                            footer = T(@"After loading a copied save, tap the keyboard icon and type a backtick (`). If the game console opens, enter showracemenu and press Return.",
-                                       @"コピーしたセーブをロードして、キーボードのアイコンをタップし、半角のバッククォート（`）を入力します。ゲームのコンソールが開いたら、showracemenu と入力して改行キーを押してください。");
+                            footer = T(@"After loading your copied save, open the system menu (START) and tap Edit appearance. When the console shows only showracemenu, confirm to run it. You can also enter showracemenu manually with the keyboard.",
+                                       @"コピーしたセーブをロードし、STARTでシステムメニューを開いて「外見を編集」をタップします。コンソールの入力が showracemenu だけなら実行します。キーボードから手動で入力することもできます。");
                         }
                     } else if (!IsBenchmarkProfile(pid) && view) {
                         __weak SKListController *weak=preview;
@@ -4263,7 +4301,7 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                     NSString *value = EceValueText(&result, i, stockFace);
                     EceDetails(details,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,NO);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-                    if (edit) EceAction(actions,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,false,stockFace);
+                    if (edit && !stockFace) EceAction(actions,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,false,stockFace);
 #endif
                     [lines addObject:[NSString stringWithFormat:T(@"Slot %u · %@", @"スロット%u · %@"), i + 1, value]];
                 }
@@ -4278,7 +4316,7 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                             name = [NSString stringWithFormat:@"\u2066%@\u2069", name];
                         EceDetails(details,lines.count,preview,pid,name,&bundled,i,YES);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-                        if (edit) EceAction(actions,lines.count,preview,pid,name,&bundled,i,true,stockFace);
+                        if (edit && !stockFace) EceAction(actions,lines.count,preview,pid,name,&bundled,i,true,stockFace);
 #endif
                         [lines addObject:[NSString stringWithFormat:@"%@ · %@", name, EceValueText(&bundled, i, stockFace)]];
                     }
@@ -4322,6 +4360,18 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
     skyrim_mobile_show_notice(T(@"Saved for the next launch.", @"次回起動から反映するよう保存しました。"));
 }
 @end
+#endif
+
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+BOOL skyrim_mod_ece_shortcut_available(void) {
+    NSDictionary *profile = SelectedProfile();
+    SkyrimEceView state = skyrim_ece_request_snapshot();
+    return [profile[@"id"] isEqual:activeProfile] && EceTrialProfile(profile) &&
+        state.enabled && !state.quarantined && !ece_nose_edit_must_discard();
+}
+UIViewController *skyrim_mod_ece_presets_controller(void) {
+    return skyrim_mod_ece_shortcut_available() ? [SKFeatures presetsForProfile:activeProfile] : nil;
+}
 #endif
 
 static NSURL *ModInboxURL(void) {

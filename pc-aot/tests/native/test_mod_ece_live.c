@@ -381,6 +381,11 @@ static void try_face(const uint8_t digest[32]) {
     assert(!notify(SkyrimEceCommitTickFace));
     SkyrimEceView v = skyrim_ece_request_snapshot(), selected;
     assert(v.stock_face && v.menu_open);
+    if (testing("face_draft") || testing("face_tamper")) {
+        choice.draft_fields = 1u;
+        choice.face.value[0] = -0.25f;
+        if (testing("face_tamper")) choice.face.value[2] = -0.5f;
+    }
     assert(skyrim_ece_request_select(&v, SKYRIM_ECE_LIVE_MENU, &choice, &selected));
     assert(skyrim_ece_request_confirm(&selected));
     if (testing("face_other_save")) {
@@ -405,6 +410,11 @@ static void try_face(const uint8_t digest[32]) {
     assert(batch.fields == (unsigned)__builtin_popcount(choice.face.present));
     uint32_t before[SKYRIM_ECE_STOCK_FIELDS + 5];
     memcpy(before, MEM + MORPHS, sizeof before);
+    if (testing("face_tamper")) {
+        assert(!notify(SkyrimEceCommitDispatch) && !stock && !marked());
+        assert(skyrim_ece_request_snapshot().status == SKYRIM_ECE_REFUSED);
+        return;
+    }
     if (testing("face_partial")) {
         assert(!notify(SkyrimEceCommitDispatch) && stock == 2 && marked());
         assert(skyrim_ece_request_snapshot().quarantined && ece_nose_edit_must_discard());

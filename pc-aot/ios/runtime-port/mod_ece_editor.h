@@ -6,3 +6,7 @@ typedef void (^SKEcePublish)(NSData *bytes, void (^completion)(int error, unsign
 /* Source is a snapshot, and publication creates a new, numbered preset. */
 UIViewController *skyrim_ece_editor(NSString *title, NSData *source, SkyrimEceStockFace face,
                                      NSString *deployedData, SKEcePublish publish);
+/* Receives the edited slot for explicit confirmation in the live owner session. */
+typedef void (^SKEceApply)(NSData *bytes);
+UIViewController *skyrim_ece_editor_with_apply(NSString *title, NSData *source, SkyrimEceStockFace face,
+                                               NSString *deployedData, SKEcePublish publish, SKEceApply apply);

@@ -170,8 +170,12 @@ static bool verify_choice(const uint8_t *bytes, size_t size, SkyrimEceChoice *ch
         memcmp(check->digest, live.claimed.choice.digest, sizeof check->digest)) return false;
     if (live.face.fields) {
         SkyrimEceFaceCommit fresh = {0};
-        return skyrim_ece_slot_face_preview((const char *)bytes, size, &check->face) == SKYRIM_ECE_SLOT_OK &&
-               skyrim_ece_menu_face(read_guest, NULL, &live.op, &check->face, &fresh) &&
+        if (skyrim_ece_slot_face_preview((const char *)bytes, size, &check->face) != SKYRIM_ECE_SLOT_OK ||
+            (check->draft_fields & ~check->face.present)) return false;
+        for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i) {
+            if (check->draft_fields & (1u << i)) check->face.value[i] = live.claimed.choice.face.value[i];
+        }
+        return skyrim_ece_menu_face(read_guest, NULL, &live.op, &check->face, &fresh) &&
                live.face.fields == fresh.fields &&
                !memcmp(live.face.edit, fresh.edit, fresh.fields * sizeof *fresh.edit);
     }

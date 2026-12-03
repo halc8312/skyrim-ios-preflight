@@ -71,6 +71,10 @@ BOOL skyrim_mods_start_dll_trial(BOOL settingsPublished);
 #endif
 /* Called with the running frame count; marks the launch healthy once. */
 void skyrim_mods_frame(uint64_t frames);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+BOOL skyrim_mod_ece_shortcut_available(void);
+UIViewController *skyrim_mod_ece_presets_controller(void);
+#endif
 /* Settings > MOD. */
 UIViewController *skyrim_mods_hub_controller(void);
 /* Accept a file shared to the app (zip / 7z / rar / MOD list). Any thread. */

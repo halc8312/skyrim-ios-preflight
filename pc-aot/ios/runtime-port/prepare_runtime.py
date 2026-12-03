@@ -101,7 +101,23 @@ def patch_main(s: str) -> str:
 def patch_platform(s: str) -> str:
     s = mobile_conditions(s)
     s = replace_once(s, '#include <SDL2/SDL.h>',
-        '#include <SDL2/SDL.h>\n#include <SDL2/SDL_vulkan.h>\n#include "ios_runtime.h"\n#include "mobile_core.h"', "platform includes")
+        '#include <SDL2/SDL.h>\n#include <SDL2/SDL_vulkan.h>\n#include "ios_runtime.h"\n#include "mobile_core.h"\n'
+        '#ifdef SKYRIM_IOS_ECE_PRESET_EDIT\n#include "mod_ece_shortcut.h"\n'
+        'static SDL_Scancode appearance_scan(unsigned key) {\n'
+        "    if (key >= 'a' && key <= 'z') return (SDL_Scancode)(SDL_SCANCODE_A + key - 'a');\n"
+        "    if (key == '`') return SDL_SCANCODE_GRAVE;\n"
+        '    if (key == 13) return SDL_SCANCODE_RETURN;\n'
+        '    return key == 27 ? SDL_SCANCODE_ESCAPE : SDL_SCANCODE_UNKNOWN;\n}\n#endif', "platform includes")
+    s = replace_once(s, '    script_events();',
+        '#ifdef SKYRIM_IOS_ECE_PRESET_EDIT\n'
+        '    static SDL_Scancode previous_appearance_key;\n'
+        '    if (g_text_on || g_nscript) skyrim_ece_shortcut_cancel();\n'
+        '    SDL_Scancode appearance_key = appearance_scan(skyrim_ece_shortcut_frame());\n'
+        '    if (previous_appearance_key != appearance_key) {\n'
+        '        if (previous_appearance_key) key_event(previous_appearance_key, 0);\n'
+        '        if (appearance_key) key_event(appearance_key, 1);\n'
+        '        previous_appearance_key = appearance_key;\n    }\n'
+        '#endif\n    script_events();', "verified character menu keyboard")
     s = replace_once(s,
         '    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");',
         '    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");\n'
@@ -159,6 +175,9 @@ def patch_platform(s: str) -> str:
         '    memset(mobile_keys, 0, sizeof mobile_keys);\n'
         '    memcpy(mobile_keys, ks, nk < SDL_NUM_SCANCODES ? nk : SDL_NUM_SCANCODES);\n'
         '    if (skyrim_mobile_f5_down()) mobile_keys[SDL_SCANCODE_F5] = 1;\n'
+        '#ifdef SKYRIM_IOS_ECE_PRESET_EDIT\n'
+        '    SDL_Scancode appearance = appearance_scan(skyrim_ece_shortcut_held());\n'
+        '    if (appearance) mobile_keys[appearance] = 1;\n#endif\n'
         '    ks = mobile_keys; nk = SDL_NUM_SCANCODES;\n'
         '    if (!g_nscript || g_padonly) { if (n) *n = nk; return ks; }', "quicksave keyboard state")
     return s

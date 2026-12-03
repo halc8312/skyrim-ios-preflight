@@ -186,7 +186,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_camera_host.c"
             "${loading_menu_sources}/loading_menu.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_loading_menu_host.c"
             "${loading_menu_sources}/menu_focus.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_menu_focus_host.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_tri_host.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_tri_host.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_shortcut.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_highheel_pex_host.c" "${highheel_sources}/highheel_identity.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_highheel_effect_host.c" "${highheel_sources}/highheel_effect.c"
             "${highheel_sources}/highheel_lifetimes.c"

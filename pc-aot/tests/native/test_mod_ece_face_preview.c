@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "mod_ece_slot.h"
+#include "mod_ece_picking.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -61,7 +62,24 @@ static int check_bad_arguments(void) {
     return 0;
 }
 
+static int check_taps(void) {
+    const EcePreviewPoint points[] = {{0,0},{4,0},{0,4},{0,0},{0,4},{4,0}};
+    const uint16_t indices[] = {0,1,2,3,4,5,0,0,0};
+    const EceFaceOrder order[] = {{0,0},{1,1},{2,2}};
+    EceVertexInfluence weights[6] = {0};
+    for (int i=0; i<3; ++i) weights[i].score[2] = 1;
+    weights[3].score[1] = 1;
+    weights[4].score[3] = weights[5].score[3] = 1;
+    if (ece_preview_pick((EcePreviewPoint){3,0.2}, points,order,3,indices,weights) != 3 ||
+        ece_preview_pick((EcePreviewPoint){0.1,0.2}, points,order,3,indices,weights) != 1 ||
+        ece_preview_pick((EcePreviewPoint){3,3}, points,order,3,indices,weights) != -1) return 3;
+    memset(weights+3, 0, 3*sizeof *weights);
+    weights[3].score[4] = 0.001f;
+    return ece_preview_pick((EcePreviewPoint){0.1,0.2}, points,order,3,indices,weights) != -1;
+}
+
 int main(int argc,char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--preview-taps")) return check_taps();
     if (argc == 2 && !strcmp(argv[1], "--edit-contract")) return check_bad_arguments();
     const int editing = argc >= 3 && !strcmp(argv[1], "--edit");
     if (!editing && argc!=2) return 2;

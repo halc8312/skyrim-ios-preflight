@@ -23,6 +23,7 @@ typedef struct {
     uint8_t digest[32]; /* SHA-256 of the exact validated slot bytes */
     float nose_height; /* Legacy mode when face.present is zero */
     SkyrimEceStockFace face;
+    uint32_t draft_fields; /* Explicit editor changes to fields present in the hashed source. */
 } SkyrimEceChoice;
 
 typedef enum { SKYRIM_ECE_LIVE_MENU = 1, SKYRIM_ECE_NEXT_OPEN } SkyrimEceWhen;

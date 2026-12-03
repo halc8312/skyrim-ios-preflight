@@ -4,23 +4,51 @@
 #import "ui_language.h"
 #include <errno.h>
 #include <math.h>
+#include <stdlib.h>
 
 static NSString *T(NSString *en, NSString *ja) {
     return SKUIString(SKCurrentUILanguage(), en, ja);
 }
 
-@interface SKEceEditor : UITableViewController
+@interface SKEceEditor : UIViewController <UITableViewDataSource>
 @property(nonatomic, copy) NSData *source;
 @property(nonatomic, copy) NSString *dataPath;
 @property(nonatomic, copy) SKEcePublish publish;
-@property(nonatomic) SkyrimEceStockFace initial, draft;
+@property(nonatomic, copy) SKEceApply apply;
+@property(nonatomic) SkyrimEceStockFace initial, draft, dragStart;
+@property(nonatomic, copy) NSArray<NSString *> *names, *partNames;
 @property(nonatomic, copy) NSArray<NSNumber *> *fields;
-@property(nonatomic, copy) NSArray<NSString *> *names;
+@property(nonatomic) SKEceFacePart part;
+@property(nonatomic) NSMutableArray<NSData *> *history;
+@property(nonatomic) SKEceInlinePreview *preview;
+@property(nonatomic) UIStackView *panes, *controls, *modelPanel;
+@property(nonatomic) UISegmentedControl *compare;
+@property(nonatomic) UITableView *table;
+@property(nonatomic) UIButton *choosePart, *undoButton, *swapButton, *applyButton;
+@property(nonatomic) UIBarButtonItem *saveButton;
+@property(nonatomic) NSLayoutConstraint *previewWidth, *previewHeight;
 @property(nonatomic) uint32_t changed;
-@property(nonatomic) BOOL editingCopy, saving;
+@property(nonatomic) BOOL working, swapped, dragging, recordedDrag;
 @end
 
 @implementation SKEceEditor
+- (UIButton *)icon:(NSString *)symbol label:(NSString *)label identifier:(NSString *)identifier action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    button.accessibilityLabel = label;
+    button.accessibilityIdentifier = identifier;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    NSLayoutConstraint *width = [button.widthAnchor constraintEqualToConstant:44];
+    width.priority = 999; // Hidden arranged buttons collapse on narrow screens.
+    [NSLayoutConstraint activateConstraints:@[width, [button.heightAnchor constraintGreaterThanOrEqualToConstant:44]]];
+    return button;
+}
+- (UIStackView *)column:(NSArray<UIView *> *)views {
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:views];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 4;
+    return stack;
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.names = @[T(@"Nose length", @"鼻の長さ"), T(@"Nose height", @"鼻の高さ"),
@@ -31,142 +59,298 @@ static NSString *T(NSString *en, NSString *ja) {
         T(@"Mouth height", @"口の高さ"), T(@"Mouth depth", @"口の前後"),
         T(@"Chin width", @"あご先の幅"), T(@"Chin height", @"あご先の高さ"),
         T(@"Chin depth", @"あご先の前後"), T(@"Eye depth", @"目の前後")];
-    NSMutableArray *fields = [NSMutableArray array];
-    for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i)
-        if (self.initial.present & (UINT32_C(1) << i)) [fields addObject:@(i)];
-    self.fields = fields;
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
     self.draft = self.initial;
-    [self updateButtons];
+    self.history = [NSMutableArray array];
+    self.partNames = @[T(@"Nose", @"鼻"), T(@"Eyes", @"目"), T(@"Brows", @"眉"),
+                       T(@"Cheeks", @"頬"), T(@"Mouth", @"口"), T(@"Jaw and chin", @"あご")];
+    self.preview = [[SKEceInlinePreview alloc] initWithDataPath:self.dataPath face:self.draft];
+    __weak SKEceEditor *weak = self;
+    self.preview.partSelected = ^(SKEceFacePart part) { [weak selectPart:part]; };
+    self.compare = [[UISegmentedControl alloc] initWithItems:@[T(@"Before editing", @"編集前"), T(@"Current edit", @"編集中")]];
+    self.compare.selectedSegmentIndex = 1;
+    self.compare.accessibilityIdentifier = @"ece-compare";
+    [self.compare.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    [self.compare addTarget:self action:@selector(compareChanged) forControlEvents:UIControlEventValueChanged];
+    self.modelPanel = [self column:@[self.preview, self.compare]];
+    self.choosePart = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.choosePart.accessibilityIdentifier = @"ece-choose-part";
+    self.choosePart.showsMenuAsPrimaryAction = YES;
+    self.choosePart.titleLabel.adjustsFontForContentSizeCategory = YES;
+    self.choosePart.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    self.choosePart.titleLabel.numberOfLines = 0;
+    self.undoButton = [self icon:@"arrow.uturn.backward" label:T(@"Undo last edit", @"ひとつ戻す")
+                      identifier:@"ece-undo" action:@selector(undo)];
+    self.swapButton = [self icon:@"arrow.left.arrow.right" label:T(@"Switch control side", @"操作パネルを左右切替")
+                      identifier:@"ece-swap-panes" action:@selector(swapPanes)];
+    UIStackView *toolbar = [[UIStackView alloc] initWithArrangedSubviews:@[self.choosePart, self.undoButton, self.swapButton]];
+    self.choosePart.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    [self.choosePart.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.table.dataSource = self;
+    self.table.allowsSelection = NO;
+    self.table.rowHeight = UITableViewAutomaticDimension;
+    self.table.estimatedRowHeight = 87;
+    self.applyButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.applyButton.accessibilityIdentifier = @"ece-apply-draft";
+    [self.applyButton setTitle:T(@"Use this face", @"この顔を使う") forState:UIControlStateNormal];
+    [self.applyButton addTarget:self action:@selector(applyDraft) forControlEvents:UIControlEventTouchUpInside];
+    NSLayoutConstraint *applyHeight = [self.applyButton.heightAnchor constraintGreaterThanOrEqualToConstant:44];
+    applyHeight.priority = 999;
+    applyHeight.active = YES;
+    self.applyButton.hidden = self.apply == nil;
+    self.controls = [self column:@[toolbar, self.table, self.applyButton]];
+    self.saveButton = [[UIBarButtonItem alloc] initWithTitle:T(@"Save copy", @"コピーを保存")
+        style:UIBarButtonItemStylePlain target:self action:@selector(saveCopy)];
+    self.saveButton.accessibilityIdentifier = @"ece-save-copy";
+    self.navigationItem.rightBarButtonItem = self.saveButton;
+    self.panes = [[UIStackView alloc] init];
+    // The preference refers to a physical hand. Content inside both panes still follows the app language.
+    self.panes.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+    UISemanticContentAttribute language = SKCurrentUILanguage() == SKUIArabic ?
+        UISemanticContentAttributeForceRightToLeft : UISemanticContentAttributeForceLeftToRight;
+    self.controls.semanticContentAttribute = self.modelPanel.semanticContentAttribute = language;
+    self.panes.spacing = 12;
+    self.panes.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.panes];
+    UILayoutGuide *area = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[self.panes.leadingAnchor constraintEqualToAnchor:area.leadingAnchor constant:8],
+        [self.panes.trailingAnchor constraintEqualToAnchor:area.trailingAnchor constant:-8],
+        [self.panes.topAnchor constraintEqualToAnchor:area.topAnchor], [self.panes.bottomAnchor constraintEqualToAnchor:area.bottomAnchor]]];
+    self.previewWidth = [self.modelPanel.widthAnchor constraintEqualToAnchor:self.panes.widthAnchor multiplier:0.54];
+    self.previewHeight = [self.modelPanel.heightAnchor constraintEqualToAnchor:self.panes.heightAnchor multiplier:0.46];
+    self.swapped = [[NSUserDefaults standardUserDefaults] boolForKey:@"ECEControlsOnLeft"];
+    [self layoutPanes];
+    for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i) {
+        if (self.initial.present & (1u << i)) { self.part = SKEceFieldParts[i]; break; }
+    }
+    [self selectPart:self.part];
+    [self updateActions];
 }
-- (void)updateButtons {
-    if (!self.fields.count) return;
-    NSString *name = self.editingCopy ? T(@"Save copy", @"コピーを保存") : T(@"Edit a copy", @"コピーを編集");
-    UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithTitle:name style:UIBarButtonItemStylePlain
-        target:self action:self.editingCopy ? @selector(saveCopy) : @selector(startEditing)];
-    item.enabled = !self.saving && (!self.editingCopy || self.changed != 0);
-    item.accessibilityIdentifier = self.editingCopy ? @"ece-save-copy" : @"ece-edit-copy";
-    self.navigationItem.rightBarButtonItem = item;
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    [self layoutPanes];
 }
-- (void)startEditing {
-    self.editingCopy = YES;
-    [self updateButtons];
-    [self.tableView reloadData];
+- (void)layoutPanes {
+    BOOL wide = CGRectGetWidth(self.view.bounds) >= 600 || CGRectGetWidth(self.view.bounds) > CGRectGetHeight(self.view.bounds);
+    UIView *first = self.swapped && wide ? self.controls : self.modelPanel;
+    if (first != self.panes.arrangedSubviews.firstObject) {
+        for (UIView *view in self.panes.arrangedSubviews) [self.panes removeArrangedSubview:view];
+        [self.panes addArrangedSubview:first];
+        [self.panes addArrangedSubview:first == self.controls ? self.modelPanel : self.controls];
+    }
+    self.panes.axis = wide ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    self.previewWidth.active = wide;
+    self.previewHeight.active = !wide;
+    self.swapButton.hidden = !wide;
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)table {
-    return self.dataPath && self.fields.count ? 2 : 1;
+- (void)swapPanes {
+    self.swapped = !self.swapped;
+    [[NSUserDefaults standardUserDefaults] setBool:self.swapped forKey:@"ECEControlsOnLeft"];
+    [self layoutPanes];
 }
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (section) return 1;
-    return MAX(1, (NSInteger)self.fields.count) + (self.initial.other_rows ? 1 : 0);
-}
-- (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    if (section) return nil;
-    return self.editingCopy
-        ? T(@"Save creates a new numbered preset in this profile.", @"保存すると、このプロファイルの空きスロットに新しいプリセットを作成します。")
-        : T(@"Preview for the default human slider settings in ECE 1.59. Viewing values does not change the character.",
-            @"ECE 1.59の標準の人間用スライダー設定で換算した値です。表示しただけではキャラクターは変わりません。");
+- (void)selectPart:(SKEceFacePart)part {
+    NSMutableArray *fields = [NSMutableArray array];
+    NSMutableIndexSet *available = [NSMutableIndexSet indexSet];
+    for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i) {
+        if (!(self.initial.present & (1u << i))) continue;
+        [available addIndex:SKEceFieldParts[i]];
+        if (SKEceFieldParts[i] == part) [fields addObject:@(i)];
+    }
+    if (!fields.count && available.count) return;
+    self.part = part;
+    self.fields = fields;
+    NSString *name = self.partNames[part];
+    [self.choosePart setTitle:available.count > 1 ? [name stringByAppendingString:@" ▾"] : name
+                    forState:UIControlStateNormal];
+    self.choosePart.enabled = available.count > 1;
+    self.choosePart.hidden = available.count == 0;
+    __weak SKEceEditor *weak = self;
+    NSMutableArray *actions = [NSMutableArray array];
+    [available enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) {
+        UIAction *action = [UIAction actionWithTitle:self.partNames[i] image:nil identifier:nil
+            handler:^(UIAction *a) { [weak selectPart:(SKEceFacePart)i]; }];
+        action.state = i == part ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [actions addObject:action];
+    }];
+    self.choosePart.menu = [UIMenu menuWithTitle:@"" children:actions];
+    [self.table reloadData];
+    [self.table setContentOffset:CGPointZero animated:NO];
 }
 - (NSString *)valueText:(float)value {
     return [NSString stringWithFormat:SKCurrentUILanguage() == SKUIArabic ? @"\u200e%.6f" : @"%.6f", (double)value];
 }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    return MAX((NSInteger)self.fields.count, 1);
+}
+- (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
+    if (!self.initial.other_rows) return nil;
+    return [NSString stringWithFormat:T(@"Other preset entries: %u", @"その他のプリセット項目数：%u"), self.initial.other_rows];
+}
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
-    content.textProperties.numberOfLines = 0;
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (index.section) {
-        content.text = T(@"Preview head shape", @"頭部の形をプレビュー");
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        cell.accessibilityIdentifier = @"ece-model-preview";
-    } else if (!self.fields.count && !index.row) {
+    if (!self.fields.count) {
+        UIListContentConfiguration *content = [cell defaultContentConfiguration];
         content.text = T(@"No standard face values in this file.", @"このファイルには標準の顔の値が含まれていません。");
-    } else if ((NSUInteger)index.row >= self.fields.count) {
-        content.text = [NSString stringWithFormat:T(@"Other preset entries: %u", @"その他のプリセット項目数：%u"),
-                               self.initial.other_rows];
-    } else {
-        unsigned field = self.fields[index.row].unsignedIntValue;
-        NSString *name = self.names[field], *value = [self valueText:self.draft.value[field]];
-        if (self.editingCopy) {
-            content.text = name;
-            content.secondaryText = value;
-            CGFloat width = MIN(260, CGRectGetWidth(table.bounds) * 0.38);
-            UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, width, 44)];
-            slider.minimumValue = -1;
-            slider.maximumValue = 1;
-            slider.value = self.draft.value[field];
-            slider.tag = field;
-            slider.accessibilityLabel = name;
-            slider.accessibilityValue = value;
-            slider.accessibilityIdentifier = [NSString stringWithFormat:@"ece-slider-%u", skyrim_ece_slot_field_id(field)];
-            [slider addTarget:self action:@selector(changedSlider:) forControlEvents:UIControlEventValueChanged];
-            cell.accessoryView = slider;
-            cell.isAccessibilityElement = NO;
-            cell.accessibilityElements = @[slider];
-        } else {
-            content.text = [NSString stringWithFormat:@"%@ · %@", name, value];
-        }
+        content.textProperties.numberOfLines = 0;
+        cell.contentConfiguration = content;
+        return cell;
     }
-    cell.contentConfiguration = content;
+    unsigned field = self.fields[index.row].unsignedIntValue;
+    UILabel *label = [[UILabel alloc] init];
+    label.adjustsFontForContentSizeCategory = YES;
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    label.numberOfLines = 0;
+    label.tag = 100;
+    label.text = [self fieldTitle:field];
+    UISlider *slider = [[UISlider alloc] init];
+    slider.tag = field;
+    slider.minimumValue = -1;
+    slider.maximumValue = 1;
+    slider.value = self.draft.value[field];
+    slider.accessibilityLabel = self.names[field];
+    slider.accessibilityValue = [self valueText:slider.value];
+    slider.accessibilityIdentifier = [NSString stringWithFormat:@"ece-slider-%u", skyrim_ece_slot_field_id(field)];
+    [slider addTarget:self action:@selector(beginDrag:) forControlEvents:UIControlEventTouchDown];
+    [slider addTarget:self action:@selector(changedSlider:) forControlEvents:UIControlEventValueChanged];
+    [slider addTarget:self action:@selector(endDrag:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
+    UIButton *down = [self icon:@"minus" label:[NSString stringWithFormat:@"%@ −", self.names[field]]
+        identifier:[NSString stringWithFormat:@"ece-minus-%u", skyrim_ece_slot_field_id(field)] action:@selector(step:)];
+    UIButton *up = [self icon:@"plus" label:[NSString stringWithFormat:@"%@ +", self.names[field]]
+        identifier:[NSString stringWithFormat:@"ece-plus-%u", skyrim_ece_slot_field_id(field)] action:@selector(step:)];
+    up.tag = (NSInteger)field + 1;
+    down.tag = -up.tag;
+    cell.isAccessibilityElement = NO;
+    cell.accessibilityElements = @[label, down, slider, up];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[down,slider,up]];
+    UIStackView *controls = [self column:@[label,row]];
+    controls.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell.contentView addSubview:controls];
+    UILayoutGuide *margin = cell.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[[controls.leadingAnchor constraintEqualToAnchor:margin.leadingAnchor],
+        [controls.trailingAnchor constraintEqualToAnchor:margin.trailingAnchor], [controls.topAnchor constraintEqualToAnchor:margin.topAnchor],
+        [controls.bottomAnchor constraintEqualToAnchor:margin.bottomAnchor]]];
     return cell;
 }
-- (void)changedSlider:(UISlider *)slider {
-    if (self.saving) return;
+- (NSString *)fieldTitle:(unsigned)field {
+    return [NSString stringWithFormat:@"%@ · %@", self.names[field], [self valueText:self.draft.value[field]]];
+}
+- (void)remember:(SkyrimEceStockFace)state {
+    if (self.history.count >= 100) [self.history removeObjectAtIndex:0];
+    [self.history addObject:[NSData dataWithBytes:&state length:sizeof state]];
+}
+- (void)beginDrag:(UISlider *)slider {
+    self.dragging = YES;
+    self.dragStart = self.draft;
+    self.recordedDrag = NO;
+}
+- (void)endDrag:(UISlider *)slider {
     unsigned field = (unsigned)slider.tag;
+    if (self.dragging && self.recordedDrag && self.draft.value[field] == self.dragStart.value[field])
+        [self.history removeLastObject];
+    self.dragging = NO;
+    [self updateActions];
+}
+- (void)setField:(unsigned)field value:(float)value {
+    if (self.working) return;
+    value = fminf(1, fmaxf(-1, roundf(value * 1000.0f) / 1000.0f));
+    if (value == self.draft.value[field]) return;
+    if (!self.dragging || !self.recordedDrag) {
+        [self remember:self.draft];
+        self.recordedDrag = self.dragging;
+    }
     SkyrimEceStockFace draft = self.draft;
-    draft.value[field] = roundf(slider.value * 1000.0f) / 1000.0f;
+    draft.value[field] = value;
     self.draft = draft;
-    uint32_t bit = UINT32_C(1) << field;
-    self.changed = draft.value[field] == self.initial.value[field] ? self.changed & ~bit : self.changed | bit;
-    NSString *value = [self valueText:draft.value[field]];
-    slider.accessibilityValue = value;
-    NSIndexPath *index = [NSIndexPath indexPathForRow:[self.fields indexOfObject:@(field)] inSection:0];
-    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:index];
-    UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
-    content.secondaryText = value;
-    cell.contentConfiguration = content;
-    self.navigationItem.rightBarButtonItem.enabled = self.changed != 0;
+    if (value == self.initial.value[field]) self.changed &= ~(1u << field);
+    else self.changed |= 1u << field;
+    self.compare.selectedSegmentIndex = 1;
+    [self updateActions];
+    [self updatePreview];
 }
-- (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {
-    [table deselectRowAtIndexPath:index animated:YES];
-    if (index.section && !self.saving)
-        [self.navigationController pushViewController:skyrim_ece_model_preview(self.dataPath, self.draft) animated:YES];
+- (void)changedSlider:(UISlider *)slider {
+    unsigned field = (unsigned)slider.tag;
+    [self setField:field value:slider.value];
+    NSString *text = [self valueText:self.draft.value[field]];
+    slider.accessibilityValue = text;
+    NSIndexPath *path = [NSIndexPath indexPathForRow:[self.fields indexOfObject:@(field)] inSection:0];
+    UILabel *label = (UILabel *)[[self.table cellForRowAtIndexPath:path].contentView viewWithTag:100];
+    label.text = [self fieldTitle:field];
 }
-- (void)saveCopy {
-    if (!self.changed || self.saving) return;
-    self.saving = YES;
-    [self updateButtons];
-    self.tableView.userInteractionEnabled = NO;
+- (void)step:(UIButton *)sender {
+    unsigned field = (unsigned)labs(sender.tag) - 1;
+    float direction = sender.tag < 0 ? -1 : 1;
+    [self setField:field value:self.draft.value[field] + direction * 0.001f];
+    [self.table reloadData];
+}
+- (void)undo {
+    if (!self.history.count || self.working) return;
+    SkyrimEceStockFace draft;
+    [self.history.lastObject getBytes:&draft length:sizeof draft];
+    [self.history removeLastObject];
+    self.draft = draft;
+    self.changed = 0;
+    for (unsigned field = 0; field < SKYRIM_ECE_STOCK_FIELDS; ++field)
+        if (draft.value[field] != self.initial.value[field]) self.changed |= 1u << field;
+    self.compare.selectedSegmentIndex = 1;
+    [self.table reloadData];
+    [self updateActions];
+    [self updatePreview];
+}
+- (void)compareChanged {
+    [self updateActions];
+    [self updatePreview];
+}
+- (void)updatePreview {
+    [self.preview setFace:self.compare.selectedSegmentIndex == 0 ? self.initial : self.draft];
+}
+- (void)updateActions {
+    BOOL showingDraft = self.compare.selectedSegmentIndex == 1;
+    self.saveButton.enabled = showingDraft && !self.working && self.changed && self.publish != nil;
+    self.undoButton.enabled = self.history.count && !self.working;
+    self.compare.enabled = self.changed != 0;
+    self.applyButton.enabled = showingDraft && self.initial.present && !self.working;
+    self.view.userInteractionEnabled = !self.working;
+}
+- (void)applyDraft { [self finishEdit:YES]; }
+- (void)saveCopy { [self finishEdit:NO]; }
+- (void)finishEdit:(BOOL)apply {
+    if (self.compare.selectedSegmentIndex != 1 || self.working || !self.initial.present || (apply ? !self.apply : (!self.changed || !self.publish))) return;
+    self.working = YES;
+    [self updateActions];
     NSData *source = self.source;
     SkyrimEceStockFace draft = self.draft;
     uint32_t changed = self.changed;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        size_t length = 0;
-        SkyrimEceSlotStatus status = skyrim_ece_slot_edit(source.bytes, source.length, &draft, changed, NULL, 0, &length);
-        NSMutableData *output = status == SKYRIM_ECE_SLOT_OK ? [NSMutableData dataWithLength:length] : nil;
-        if (output) status = skyrim_ece_slot_edit(source.bytes, source.length, &draft, changed,
-                                                  output.mutableBytes, output.length, &length);
+        NSData *output = source;
+        if (changed) {
+            size_t length = 0;
+            SkyrimEceSlotStatus status = skyrim_ece_slot_edit(source.bytes, source.length, &draft, changed, NULL, 0, &length);
+            NSMutableData *edited = status == SKYRIM_ECE_SLOT_OK ? [NSMutableData dataWithLength:length] : nil;
+            if (edited) status = skyrim_ece_slot_edit(source.bytes, source.length, &draft, changed, edited.mutableBytes, edited.length, &length);
+            output = status == SKYRIM_ECE_SLOT_OK ? edited : nil;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.navigationController.topViewController != self) {
-                [self finishSave:ECANCELED slot:0];
+                self.working = NO;
+                [self updateActions];
                 return;
             }
-            if (!output || status != SKYRIM_ECE_SLOT_OK) { [self finishSave:EINVAL slot:0]; return; }
-            self.publish(output, ^(int error, unsigned slot) { [self finishSave:error slot:slot]; });
+            if (!output) { [self finishSave:EINVAL slot:0]; return; }
+            if (apply) {
+                self.working = NO;
+                [self updateActions];
+                self.apply(output);
+            } else {
+                self.publish(output, ^(int error, unsigned slot) { [self finishSave:error slot:slot]; });
+            }
         });
     });
 }
 - (void)finishSave:(int)error slot:(unsigned)slot {
-    self.saving = NO;
-    self.tableView.userInteractionEnabled = YES;
+    self.working = NO;
+    [self updateActions];
     if (self.navigationController.topViewController != self) return;
-    if (!error) {
-        self.changed = 0;
-        self.editingCopy = NO;
-        self.draft = self.initial;
-    }
-    [self updateButtons];
-    [self.tableView reloadData];
     NSString *message = error == ENOSPC
         ? T(@"No free preset slot or device storage.", @"プリセットの空きスロットか端末の空き容量が足りません。")
         : T(@"Could not save the preset copy.", @"プリセットのコピーを保存できませんでした。");
@@ -179,13 +363,19 @@ static NSString *T(NSString *en, NSString *ja) {
 }
 @end
 
-UIViewController *skyrim_ece_editor(NSString *title, NSData *source, SkyrimEceStockFace face,
-                                     NSString *deployedData, SKEcePublish publish) {
-    SKEceEditor *controller = [[SKEceEditor alloc] initWithStyle:UITableViewStyleInsetGrouped];
+UIViewController *skyrim_ece_editor_with_apply(NSString *title, NSData *source, SkyrimEceStockFace face,
+                                               NSString *deployedData, SKEcePublish publish, SKEceApply apply) {
+    SKEceEditor *controller = [[SKEceEditor alloc] init];
     controller.title = title;
     controller.source = source;
     controller.initial = face;
     controller.dataPath = deployedData;
     controller.publish = publish;
+    controller.apply = apply;
     return controller;
+}
+
+UIViewController *skyrim_ece_editor(NSString *title, NSData *source, SkyrimEceStockFace face,
+                                     NSString *deployedData, SKEcePublish publish) {
+    return skyrim_ece_editor_with_apply(title, source, face, deployedData, publish, nil);
 }

@@ -15,6 +15,9 @@
 #include "mobile_ui.h"
 #include "mobile_core.h"
 #include "mod_loading_menu_host.h"
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#include "mod_ece_shortcut.h"
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 #include "mod_menu_focus_host.h"
 #endif
@@ -789,6 +792,11 @@ static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 @property(nonatomic,strong) UIButton *saveButton;
 @property(nonatomic,strong) UIButton *keyboardButton;
 @property(nonatomic,strong) UIButton *menuPadButton;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+@property(nonatomic,strong) UIButton *appearanceButton;
+@property(nonatomic) enum SkyrimEceEntry appearanceEntry;
+- (void)updateAppearanceEntry;
+#endif
 @property(nonatomic,strong) NSDictionary *saveBaseline;
 @property(nonatomic) NSTimeInterval saveDeadline;
 - (void)clearInput;
@@ -1607,7 +1615,7 @@ static int customDimensionText(NSString *text) {
 @implementation SKOverlay
 - (UIButton *)utility:(NSString *)symbol label:(NSString *)label action:(SEL)action {
     UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
-    [b setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    if (symbol) [b setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
     b.tintColor=UIColor.whiteColor; b.accessibilityLabel=label;
     b.backgroundColor=[UIColor colorWithWhite:.1 alpha:.75]; b.layer.cornerRadius=10;
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside]; [self addSubview:b]; return b;
@@ -1635,6 +1643,10 @@ static int customDimensionText(NSString *text) {
     [self.settingsButton setImage:[UIImage systemImageNamed:self.editing ? @"checkmark" : @"gearshape"] forState:UIControlStateNormal];
     self.saveButton.accessibilityLabel=L(@"Quick save",@"クイック保存");
     self.keyboardButton.accessibilityLabel=L(@"Keyboard",@"文字入力");
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    self.appearanceEntry=SKYRIM_ECE_ENTRY_NONE;
+    [self updateAppearanceEntry];
+#endif
     self.menuPadButton.accessibilityLabel=self.showCompactPad ? L(@"Show all controls",@"すべての操作を表示") : L(@"Show menu controls",@"メニュー操作を表示");
 }
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1671,6 +1683,14 @@ static int customDimensionText(NSString *text) {
         self.saveButton.accessibilityIdentifier=@"skyrim-pad-save";
         self.keyboardButton.accessibilityIdentifier=@"skyrim-pad-keyboard";
         self.menuPadButton.hidden=YES;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        self.appearanceButton=[self utility:nil label:L(@"Edit appearance", @"外見を編集") action:@selector(openAppearance)];
+        self.appearanceButton.hidden=YES;
+        self.appearanceButton.titleLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        self.appearanceButton.titleLabel.numberOfLines=2;
+        self.appearanceButton.titleLabel.textAlignment=NSTextAlignmentCenter;
+        self.appearanceButton.accessibilityIdentifier=@"ece-game-entry";
+#endif
         [self refreshLanguage];
         self.hud=[UILabel new]; self.hud.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
         self.hud.textColor=UIColor.whiteColor; self.hud.backgroundColor=[UIColor colorWithWhite:0 alpha:.5]; self.hud.layer.cornerRadius=5; self.hud.clipsToBounds=YES; [self addSubview:self.hud];
@@ -1756,6 +1776,10 @@ static int customDimensionText(NSString *text) {
     self.hud.frame=CGRectMake(area.origin.x+6,y+50,230,22);
     self.notice.frame=CGRectMake(area.origin.x+area.size.width*.22,compact ? CGRectGetMidY(area)-26 : CGRectGetMaxY(area)-64,area.size.width*.56,52);
     if (compact) [self placeMenuControls:area];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    CGFloat entryWidth=MIN(MAX(100,[self.appearanceButton sizeThatFits:CGSizeMake(180,44)].width+16),area.size.width*.28);
+    self.appearanceButton.frame=CGRectMake(CGRectGetMinX(area)+110,y,entryWidth,44);
+#endif
     [self logLayout];
 }
 /* Numbers only, once per distinct layout: where the top-edge controls end, to tell
@@ -1766,11 +1790,17 @@ static int customDimensionText(NSString *text) {
         const BOOL compact=[self compactMenu];
         CGRect a=self.settingsButton.frame, b=self.menuPadButton.frame;
         CGRect rails=CGRectUnion(a,b);
-        if (compact) for (SKPadControl *c in self.controls)
-            if (!c.hidden) rails=CGRectUnion(rails,c.frame);
+        CGFloat leftEnd = CGRectGetMaxX(a), rightStart = CGRectGetMinX(b);
+        if (compact) for (SKPadControl *c in self.controls) {
+            if (c.hidden) continue;
+            rails = CGRectUnion(rails, c.frame);
+            if (CGRectGetMidX(c.frame) < (CGRectGetMidX(a) + CGRectGetMidX(b)) / 2)
+                leftEnd = MAX(leftEnd, CGRectGetMaxX(c.frame));
+            else rightStart = MIN(rightStart, CGRectGetMinX(c.frame));
+        }
         NSString *menuLine=[NSString stringWithFormat:@"IOS_MENU_CONTROLS schema=1 menus=%u compact=%u swipe=0 clear_x=%ld,%ld rail_y=%ld,%ld",
             self.touchMenus, (unsigned)compact,
-            compact ? lround(CGRectGetMaxX(a)) : 0L, compact ? lround(CGRectGetMinX(b)) : 0L,
+            compact ? lround(leftEnd) : 0L, compact ? lround(rightStart) : 0L,
             compact ? lround(CGRectGetMinY(rails)) : 0L, compact ? lround(CGRectGetMaxY(rails)) : 0L];
         static NSString *lastMenuLine;
         if (![menuLine isEqualToString:lastMenuLine]) {
@@ -1793,7 +1823,12 @@ static int customDimensionText(NSString *text) {
     fprintf(stderr,"%s\n",line.UTF8String);
 }
 - (void)message:(NSString *)text {self.notice.text=text;self.noticeUntil=mobileTime()+7;self.notice.hidden=NO;}
-- (void)resignActive:(NSNotification *)note { skyrim_benchmark_cancel(skyrim_mobile_now()); skyrim_lifecycle_request(0); [self clearInput]; skyrim_pipeline_checkpoint_foreground_permission(0); skyrim_ios_metrics_active(0); preparePipelineCacheCheckpoint(); }
+- (void)resignActive:(NSNotification *)note {
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    skyrim_ece_shortcut_cancel();
+#endif
+    skyrim_benchmark_cancel(skyrim_mobile_now()); skyrim_lifecycle_request(0); [self clearInput]; skyrim_pipeline_checkpoint_foreground_permission(0); skyrim_ios_metrics_active(0); preparePipelineCacheCheckpoint();
+}
 - (void)becomeActive:(NSNotification *)note { skyrim_lifecycle_request(menuPauseReasons == 0); finishCacheCheckpoint(cacheCheckpointTicket, 1); shaderSettingsPermission(shaderSettingsVisible); skyrim_ios_metrics_active(menuPauseReasons == 0); }
 - (void)enterBackground:(NSNotification *)note { skyrim_lifecycle_did_background(); checkpointPipelineCache(); }
 - (void)clearInput {
@@ -1864,7 +1899,59 @@ static int customDimensionText(NSString *text) {
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (self.lookFinger && [touches containsObject:self.lookFinger]) {self.focusToken=0;self.lookFinger=nil;skyrim_mobile_look_end();}
 }
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+- (void)updateAppearanceEntry {
+    enum SkyrimEceEntry entry = self.editing || skyrim_benchmark_active() ? SKYRIM_ECE_ENTRY_NONE : skyrim_ece_shortcut_entry();
+    if (entry && !skyrim_mod_ece_shortcut_available()) entry=SKYRIM_ECE_ENTRY_NONE;
+    self.appearanceButton.hidden = entry==SKYRIM_ECE_ENTRY_NONE;
+    if (entry==self.appearanceEntry) return;
+    self.appearanceEntry=entry;
+    NSString *label=entry==SKYRIM_ECE_ENTRY_REVIEW ? L(@"Run showracemenu", @"showracemenu を実行") : L(@"Edit appearance", @"外見を編集");
+    self.appearanceButton.accessibilityLabel=label;
+    [self.appearanceButton setTitle:label forState:UIControlStateNormal];
+    [self setNeedsLayout];
+}
+- (void)closeAppearance {
+    [self.window.rootViewController dismissViewControllerAnimated:YES completion:^{
+        skyrim_mobile_menu_pause(SKYRIM_MENU_PAUSE_MODS, 0);
+    }];
+}
+- (void)openAppearance {
+    UIViewController *root=self.window.rootViewController;
+    enum SkyrimEceEntry entry=self.appearanceEntry;
+    if (!root || root.presentedViewController || entry!=skyrim_ece_shortcut_entry() ||
+        !skyrim_mod_ece_shortcut_available() || self.editing || skyrim_benchmark_active()) return;
+    [self clearInput];
+    if (entry==SKYRIM_ECE_ENTRY_FACE) {
+        UIViewController *presets=skyrim_mod_ece_presets_controller();
+        if (!presets) return;
+        UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:presets];
+        nav.modalPresentationStyle=UIModalPresentationFullScreen;
+        SKApplyMenuLanguage(nav);
+        presets.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Done",@"完了")
+            style:UIBarButtonItemStyleDone target:self action:@selector(closeAppearance)];
+        skyrim_mobile_menu_pause(SKYRIM_MENU_PAUSE_MODS, 1);
+        [root presentViewController:nav animated:YES completion:nil];
+    } else if (entry==SKYRIM_ECE_ENTRY_JOURNAL) {
+        skyrim_ece_shortcut_press(entry);
+    } else if (entry==SKYRIM_ECE_ENTRY_REVIEW) {
+        UIAlertController *review=[UIAlertController alertControllerWithTitle:L(@"Run showracemenu", @"showracemenu を実行")
+            message:L(@"Continue only if the console input reads exactly showracemenu.", @"コンソールの入力欄が showracemenu だけになっていることを確認してください。")
+            preferredStyle:UIAlertControllerStyleAlert];
+        [review addAction:[UIAlertAction actionWithTitle:L(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel
+            handler:^(__unused UIAlertAction *action){ skyrim_ece_shortcut_cancel(); }]];
+        [review addAction:[UIAlertAction actionWithTitle:L(@"Run showracemenu", @"showracemenu を実行") style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action){
+                if (skyrim_mod_ece_shortcut_available()) skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_REVIEW);
+            }]];
+        [root presentViewController:review animated:YES completion:nil];
+    }
+}
+#endif
 - (void)openSettings {
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    skyrim_ece_shortcut_cancel();
+#endif
     [self clearInput];
     if (skyrim_benchmark_active()) { skyrim_benchmark_cancel(skyrim_mobile_now()); return; }
     if(self.editing) {[self endLayout];return;}
@@ -2015,7 +2102,12 @@ void skyrim_mobile_tick(void) {
     [overlay updateTouchMenu];
     static uint64_t lastFrames,logFrames;static NSTimeInterval lastTime,lastLog,lastSaveCheck,lastCacheCheck,lastControllerCheck;
     NSTimeInterval now=mobileTime();
-    if (now-lastControllerCheck>=.1) { lastControllerCheck=now; [overlay updateControllerOverlay]; }
+    if (now-lastControllerCheck>=.1) {
+        lastControllerCheck=now; [overlay updateControllerOverlay];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        [overlay updateAppearanceEntry];
+#endif
+    }
     if(now-lastTime<.5) return;
     if (now-lastCacheCheck>=5) { lastCacheCheck=now; checkpointWhileSettingsVisible(); }
     uint64_t frames=__atomic_load_n(&frameCount,__ATOMIC_RELAXED);

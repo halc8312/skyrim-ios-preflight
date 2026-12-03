@@ -15,6 +15,8 @@
 #include "PcGuestModHooksABI.h"
 #include "ece_nose_edit.h"
 #include "mod_ece_request.h"
+#include "mod_ece_shortcut.h"
+#include "loading_menu.h"
 #include "mod_ece_trial.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
@@ -44,6 +46,9 @@ SkyrimTouchMenu skyrim_loading_menu_touch_state(void) {
 @interface SKOverlay : UIView
 @property(nonatomic, readonly) UITouch *lookFinger;
 - (void)updateControllerOverlay;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+- (void)updateAppearanceEntry;
+#endif
 @end
 @interface SKFixtureMenuOverlay : SKOverlay
 @property(nonatomic, strong) UILabel *inputReadout;
@@ -394,7 +399,18 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
     self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:settings];
     [self.window makeKeyAndVisible];
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-    if (bundledEce) eceFixture(self.window, fixtures, active, view);
+    if (bundledEce) {
+        eceFixture(self.window, fixtures, active, view);
+        if (eceStage(@"-ECETrialFace")) {
+            /* Authored observation in place of the game; exercise the actual overlay entry. */
+            skyrim_ece_shortcut_event(CLASSIC_MENU_CHARGEN,true,CLASSIC_MENU_CHARGEN);
+            UIView *root=self.window.rootViewController.view;
+            SKOverlay *pad=[[SKOverlay alloc] initWithFrame:root.bounds];
+            [NSNotificationCenter.defaultCenter removeObserver:pad];
+            [root addSubview:pad];
+            [pad updateAppearanceEntry];
+        }
+    }
 #endif
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {

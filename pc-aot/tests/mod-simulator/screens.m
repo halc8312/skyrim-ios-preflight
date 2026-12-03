@@ -569,8 +569,14 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self.app terminate];
     self.app.launchArguments = [arguments arrayByAddingObject:stage];
     [self.app launch];
-    XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:10]);
-    [self openTrialPresetsInArabic:arabic];
+    if ([stage isEqual:@"-ECETrialFace"]) {
+        XCUIElement *entry = self.app.buttons[@"ece-game-entry"];
+        XCTAssertTrue([entry waitForExistenceWithTimeout:8] && canHit(entry));
+        [entry tap];
+    } else {
+        XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:10]);
+        [self openTrialPresetsInArabic:arabic];
+    }
 }
 
 - (void)tapECEAction:(NSString *)title {
@@ -607,17 +613,30 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 
 - (void)editNumberedECECopy {
     // Start on #1 in the source profile. #1 and #40 already exist here.
-    XCUIElement *edit = self.app.navigationBars.buttons[@"ece-edit-copy"];
-    XCTAssertTrue([edit waitForExistenceWithTimeout:8]);
-    [edit tap];
     XCUIElement *slider = [self findECEEditorControl:@"ece-slider-12"];
     XCTAssertEqual(slider.elementType, XCUIElementTypeSlider);
+    XCUIElement *undo = self.app.buttons[@"ece-undo"];
+    XCTAssertTrue(undo.exists);
+    XCTAssertFalse(undo.enabled);
+    [[self findECEEditorControl:@"ece-plus-12"] tap];
+    XCTAssertTrue(self.app.staticTexts[@"鼻の高さ · -0.249000"].exists);
+    [undo tap];
+    XCTAssertTrue(self.app.staticTexts[@"鼻の高さ · -0.250000"].exists);
+    XCTAssertFalse(undo.enabled);
     [slider adjustToNormalizedSliderPosition:0.94];
-    [[self findECEEditorControl:@"ece-model-preview"] tap];
+    XCUIElement *compare = self.app.segmentedControls[@"ece-compare"];
+    [compare.buttons[@"編集前"] tap];
+    XCTAssertTrue(compare.buttons[@"編集前"].selected);
+    XCTAssertFalse(self.app.navigationBars.buttons[@"ece-save-copy"].enabled);
+    [compare.buttons[@"編集中"] tap];
     XCUIElement *unavailable = [[self.app descendantsMatchingType:XCUIElementTypeAny]
                                  matchingIdentifier:@"ece-preview-unavailable"].firstMatch;
     XCTAssertTrue([unavailable waitForExistenceWithTimeout:8]);
-    [self goBackFrom:@"頭部の形をプレビュー"];
+    XCUIElement *swap = [self findECEEditorControl:@"ece-swap-panes"];
+    CGFloat initialX = CGRectGetMidX(swap.frame);
+    [swap tap];
+    XCTAssertGreaterThan(fabs(CGRectGetMidX(swap.frame) - initialX), 100.0);
+    [swap tap];
     XCUIElement *save = self.app.navigationBars.buttons[@"ece-save-copy"];
     XCTAssertTrue([save waitForExistenceWithTimeout:8]);
     [save tap];
@@ -697,6 +716,9 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self reopenECE:base stage:@"-ECETrialFace" arabic:YES];
     XCTAssertTrue([self.app.staticTexts[@"اختر إعدادًا مسبقًا لتطبيق ملامح الوجه القياسية المسجّلة فيه."] waitForExistenceWithTimeout:8]);
     [self tapECEAction:@"\u2066Nordpreset1.slot\u2069 · ملامح الوجه القياسية · \u20662/18\u2069"];
+    XCUIElement *applyDraft = self.app.buttons[@"ece-apply-draft"];
+    XCTAssertTrue([applyDraft waitForExistenceWithTimeout:8]);
+    [applyDraft tap];
     XCUIElement *ar = self.app.alerts.firstMatch;
     XCTAssertTrue([ar waitForExistenceWithTimeout:8]);
     XCTAssertTrue(ar.staticTexts[@"هل تريد تطبيق هذا الإعداد المسبق على شخصية نورد أنثى في ملف اختبار ECE؟ يتضمن الإعداد 2 من أصل 18 من ملامح الوجه القياسية."].exists);

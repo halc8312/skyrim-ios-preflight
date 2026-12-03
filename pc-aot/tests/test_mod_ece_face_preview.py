@@ -64,6 +64,9 @@ class EceStockFaceTests(unittest.TestCase):
         self.assertEqual(process.returncode, 64 + status if status else 0, process.stderr)
         return process.stdout
 
+    def test_taps_choose_visible_editable_surface_and_ignore_background(self):
+        subprocess.run([self.bin, "--preview-taps"], check=True, timeout=10)
+
     def test_lossless_copy_edits_only_selected_existing_tokens(self):
         prefix = (b"\xef\xbb\xbf" + HEADER.replace(b"\n", b"\r\n") + b"\t# character race: Nord\r\n"
                   b"  +0012 \t, \t")

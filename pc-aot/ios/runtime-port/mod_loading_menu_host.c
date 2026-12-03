@@ -6,6 +6,9 @@
 #include "mod_menu_focus_host.h"
 #endif
 #include "performance_metrics.h"
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#include "mod_ece_shortcut.h"
+#endif
 
 #include <stdio.h>
 #include <stdatomic.h>
@@ -42,9 +45,17 @@ void skyrim_loading_menu_app_observe(uint32_t site, uint32_t dispatcher, uint32_
     if (identity.name) skyrim_menu_focus_app_event(identity, opening);
 #endif
     const ClassicMenu menu = identity.kind;
-    if (menu == CLASSIC_MENU_NONE) return;
+    if (menu == CLASSIC_MENU_NONE) {
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        if (identity.name && !identity.passive) skyrim_ece_shortcut_other(identity.name, opening);
+#endif
+        return;
+    }
     if (opening) atomic_fetch_or_explicit(&open_menus, menu, memory_order_relaxed);
     else atomic_fetch_and_explicit(&open_menus, ~menu, memory_order_relaxed);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    skyrim_ece_shortcut_event(menu, opening, atomic_load(&open_menus));
+#endif
     if (verbose && (menu == CLASSIC_MENU_CHARGEN || menu == CLASSIC_MENU_LOADING)) {
         fprintf(stderr, "%s opening=%d ts_ns=%llu\n", menu == CLASSIC_MENU_CHARGEN ? "IOS_CHARGEN_MENU" : "IOS_LOADING_MENU",
                 opening, (unsigned long long)skyrim_perf_now_ns());

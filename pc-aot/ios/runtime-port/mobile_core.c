@@ -159,14 +159,25 @@ int skyrim_mobile_menu_rect(unsigned control, float width, float height, SkyrimM
     };
     if (!out || control >= sizeof(rows) / sizeof(rows[0]) || !rows[control] ||
         !isfinite(width) || !isfinite(height) || width < 4 || height < 6) return 0;
-    const float gap=fminf(height/18, fminf(3, fmaxf(1, (height-7*44-6)/6)));
-    const float side=fminf(44, fminf((height-6*gap)/7, width/2));
-    int row=rows[control];
-    out->side=side;
-    out->x=row < 0 ? width-side : 0;
-    unsigned index=(unsigned)(row < 0 ? -row : row) - 1;
-    unsigned count=row < 0 ? 6 : 7;
-    out->y=(height-count*side-(count-1)*gap)/2 + index*(side+gap);
+    const int row = rows[control];
+    const unsigned index = (unsigned)(row < 0 ? -row : row) - 1;
+    unsigned count = row < 0 ? 6 : 7;
+    unsigned column = 0, slot = index;
+    float gap = fminf(height / 18, fminf(3, fmaxf(1, (height - 7*44 - 6) / 6)));
+    float side = fminf(44, fminf((height - 6*gap) / 7, width / 2));
+    // For a short landscape window, wrap each edge independently when there
+    // is room for full 44-point targets and at least four targets' width in the center.
+    if (height < 7*44 + 6 + 6 && height >= 4*44 + 3*3 + 6 && width >= 8*44 + 2*3) {
+        count = (count + 1) / 2;
+        column = index / count;
+        slot = index % count;
+        side = 44;
+        gap = 3;
+    }
+    out->side = side;
+    const float inset = column * (side + gap);
+    out->x = row < 0 ? width - side - inset : inset;
+    out->y = (height - count*side - (count-1)*gap) / 2 + slot*(side+gap);
     return 1;
 }
 void skyrim_mobile_button_pulse(unsigned index) {

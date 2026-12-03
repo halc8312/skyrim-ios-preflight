@@ -97,10 +97,10 @@ class EceLiveTests(unittest.TestCase):
                        "post_npc post_shown post_pointer marker")
 
     def test_apply_existing_face_and_preserve_omitted_fields(self):
-        self.run_cases("success", "face_all face_sparse")
+        self.run_cases("success", "face_all face_sparse face_draft")
 
     def test_face_requires_the_same_load_and_unambiguous_live_rows(self):
-        self.run_cases("before", "face_other_save face_missing_slider face_duplicate")
+        self.run_cases("before", "face_other_save face_missing_slider face_duplicate face_tamper")
 
     def test_partial_face_stops_remaining_sliders(self):
         self.run_cases("discard", "face_partial")

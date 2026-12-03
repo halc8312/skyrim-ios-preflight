@@ -32,14 +32,18 @@ static void *both_hands_producer(void *arg) {
 static void menu_touch(void) {
     const unsigned controls[]={SKYRIM_MENU_SETTINGS,SKYRIM_PAD_LB,SKYRIM_PAD_UP,SKYRIM_PAD_DOWN,SKYRIM_PAD_LEFT,SKYRIM_PAD_RIGHT,SKYRIM_PAD_BACK,
                               SKYRIM_MENU_EXPAND,SKYRIM_PAD_RB,SKYRIM_PAD_A,SKYRIM_PAD_B,SKYRIM_PAD_LT,SKYRIM_PAD_RT};
-    const float safe[][2]={{832,420},{780,370},{568,320},{390,213}};
+    const float safe[][2]={{832,420},{780,370},{568,320},{390,213},{358,191},{357,191},{390,190}};
     for (unsigned i=0;i<sizeof(safe)/sizeof(safe[0]);i++) {
         SkyrimMenuButtonRect boxes[sizeof(controls)/sizeof(controls[0])];
         for (unsigned j=0;j<sizeof(controls)/sizeof(controls[0]);j++) {
             assert(skyrim_mobile_menu_rect(controls[j],safe[i][0],safe[i][1],&boxes[j]));
             SkyrimMenuButtonRect b=boxes[j];
             assert(b.x>=0 && b.y>=-.0001f && b.side>0 && b.x+b.side<=safe[i][0]+.0001f && b.y+b.side<=safe[i][1]+.0001f);
-            if (safe[i][1]>=320) assert(b.side>=44 && b.y>=3 && b.y+b.side<=safe[i][1]-3);
+            if (safe[i][1]>=320 || (safe[i][0]>=358 && safe[i][1]>=191)) {
+                assert(b.side==44 && b.y>=3 && b.y+b.side<=safe[i][1]-3);
+                float rail_width = safe[i][1]>=320 ? 44 : 91;
+                assert(b.x+b.side <= rail_width || b.x >= safe[i][0]-rail_width);
+            }
             if (safe[i][1]>=370) assert(b.y>=20 && b.y+b.side<=safe[i][1]-20);
             for (unsigned k=0;k<j;k++) {
                 SkyrimMenuButtonRect a=boxes[k];
