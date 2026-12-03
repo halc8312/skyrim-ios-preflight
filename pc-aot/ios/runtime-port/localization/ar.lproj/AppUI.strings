@@ -484,7 +484,7 @@
 "Step %lu of %lu: %@" = "الخطوة %lu من %lu: %@";
 "Step %lu/%lu" = "الخطوة %lu/%lu";
 "Stored ECE slot %u in %@. Your character is unchanged." = "حُفظت خانة ECE رقم %u في %@. لم يتغير مظهر شخصيتك.";
-"Check Nose Height in saved slots and bundled presets. Applying presets and extra sliders are unavailable." = "اطّلع على ارتفاع الأنف في الخانات المحفوظة والإعدادات المسبقة المرفقة. تطبيق الإعدادات وأشرطة التعديل الإضافية غير متاحين حاليًا.";
+"Open your saved slots and bundled presets. Available actions are shown for the selected profile." = "اطّلع على الخانات المحفوظة والإعدادات المسبقة المرفقة. تعرض صفحة التفاصيل الخيارات المتاحة للملف الشخصي المحدد.";
 "Reading presets…" = "جارٍ قراءة الإعدادات المسبقة…";
 "Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged." = "يُعرض ارتفاع الأنف ضمن النطاق القياسي من ‎−1 إلى ‎+1. لن يتغير مظهر الشخصية أو ملفات الحفظ عند عرض إعداد مسبق.";
 "Could not check the presets in this profile." = "تعذّر فحص الإعدادات المسبقة في ملف التعريف هذا.";

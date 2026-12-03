@@ -484,7 +484,7 @@
 "Step %lu of %lu: %@" = "Paso %lu de %lu: %@";
 "Step %lu/%lu" = "Paso %lu/%lu";
 "Stored ECE slot %u in %@. Your character is unchanged." = "Se guardó la ranura %u de ECE en %@. Tu personaje no ha cambiado.";
-"Check Nose Height in saved slots and bundled presets. Applying presets and extra sliders are unavailable." = "Consulta la altura de la nariz en las ranuras guardadas y los preajustes incluidos. Aún no se pueden aplicar preajustes ni usar los controles adicionales.";
+"Open your saved slots and bundled presets. Available actions are shown for the selected profile." = "Consulta tus ranuras guardadas y los preajustes incluidos. La vista de detalles muestra las acciones disponibles para el perfil seleccionado.";
 "Reading presets…" = "Leyendo preajustes…";
 "Nose Height uses the standard range from −1 to +1. Viewing a preset leaves your character and saves unchanged." = "La altura de la nariz usa el intervalo estándar de −1 a +1. Ver un preajuste no modifica el personaje ni las partidas guardadas.";
 "Could not check the presets in this profile." = "No se pudieron comprobar los preajustes de este perfil.";

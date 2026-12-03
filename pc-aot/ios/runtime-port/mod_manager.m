@@ -3921,8 +3921,8 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         c.accessibilityIdentifier = @"mod-ece-preview";
         c.selectionStyle = UITableViewCellSelectionStyleDefault;
-        c.detailTextLabel.text = T(@"Check Nose Height in saved slots and bundled presets. Applying presets and extra sliders are unavailable.",
-                                   @"保存したスロットや同梱プリセットの鼻の高さを確認できます。顔への反映と追加スライダーは未対応です。");
+        c.detailTextLabel.text = T(@"Open your saved slots and bundled presets. Available actions are shown for the selected profile.",
+                                   @"保存したスロットや同梱プリセットを確認できます。選択中のプロファイルで使える操作は詳細画面に表示されます。");
         return c;
     }
 #if defined(SKYRIM_IOS_MOD_HOOKS) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
