@@ -15,14 +15,17 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from test_mod_ece_profile import CME, COMMON, FACE, MARKERS, RACE, SLIDERS
+from test_mod_ece_slot import HEADER, V2, instructions
 
 OK, INVALID, LIMIT, NO_SLIDER, NO_SOURCE, NO_PAIR, AMBIGUOUS, UNSUPPORTED, MALFORMED, MESH = range(10)
+NO_VALUE, ORDER = 10, 11
 SOURCES = [FACE] + [COMMON / name for name in
                     ("baseHeadFemale.tri", "CME_HeadFemale.tri", "ECEHeadFemale.tri", "RANs_HeadFemale.tri",
                      "femalehead.tri")]
 FILES = b"files = data/" + FACE.as_posix().encode() + b", " + b",".join(p.name.encode() for p in SOURCES[1:])
 PAIR = b"$CME_Test, 92, 200, CME_Left, CME_Right"
 INI = FILES + b"\r\n" + PAIR
+SECOND = b"$CME_Second, 94, 200, CME_Small, CME_Large"
 BASE = (1, 0, 2, -1, 0, 0, 0, 3, 0)
 LEFT = (-32768, 0, 0, 1, 0, -2, 0, 0, 32767)
 RIGHT = (1, 0, -1, 0, 0, 0, 0, 4, 0)
@@ -84,16 +87,20 @@ class ExtraPreviewTests(unittest.TestCase):
                         "-lm", "-o", cls.binary], cwd=temp.name, env={**os.environ, "TMPDIR": temp.name},
                        check=True, timeout=60)
 
-    def preview(self, ini=INI, *, overrides=None, requests=((92, -0.625),)):
+    def native(self, ini, overrides, args, *extra):
         inputs = [tri()] * 6
         inputs[2] = tri(("CME_RIGHT", "CME_left"))
         for i, blob in (overrides or {}).items():
             inputs[i] = blob
-        data = b"".join(struct.pack("<I", len(b)) + b for b in [ini, *inputs])
-        run = subprocess.run([self.binary, *(str(x) for pair in requests for x in pair)], input=data,
+        data = b"".join(struct.pack("<I", len(b)) + b for b in [ini, *inputs, *extra])
+        run = subprocess.run([self.binary, *map(str, args)], input=data,
                              cwd=self.binary.parent, capture_output=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
-        stream, results = io.BytesIO(run.stdout), []
+        return io.BytesIO(run.stdout)
+
+    def preview(self, ini=INI, *, overrides=None, requests=((92, -0.625),)):
+        stream = self.native(ini, overrides, [x for pair in requests for x in pair])
+        results = []
         for _ in requests:
             status = int(stream.readline())
             if status:
@@ -105,6 +112,72 @@ class ExtraPreviewTests(unittest.TestCase):
             results.append((n, moved, left, right, header[4:], xyz))
         self.assertFalse(stream.read(1))
         return results
+
+    def subset(self, slot, ids=(92, 94), ini=INI+b"\n"+SECOND, overrides=None):
+        inputs = {2: tri(("CME_RIGHT", "CME_left", "CME_Small", "CME_Large")), **(overrides or {})}
+        stream = self.native(ini, inputs, ["subset", *ids], slot)
+        status = int(stream.readline())
+        if status:
+            self.assertFalse(stream.read(1))
+            return status
+        summary = tuple(map(int, stream.readline().split()))
+        return summary, struct.unpack(f"<{3*summary[0]}d", stream.read())
+
+    def test_subset_explicit_ids_and_input_reordering(self):
+        pairs = [b"94, 0.50", b"13, 2", b"92, -0.75", b"51, -0.25", b"-92, 0", b"1, 4"]
+        result = self.subset(HEADER + b"\n".join(pairs))
+        expected = tuple(x + 0.125 * (a * 0.75 + b * 0.5) for x, a, b in zip(BASE, LEFT, RIGHT))
+        self.assertEqual(result, ((3, 3, 2, 2, 1, 1, 3, 2), expected))
+        header = HEADER.replace(b"\n", b"\n" + V2, 1)
+        self.assertEqual(result, self.subset(header + b"\r\n".join(reversed(pairs))))
+        self.assertEqual(self.subset(HEADER+b"92, -0\n94,0"), ((3, 0, 2, 0, 0, 0, 0, 0), BASE))
+        packed = self.subset(HEADER + b"92,0\n94,0\n-100,4294967295.000000000")
+        self.assertEqual(packed, ((3, 0, 2, 0, 0, 0, 1, 1), BASE))
+        single = self.subset(HEADER + b"\n".join(pairs), (94,))
+        self.assertEqual(single[0], (3, 2, 1, 1, 2, 2, 3, 2))
+        self.assertEqual(single[1], tuple(x + d/16 for x, d in zip(BASE, RIGHT)))
+
+    def test_subset_never_publishes_partial_or_ambiguous_data(self):
+        slot = HEADER + b"92,0.5\n94,0\n"
+        for bad, status in [
+                (HEADER+b"92,0.5", NO_VALUE), (slot+b"092,0.5", AMBIGUOUS), (slot+b"-3,1\n-3,0", AMBIGUOUS),
+                (slot+b"-65536,0", MALFORMED), (slot+b"95,1.2", INVALID), (slot+b"1,NaN", MALFORMED),
+                (slot+b"-7,4294967295.000000001", MALFORMED), (slot+b"-7,4294967296", MALFORMED),
+                (slot.replace(b"92,0.5", b"92,NaN"), MALFORMED),
+                (slot+b"14,1e3", MALFORMED), (slot+b"1,1000001", MALFORMED), (slot+b"1,0.1234567890", MALFORMED),
+                (slot+b"13,1,", MALFORMED), (slot+b"\0", MALFORMED), (slot+V2, ORDER),
+                (slot.replace(b"\n", b"\n# version: 3.0\n", 1), UNSUPPORTED), (slot+HEADER, AMBIGUOUS),
+                (slot.replace(b"\n", b"\n#  VERSION: 3.0\n", 1), UNSUPPORTED),
+                (slot.replace(b"\n", b"\n"+V2+V2, 1), AMBIGUOUS),
+                (slot.replace(b"\n", b"\n1,2\n", 1), ORDER), (slot+b" "*1025, LIMIT),
+                (b"x"*1048577, LIMIT), (slot+b"".join(f"-{k},0\n".encode() for k in range(1, 4096)), LIMIT)]:
+            with self.subTest(expected=status):
+                self.assertEqual(self.subset(bad), status)
+        for ids, status in [((92, 92), AMBIGUOUS), ((94, 92), ORDER), ((100,), UNSUPPORTED), ((92,)*30, LIMIT)]:
+            self.assertEqual(self.subset(slot, ids), status)
+        self.assertEqual(self.subset(slot, ini=INI), NO_SLIDER)
+        self.assertEqual(self.subset(slot, overrides={2:tri(("CME_Left", "CME_Right", "CME_Small"))}), NO_PAIR)
+        self.assertEqual(self.subset(slot, ini=INI+b"\n"+SECOND.replace(b"CME_Large", b"CME_Left")), AMBIGUOUS)
+
+    def test_owned_loader_nonlegacy_ids_unchanged(self):
+        source = os.environ.get("SKYRIM_TEST_ECE_DEFAULT_DATA")
+        objdump = shutil.which("objdump")
+        if not source or not objdump:
+            self.skipTest("Set SKYRIM_TEST_ECE_DEFAULT_DATA and supply GNU objdump")
+        dll = Path(source) / "SKSE/Plugins/CharacterMakingExtender_plugin.dll"
+        self.assertEqual(hashlib.sha256(dll.read_bytes()).hexdigest(),
+                         "27522cfe66f2e404c505cd43c79aa618e27ef73221a8e38e17243244f4d038a2")
+        loader = instructions(objdump, dll, 0x10006384, 0x10006555)
+        self.assertEqual(loader[0x10006389], "fst qword ptr [esp+0x38]")
+        self.assertEqual(loader[0x10006390], "mov eax,0x100509b8")
+        self.assertEqual(loader[0x10006395], "cmp ebx,dword ptr [eax]")
+        self.assertEqual(loader[0x10006397], "je 0x1000653b")
+        self.assertEqual(loader[0x1000639D], "add eax,0x4")
+        self.assertEqual(loader[0x100063A0], "cmp eax,0x10050a00")
+        self.assertEqual(loader[0x100063A5], "jl 0x10006395")
+        self.assertEqual(loader[0x100063A7], "fstp st(0)")
+        self.assertEqual(loader[0x100063B1], "call 0x100196d0")
+        self.assertEqual(loader[0x10006546], "fmul qword ptr ds:0x10052c80")
 
     def test_signed_dense_data_and_zero(self):
         requests = [(92, v) for v in (-1, -0.625, 0, 0.001, 0.5, 1)]
@@ -178,6 +251,7 @@ class ExtraPreviewTests(unittest.TestCase):
         # Use the released preset text independently. No stock conversion
         # is applied to these IDs. The extra preview itself accepts a value.
         requests = []
+        slots = {}
         presets = {
             "Nordpreset1.slot": "c8f2b6d6ed0c88a2ec1446e78d735344f86efac4dab05690090496dc0ceddeba",
             "ygNordpreset1.slot": "466b7f3c6ce8359c429a25c3746da62149324c737ccf5b655a647375f826f06c",
@@ -186,6 +260,7 @@ class ExtraPreviewTests(unittest.TestCase):
         for name, digest in presets.items():
             b = read_owned(root, CME / "Presets" / name)
             self.assertEqual(hashlib.sha256(b).hexdigest(), digest)
+            slots[name] = b
             for key in definitions:
                 rows = re.findall(rb"^" + str(key).encode() + rb",\s*([^\s]+)\s*$", b, re.M)
                 self.assertLessEqual(len(rows), 1)
@@ -210,6 +285,35 @@ class ExtraPreviewTests(unittest.TestCase):
                 if key == 92:
                     self.assertEqual(moved, 54 if value < 0 else 72)
                 self.assertTrue(expected == result[5])  # Avoid printing private coordinates on failure.
+
+        # Full covered subset, including zeros. The DLL can use other
+        # sources and effects. This tests the explicit ID-order sum only.
+        counts = ((7, 57, 28, 762), (8, 122, 35, 724), (8, 267, 186, 782))
+        for (name, b), (active, unsupported, nonzero, moved_expected) in zip(slots.items(), counts):
+            with self.subTest(preset=name):
+                rows = {}
+                for line in b.splitlines():
+                    if not line or line.startswith(b"#"):
+                        continue
+                    key, val = line.split(b",")
+                    self.assertNotIn(int(key), rows)
+                    rows[int(key)] = float(val)
+                displacements = [0.0]*len(xyz)
+                for key in sorted(definitions):
+                    value = rows[key]
+                    idx, _, scale, off = definitions[key][1 if value < 0 else 2]
+                    for j, delta in enumerate(struct.unpack_from("<2988h", inputs[idx], off)):
+                        displacements[j] += (abs(value)*scale)*delta
+                expected = tuple(x + dx for x, dx in zip(xyz, displacements))
+                moved = sum(expected[i:i+3] != xyz[i:i+3] for i in range(0, len(xyz), 3))
+                self.assertEqual(moved, moved_expected)
+                self.assertEqual((sum(rows[k] != 0 for k in definitions), len(rows)-len(definitions),
+                                  sum(v != 0 for k, v in rows.items() if k not in definitions)),
+                                 (active, unsupported, nonzero))
+                combined = self.subset(b, (), files[SLIDERS], inputs)  # All explicitly allowed IDs
+                self.assertIsInstance(combined, tuple)
+                self.assertEqual(combined[0], (996, moved, 29, active, 0, 0, unsupported, nonzero))
+                self.assertTrue(combined[1] == expected)
 
 
 if __name__ == "__main__":

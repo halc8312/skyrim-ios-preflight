@@ -22,7 +22,8 @@ typedef struct {
 } EceExtraInfo;
 typedef enum {
     ECE_EXTRA_OK, ECE_EXTRA_INVALID, ECE_EXTRA_LIMIT, ECE_EXTRA_NO_SLIDER, ECE_EXTRA_NO_SOURCE,
-    ECE_EXTRA_NO_PAIR, ECE_EXTRA_AMBIGUOUS, ECE_EXTRA_UNSUPPORTED, ECE_EXTRA_MALFORMED, ECE_EXTRA_MESH
+    ECE_EXTRA_NO_PAIR, ECE_EXTRA_AMBIGUOUS, ECE_EXTRA_UNSUPPORTED, ECE_EXTRA_MALFORMED, ECE_EXTRA_MESH,
+    ECE_EXTRA_NO_VALUE, ECE_EXTRA_ORDER
 } EceExtraStatus;
 
 /* Continuous type 200, two distinct CME_ names, both uniquely present
@@ -35,3 +36,25 @@ typedef enum {
  * floating-point operations and contraction disabled for reproducibility. */
 EceExtraStatus ece_extra_head_preview(const EceExtraInput *input, unsigned id, double coefficient,
                                       double *xyz, size_t xyz_count, EceExtraInfo *info);
+
+enum { ECE_EXTRA_COVERED = 29, ECE_EXTRA_SLOT_LIMIT = 1024 * 1024, ECE_EXTRA_ROWS = 4096 };
+extern const uint16_t ece_extra_covered[ECE_EXTRA_COVERED];
+
+typedef struct {
+    uint16_t vertices, moved, selected, selected_nonzero, omitted, omitted_nonzero, unsupported, unsupported_nonzero;
+} EceExtraSummary;
+
+/* Request an explicit, strictly ascending subset of ece_extra_covered.
+ * Slot order may vary. Every selected ID must occur exactly once and
+ * resolve to a distinct validated CME pair, even at zero. Require plain
+ * decimal rows and version 2.0 or legacy. These IDs have no legacy factor.
+ * Omitted counts other covered IDs in the slot. Unsupported includes
+ * stock sliders, negative IDs and all other settings outside the 29.
+ *
+ * Mathematical composition only. Add dense deltas in ID order, then
+ * add the base shape once. This does not establish the DLL's ordering,
+ * combination with other settings, or the rendered face. The same
+ * ownership, precision and all-or-nothing guarantees as above apply. */
+EceExtraStatus ece_extra_subset_preview(const EceExtraInput *input, EceExtraBytes slot,
+                                        const uint16_t *ids, size_t count, double *xyz, size_t xyz_count,
+                                        EceExtraSummary *summary);

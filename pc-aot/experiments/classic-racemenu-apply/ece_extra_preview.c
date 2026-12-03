@@ -137,7 +137,14 @@ typedef struct {
     unsigned source, record;
 } Side;
 
-static EceExtraStatus scan(EceExtraBytes file, unsigned source, Shape *head, const EceExtraInfo *def, Side side[2]) {
+typedef struct {
+    EceExtraInfo def;
+    Side side[2];
+    unsigned id;
+    double coefficient;
+} Pair;
+
+static EceExtraStatus scan(EceExtraBytes file, unsigned source, Shape *head, Pair *pairs, size_t pairs_count) {
     const uint8_t *b = file.bytes;
     if (file.length < 64) return ECE_EXTRA_MALFORMED;
     if (memcmp(b, "FRTRI003", 8) || u32(b+16) || u32(b+20) || u32(b+24) || u32(b+32) != 1)
@@ -171,10 +178,14 @@ static EceExtraStatus scan(EceExtraBytes file, unsigned source, Shape *head, con
         off += len;
         float scale = real(b + off);
         if (!isfinite(scale) || scale <= 0) return ECE_EXTRA_MALFORMED;
-        int which = equal(name, def->left) ? 0 : equal(name, def->right) ? 1 : -1;
-        if (which >= 0) {
-            if (side[which].triples) return ECE_EXTRA_AMBIGUOUS;
-            side[which] = (Side){b + off + 4, scale, source, i};
+        bool used = false;
+        for (size_t k = 0; k < pairs_count; ++k) {
+            Pair *pair = &pairs[k];
+            int which = equal(name, pair->def.left) ? 0 : equal(name, pair->def.right) ? 1 : -1;
+            if (which < 0) continue;
+            if (used || pair->side[which].triples) return ECE_EXTRA_AMBIGUOUS;
+            used = true;
+            pair->side[which] = (Side){b + off + 4, scale, source, i};
         }
         off += 4 + 6*n;
     }
@@ -186,53 +197,227 @@ static bool overlap(const void *a, size_t na, const void *b, size_t nb) {
     return x <= y ? y - x < na : x - y < nb;
 }
 
-EceExtraStatus ece_extra_head_preview(const EceExtraInput *input, unsigned id, double coefficient,
-                                      double *xyz, size_t xyz_count, EceExtraInfo *info) {
-    if (!input || !info || !xyz || !isfinite(coefficient) || fabs(coefficient) > 1.0 ||
-        id < 44 || id > 65535) return ECE_EXTRA_INVALID;
+static EceExtraStatus resolve(const EceExtraInput *input, Pair *pairs, size_t count, Shape *head) {
     if (!input->ini.bytes || !input->ini.length) return ECE_EXTRA_NO_SOURCE;
     if (input->ini.length > ECE_EXTRA_INI_LIMIT) return ECE_EXTRA_LIMIT;
-    EceExtraInfo def = {0};
-    EceExtraStatus error = settings(input->ini, id, &def);
-    if (error) return error;
-    Shape head = {0};
-    Side sides[2] = {{0}};
+    for (size_t k = 0; k < count; ++k) {
+        EceExtraStatus status = settings(input->ini, pairs[k].id, &pairs[k].def);
+        if (status) return status;
+        for (size_t j = 0; j < k; ++j)
+            if (equal(pairs[k].def.label, pairs[j].def.label)) return ECE_EXTRA_AMBIGUOUS;
+    }
     for (unsigned s = 0; s < ECE_EXTRA_SOURCES; ++s) {
         EceExtraBytes file = input->head[s];
         if (!file.bytes || !file.length) return ECE_EXTRA_NO_SOURCE;
         if (file.length > ECE_EXTRA_TRI_LIMIT) return ECE_EXTRA_LIMIT;
-        error = scan(file, s, &head, &def, sides);
+        EceExtraStatus error = scan(file, s, head, pairs, count);
         if (error) return error;
     }
-    if (!sides[0].triples || !sides[1].triples) return ECE_EXTRA_NO_PAIR;
-    if (sides[0].source != ECE_EXTRA_CME || sides[1].source != ECE_EXTRA_CME) return ECE_EXTRA_UNSUPPORTED;
-    if (xyz_count < 3*head.vertices) return ECE_EXTRA_LIMIT;
-    size_t bytes = 3*head.vertices * sizeof *xyz;
-    if (overlap(xyz, bytes, info, sizeof *info) || overlap(xyz, bytes, input, sizeof *input) ||
-        overlap(info, sizeof *info, input, sizeof *input)) return ECE_EXTRA_INVALID;
+    for (size_t k = 0; k < count; ++k) {
+        const Side *sides = pairs[k].side;
+        if (!sides[0].triples || !sides[1].triples) return ECE_EXTRA_NO_PAIR;
+        if (sides[0].source != ECE_EXTRA_CME || sides[1].source != ECE_EXTRA_CME) return ECE_EXTRA_UNSUPPORTED;
+        pairs[k].def.vertices = (uint16_t)head->vertices;
+        pairs[k].def.left_record = (uint16_t)sides[0].record;
+        pairs[k].def.right_record = (uint16_t)sides[1].record;
+    }
+    return ECE_EXTRA_OK;
+}
+
+static EceExtraStatus check_outputs(const EceExtraInput *input, double *xyz, size_t bytes,
+                                    void *info, size_t info_size) {
+    if (overlap(xyz, bytes, info, info_size) || overlap(xyz, bytes, input, sizeof *input) ||
+        overlap(info, info_size, input, sizeof *input)) return ECE_EXTRA_INVALID;
     for (unsigned k = 0; k <= ECE_EXTRA_SOURCES; ++k) {
         EceExtraBytes src = k == ECE_EXTRA_SOURCES ? input->ini : input->head[k];
-        if (overlap(xyz, bytes, src.bytes, src.length) || overlap(info, sizeof *info, src.bytes, src.length))
+        if (overlap(xyz, bytes, src.bytes, src.length) || overlap(info, info_size, src.bytes, src.length))
             return ECE_EXTRA_INVALID;
     }
-    const Side *s = &sides[coefficient < 0 ? 0 : 1];
-    const double weight = (double)s->scale * fabs(coefficient);
-    double next[3 * ECE_EXTRA_VERTICES];
+    return ECE_EXTRA_OK;
+}
+
+static EceExtraStatus compose(Shape head, const Pair *pairs, size_t count, double *xyz, uint16_t *moved_count) {
+    double next[3 * ECE_EXTRA_VERTICES] = {0};
+    for (size_t k = 0; k < count; ++k) {
+        const double value = pairs[k].coefficient;
+        const Side *s = &pairs[k].side[value < 0 ? 0 : 1];
+        const double weight = (double)s->scale * fabs(value);
+        for (unsigned j = 0; j < 3*head.vertices; ++j)
+            next[j] += weight * i16(s->triples + 2*j);
+    }
     for (unsigned i = 0; i < head.vertices; ++i) {
         bool moved = false;
         for (unsigned j = 3*i; j < 3*i+3; ++j) {
             const double src = real(head.base + 4*j);
-            const double delta = weight * i16(s->triples + 2*j);
-            next[j] = delta ? src + delta : src;
-            if (fabs(next[j]) > FLT_MAX) return ECE_EXTRA_MALFORMED;
+            next[j] = next[j] ? src + next[j] : src;
+            if (!isfinite(next[j]) || fabs(next[j]) > FLT_MAX) return ECE_EXTRA_MALFORMED;
             moved |= next[j] != src;
         }
-        def.moved += moved;
+        *moved_count += moved;
     }
-    def.vertices = (uint16_t)head.vertices;
-    def.left_record = (uint16_t)sides[0].record;
-    def.right_record = (uint16_t)sides[1].record;
-    memcpy(xyz, next, bytes);
-    *info = def;
+    memcpy(xyz, next, 3*head.vertices * sizeof *xyz);
     return ECE_EXTRA_OK;
+}
+
+EceExtraStatus ece_extra_head_preview(const EceExtraInput *input, unsigned id, double coefficient,
+                                      double *xyz, size_t xyz_count, EceExtraInfo *info) {
+    if (!input || !info || !xyz || !isfinite(coefficient) || fabs(coefficient) > 1.0 ||
+        id < 44 || id > 65535) return ECE_EXTRA_INVALID;
+    Pair pair = {.id = id, .coefficient = coefficient};
+    Shape head = {0};
+    EceExtraStatus error = resolve(input, &pair, 1, &head);
+    if (error) return error;
+    if (xyz_count < 3*head.vertices) return ECE_EXTRA_LIMIT;
+    error = check_outputs(input, xyz, 3*head.vertices * sizeof *xyz, info, sizeof *info);
+    if (!error) error = compose(head, &pair, 1, xyz, &pair.def.moved);
+    if (!error) *info = pair.def;
+    return error;
+}
+
+const uint16_t ece_extra_covered[ECE_EXTRA_COVERED] = {
+    51, 52, 53, 60, 61, 62, 63, 64, 70, 71, 73, 74, 75, 76, 77,
+    78, 79, 80, 81, 82, 83, 84, 85, 87, 92, 94, 95, 96, 97
+};
+
+static bool covered(unsigned id) {
+    for (unsigned i = 0; i < ECE_EXTRA_COVERED; ++i)
+        if (ece_extra_covered[i] == id) return true;
+    return false;
+}
+
+/* Fixed ASCII decimal with at most nine places. For coefficients, both
+ * integers are exact in binary64, leaving one rounding at division.
+ * Negative IDs can carry packed 32-bit values. Only zero vs nonzero
+ * matters for those rows. Their numerator still fits in uint64_t. */
+static bool decimal(const char *s, bool packed, double *v) {
+    if (!s || strlen(s) > 32) return false;
+    bool negative = *s == '-';
+    if (negative || *s == '+') ++s;
+    if (*s < '0' || *s > '9') return false;
+    const uint64_t limit = packed ? UINT32_MAX : 1000000u;
+    uint64_t n = 0, denominator = 1;
+    while (*s >= '0' && *s <= '9') {
+        n = 10*n + (unsigned)(*s++ - '0');
+        if (n > limit) return false;
+    }
+    if (*s == '.') {
+        ++s;
+        if (*s < '0' || *s > '9') return false;
+        while (*s >= '0' && *s <= '9') {
+            if (denominator == 1000000000) return false;
+            denominator *= 10;
+            n = 10*n + (unsigned)(*s++ - '0');
+        }
+    }
+    if (*s || n > limit * denominator) return false;
+    *v = (negative ? -(double)n : (double)n) / (double)denominator;
+    return true;
+}
+
+/* Reject unknown version declarations even when the capitalization or
+ * spacing would otherwise let them look like arbitrary comments. */
+static bool version_line(const char *line) {
+    if (*line++ != '#') return false;
+    while (*line == ' ' || *line == '\t') ++line;
+    for (const char *s = "version"; *s; ++s, ++line)
+        if (fold((unsigned char)*line) != (unsigned char)*s) return false;
+    return true;
+}
+
+static EceExtraStatus coefficients(EceExtraBytes slot, Pair *pairs, size_t count, EceExtraSummary *info) {
+    if (memchr(slot.bytes, 0, slot.length)) return ECE_EXTRA_MALFORMED;
+    const uint8_t *p = slot.bytes, *end = p + slot.length;
+    if (slot.length >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3)) p += 3;
+    bool header = false, rows = false, v2 = false;
+    /* Signed IDs of magnitude <=65535. Negative rows can encode vertex
+     * edits: count them as unsupported without reinterpreting the sign. */
+    uint8_t seen[16384] = {0};
+    unsigned total = 0;
+    while (p < end) {
+        const uint8_t *nl = memchr(p, '\n', (size_t)(end - p));
+        size_t n = (size_t)((nl ? nl : end) - p);
+        char buf[1025];
+        if (n >= sizeof buf) return ECE_EXTRA_LIMIT;
+        memcpy(buf, p, n); buf[n] = 0;
+        p = nl ? nl + 1 : end;
+        while (n && (buf[n-1] == ' ' || buf[n-1] == '\t' || buf[n-1] == '\r')) buf[--n] = 0;
+        char *line = buf;
+        while (*line == ' ' || *line == '\t') ++line;
+        if (!*line) continue;
+        if (!strcmp(line, "# CharacterMakingExtender face data")) {
+            if (header) return ECE_EXTRA_AMBIGUOUS;
+            header = true;
+        } else if (!header) return ECE_EXTRA_MALFORMED;
+        else if (version_line(line)) {
+            if (v2) return ECE_EXTRA_AMBIGUOUS;
+            if (rows) return ECE_EXTRA_ORDER;
+            if (strcmp(line, "# version: 2.0")) return ECE_EXTRA_UNSUPPORTED;
+            v2 = true;
+        } else if (!strcmp(line, "# 'uniqueID, value' pair")) {
+            if (rows) return ECE_EXTRA_AMBIGUOUS;
+            rows = true;
+        } else if (*line != '#') {
+            if (!rows) return ECE_EXTRA_ORDER;
+            if (++total > ECE_EXTRA_ROWS) return ECE_EXTRA_LIMIT;
+            const char *key = field(&line, ',');
+            bool negative = *key == '-';
+            unsigned id;
+            double value;
+            if (!number(key + negative, &id) || (negative && !id) ||
+                !decimal(field(&line, ','), negative, &value) || line) return ECE_EXTRA_MALFORMED;
+            unsigned bit = id + (negative ? 65536u : 0);
+            if (seen[bit / 8] & (1u << (bit % 8))) return ECE_EXTRA_AMBIGUOUS;
+            seen[bit / 8] |= 1u << (bit % 8);
+            if (negative || !covered(id)) {
+                ++info->unsupported;
+                info->unsupported_nonzero += value != 0;
+                continue;
+            }
+            if (fabs(value) > 1) return ECE_EXTRA_INVALID;
+            size_t i = 0;
+            while (i < count && pairs[i].id != id) ++i;
+            if (i == count) {
+                ++info->omitted;
+                info->omitted_nonzero += value != 0;
+                continue;
+            }
+            pairs[i].coefficient = value;
+            ++info->selected;
+            info->selected_nonzero += value != 0;
+        }
+    }
+    if (!rows) return ECE_EXTRA_MALFORMED;
+    return info->selected == count ? ECE_EXTRA_OK : ECE_EXTRA_NO_VALUE;
+}
+
+EceExtraStatus ece_extra_subset_preview(const EceExtraInput *input, EceExtraBytes slot,
+                                        const uint16_t *ids, size_t count, double *xyz, size_t xyz_count,
+                                        EceExtraSummary *summary) {
+    if (!input || !ids || !count || !summary || !xyz || !slot.bytes || !slot.length)
+        return ECE_EXTRA_INVALID;
+    if (count > ECE_EXTRA_COVERED || slot.length > ECE_EXTRA_SLOT_LIMIT) return ECE_EXTRA_LIMIT;
+    Pair pairs[ECE_EXTRA_COVERED] = {0};
+    for (size_t i = 0; i < count; ++i) {
+        if (!covered(ids[i])) return ECE_EXTRA_UNSUPPORTED;
+        if (i && ids[i] == ids[i-1]) return ECE_EXTRA_AMBIGUOUS;
+        if (i && ids[i] < ids[i-1]) return ECE_EXTRA_ORDER;
+        pairs[i].id = ids[i];
+    }
+    Shape head = {0};
+    EceExtraSummary result = {0};
+    EceExtraStatus error = coefficients(slot, pairs, count, &result);
+    if (!error) error = resolve(input, pairs, count, &head);
+    if (error) return error;
+    if (xyz_count < 3*head.vertices) return ECE_EXTRA_LIMIT;
+    size_t bytes = 3*head.vertices * sizeof *xyz;
+    if (overlap(xyz, bytes, slot.bytes, slot.length) || overlap(xyz, bytes, ids, count * sizeof *ids) ||
+        overlap(summary, sizeof *summary, slot.bytes, slot.length) ||
+        overlap(summary, sizeof *summary, ids, count * sizeof *ids)) return ECE_EXTRA_INVALID;
+    error = check_outputs(input, xyz, bytes, summary, sizeof *summary);
+    if (!error) error = compose(head, pairs, count, xyz, &result.moved);
+    if (!error) {
+        result.vertices = (uint16_t)head.vertices;
+        *summary = result;
+    }
+    return error;
 }

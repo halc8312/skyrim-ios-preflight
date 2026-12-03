@@ -20,15 +20,51 @@ static EceExtraBytes receive(void) {
     return (EceExtraBytes){buf, count};
 }
 
+static void subset(const EceExtraInput *input, int argc, char **argv) {
+    uint16_t requested[ECE_EXTRA_COVERED + 1];
+    size_t count = (size_t)argc;
+    assert(count <= ECE_EXTRA_COVERED + 1);
+    for (size_t i = 0; i < count; ++i) requested[i] = (uint16_t)strtoul(argv[i], NULL, 10);
+    const uint16_t *ids = count ? requested : ece_extra_covered;
+    if (!count) count = ECE_EXTRA_COVERED;
+    EceExtraBytes slot = receive();
+    enum { CAP = 3 * ECE_EXTRA_VERTICES };
+    double xyz[CAP + 1], old[CAP + 1];
+    EceExtraSummary info, previous;
+    memset(xyz, 0xA5, sizeof xyz); memcpy(old, xyz, sizeof xyz);
+    memset(&info, 0xE7, sizeof info); memcpy(&previous, &info, sizeof info);
+    EceExtraStatus status = ece_extra_subset_preview(input, slot, ids, count, xyz, CAP, &info);
+    printf("%d\n", (int)status);
+    if (status != ECE_EXTRA_OK) {
+        assert(!memcmp(old, xyz, sizeof xyz) && !memcmp(&previous, &info, sizeof info));
+    } else {
+        const size_t used = 3 * info.vertices;
+        assert(used <= CAP && !memcmp(old + used, xyz + used, (CAP + 1 - used) * sizeof *xyz));
+        printf("%u %u %u %u %u %u %u %u\n", (unsigned)info.vertices, (unsigned)info.moved,
+               (unsigned)info.selected, (unsigned)info.selected_nonzero, (unsigned)info.omitted,
+               (unsigned)info.omitted_nonzero, (unsigned)info.unsupported, (unsigned)info.unsupported_nonzero);
+        assert(fwrite(xyz, sizeof *xyz, used, stdout) == used);
+        assert(ece_extra_subset_preview(input, slot, ids, 0, xyz, CAP, &info) == ECE_EXTRA_INVALID);
+        assert(ece_extra_subset_preview(input, slot, ids, count, xyz, used - 1, &info) == ECE_EXTRA_LIMIT);
+        assert(ece_extra_subset_preview(input, slot, ids, count, xyz, CAP, (EceExtraSummary *)slot.bytes)
+               == ECE_EXTRA_INVALID);
+    }
+    free((void *)slot.bytes);
+}
+
 int main(int argc, char **argv) {
 #ifdef _WIN32
     assert(_setmode(_fileno(stdin), _O_BINARY) != -1);
     assert(_setmode(_fileno(stdout), _O_BINARY) != -1);
 #endif
-    assert(argc >= 3 && argc % 2 == 1);
+    assert(argc >= 2);
     EceExtraInput input = {.ini = receive()};
     for (unsigned i = 0; i < ECE_EXTRA_SOURCES; ++i) input.head[i] = receive();
-    assert(getchar() == EOF);
+    if (!strcmp(argv[1], "subset")) {
+        subset(&input, argc - 2, argv + 2);
+        goto done;
+    }
+    assert(argc >= 3 && argc % 2 == 1);
     enum { CAP = 3 * ECE_EXTRA_VERTICES };
     double xyz[CAP + 1], old[CAP + 1];
     EceExtraInfo info, previous;
@@ -60,6 +96,8 @@ int main(int argc, char **argv) {
             assert(ece_extra_head_preview(&invalid, id, value, xyz, CAP, &info) == ECE_EXTRA_LIMIT);
         }
     }
+done:
+    assert(getchar() == EOF);
     for (unsigned i = 0; i < ECE_EXTRA_SOURCES; ++i) free((void *)input.head[i].bytes);
     free((void *)input.ini.bytes);
     return 0;

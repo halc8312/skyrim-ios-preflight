@@ -355,7 +355,9 @@ Two additional private-input comparisons run from this directory:
 default female Nord parts, including real one-sided entries, compression
 and the FaceMorphs save subrecord. `test_ece_extra_preview` checks the
 author's default human INI, source selection, mesh topology and a unique
-pair of CME morphs. The extra tool computes positions in private buffers;
+pair of CME morphs. Its subset mode composes selected IDs in increasing order,
+counts unsupported entries, and publishes results only if all chosen rows validate.
+This is a mathematical preview on the default female head. The tool computes positions in private buffers;
 it neither executes the ECE DLL nor writes to a game object. Source data
 is supplied by the owner. No vertices, TRI files or presets are bundled.
 
