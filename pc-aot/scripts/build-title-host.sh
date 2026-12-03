@@ -11,6 +11,11 @@ SETTINGS_PROBE="${SKYRIM_IOS_CLASSIC_SETTINGS_PROBE-0}"
 MOD_HOOKS="${SKYRIM_IOS_MOD_HOOKS-0}"
 PAPYRUSUTIL="${SKYRIM_IOS_CLASSIC_PAPYRUSUTIL-0}"
 ENB="${SKYRIM_IOS_ENB-0}"
+LINK_ONLY="${SKYRIM_IOS_HOST_LINK_ONLY-0}"
+case "$LINK_ONLY" in
+  0|1) ;;
+  *) echo 'SKYRIM_IOS_HOST_LINK_ONLY must be 0 or 1' >&2; exit 2 ;;
+esac
 case "$CLASSIC_SKSE" in
   0|1) ;;
   *) echo 'SKYRIM_IOS_CLASSIC_SKSE must be 0 or 1' >&2; exit 2 ;;
@@ -284,12 +289,12 @@ test -s "$RUN/build/SkyrimIOS.app/ModArchiveLicenses.txt"
 for language in ar es fr; do
   test -s "$RUN/build/SkyrimIOS.app/$language.lproj/AppUI.strings"
 done
-MOD_SIMULATOR_STATUS=0
-mod_simulator_run="$RUN/mod-simulator"
 check_mod_simulator() {
   env -u IPHONEOS_DEPLOYMENT_TARGET -u SDKROOT bash scripts/check-mod-simulator.sh \
     "$1" "$MOD_DEPS_ROOT/prefix" "$MOD_DEPS_ROOT/mod-archive/iphonesimulator/prefix" "${2:-screens}"
 }
+check_required_mod_screens() {
+local MOD_SIMULATOR_STATUS=0 mod_simulator_run="$RUN/mod-simulator"
 if bash ios/dependencies/build-mod-archive-dependencies.sh iphonesimulator; then
   if [[ "$ENB" == 1 ]]; then
     enb_simulator_run="$RUN/mod-enb-simulator"
@@ -326,6 +331,12 @@ if (( MOD_SIMULATOR_STATUS != 0 )); then
   echo "Required MOD simulator checks failed; no host package will be published." >&2
   exit "$MOD_SIMULATOR_STATUS"
 fi
+}
+if [[ "$LINK_ONLY" == 0 ]]; then
+  check_required_mod_screens
+else
+  echo 'Unsigned iPhoneOS link-only candidate. Full MOD simulator checks run separately.'
+fi
 if (( METAL_CHECK_STATUS != 0 )); then
   echo 'Required Metal checks failed; no host package or success result will be published.' >&2
   exit "$METAL_CHECK_STATUS"
@@ -346,7 +357,7 @@ elif grep -Eq ' [Tt] (_pc_guest_bind_classic_skse|_skse_register_natives)$' "$RU
   echo 'A Classic runtime entry point is present in a host built without the feature.' >&2; exit 1
 fi
 if [[ "$MOD_HOOKS" == 1 ]]; then
-  for symbol in _pc_guest_bind_mod_hooks _pc_guest_select_mod_hooks; do
+  for symbol in _pc_guest_bind_mod_hooks _pc_guest_select_mod_hooks _skyrim_ece_live_notify _ece_stock_edit_prepare; do
     grep -Eq " [Tt] ${symbol}$" "$RUN/app-symbols.txt" || { echo "Missing MOD hook symbol $symbol" >&2; exit 1; }
   done
 elif grep -Eq ' [Tt] _pc_guest_bind_mod_hooks$' "$RUN/app-symbols.txt"; then
@@ -372,7 +383,7 @@ if [[ "$MOD_HOOKS" == 1 ]]; then
   cp "${MOD_HOOK_HEADERS[@]}" "$RUN/artifacts/"
 fi
 ditto -c -k --keepParent "$APP" "$RUN/artifacts/SkyrimIOS-public-host.zip"
-python3 - "$RUN/artifacts" "$APP/Info.plist" "$CLASSIC_SKSE" "$DLL_PROBE" "$MOD_HOOKS" "$PAPYRUSUTIL" "$ENB" <<'PY'
+python3 - "$RUN/artifacts" "$APP/Info.plist" "$CLASSIC_SKSE" "$DLL_PROBE" "$MOD_HOOKS" "$PAPYRUSUTIL" "$ENB" "$LINK_ONLY" <<'PY'
 from pathlib import Path
 import hashlib, json, os, plistlib, sys
 out=Path(sys.argv[1]); app=out/'SkyrimIOS-public-host.zip'
@@ -392,7 +403,8 @@ result = {
  'artifact_sha256':hashlib.sha256(app.read_bytes()).hexdigest(),
  'target':'arm64-apple-ios','public_host_sdk_build':True,
  'private_guest_included':False,'game_executed':False,'dll_diagnostic':sys.argv[4] == '1',
- 'physical_iphone_verified':False,'signed_for_installation':False
+ 'physical_iphone_verified':False,'signed_for_installation':False,
+ 'mod_simulator_verified':sys.argv[8] == '0'
 }
 if classic:
     result['classic_skse_experiment'] = True

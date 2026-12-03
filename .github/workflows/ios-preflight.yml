@@ -7,6 +7,10 @@ on:
         description: Build the unsigned standard iPhone app and run the MOD simulator tests
         type: boolean
         default: false
+      title_host_link_only:
+        description: Prepare an unsigned iPhoneOS host candidate with simulator checks reported separately
+        type: boolean
+        default: false
       classic_trial:
         description: Include the per-profile SkyUI 5.1 trial in the unsigned standard iPhone app
         type: boolean
@@ -49,7 +53,7 @@ permissions:
 
 jobs:
   apple-sdk-preflight:
-    if: ${{ !inputs.full_title_host && !inputs.classic_trial && !inputs.dll_probe && !inputs.first_wave_trial && !inputs.mod_screens && !inputs.native_menu_screens && !inputs.ece_screens && !inputs.ece_sdk && !inputs.guest_tls_sdk && !inputs.enb_preset_trial }}
+    if: ${{ !inputs.full_title_host && !inputs.title_host_link_only && !inputs.classic_trial && !inputs.dll_probe && !inputs.first_wave_trial && !inputs.mod_screens && !inputs.native_menu_screens && !inputs.ece_screens && !inputs.ece_sdk && !inputs.guest_tls_sdk && !inputs.enb_preset_trial }}
     runs-on: macos-26
     timeout-minutes: 25
     env:
@@ -96,7 +100,7 @@ jobs:
           retention-days: 7
 
   standard-title-host:
-    if: ${{ inputs.full_title_host || inputs.classic_trial || inputs.first_wave_trial || inputs.enb_preset_trial }}
+    if: ${{ inputs.full_title_host || inputs.title_host_link_only || inputs.classic_trial || inputs.first_wave_trial || inputs.enb_preset_trial }}
     runs-on: macos-26
     timeout-minutes: 120
     env:
@@ -107,6 +111,7 @@ jobs:
       SKYRIM_IOS_SKSE_DLL_PROBE: ${{ (inputs.dll_probe || inputs.first_wave_trial) && '1' || '0' }}
       SKYRIM_IOS_MOD_HOOKS: ${{ inputs.first_wave_trial && '1' || '0' }}
       SKYRIM_IOS_CLASSIC_PAPYRUSUTIL: ${{ inputs.first_wave_trial && '1' || '0' }}
+      SKYRIM_IOS_HOST_LINK_ONLY: ${{ inputs.title_host_link_only && '1' || '0' }}
       JOBS: '2'
       HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
@@ -143,7 +148,7 @@ jobs:
           brew install bison make cmake
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-      - name: Build the standard iPhone app and exercise the MOD screens
+      - name: Build the standard iPhone app
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/title-host.log"
@@ -199,7 +204,7 @@ jobs:
       - name: Save the source-only iPhone host and public ABI headers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: standard-title-host
+          name: ${{ inputs.title_host_link_only && 'standard-title-host-unsigned-link' || 'standard-title-host' }}
           path: |
             pc-aot/local/title-host/run-*/artifacts/SkyrimIOS-public-host.zip
             pc-aot/local/title-host/run-*/artifacts/result.json
