@@ -3796,7 +3796,7 @@ static EcePreviews InspectEcePresets(NSString *directory, BOOL bundled, BOOL val
             SkyrimEceReference reference = skyrim_ece_reference((const char *)bytes, length, parsed ? vertices.vertex_num : 0);
             result.stock_source[i] = reference.stock_head;
             result.vertex_source[i] = parsed && reference.stock_head && vertices.version_two &&
-                vertices.vertex_num == reference.vertices && vertices.nonzero &&
+                vertices.vertex_num == reference.vertices &&
                 result.face_status[i] == SKYRIM_ECE_SLOT_OK && result.face[i].present;
         }
 #endif
@@ -3842,8 +3842,8 @@ static NSString *EceStatusText(SkyrimEceView v) {
     if (v.status == SKYRIM_ECE_VERTEX_SAVED)
         return T(@"ECE recorded the vertex edits. Finish character creation and make a new game save.", @"ECEに頂点の変更を記録しました。キャラクター作成を終え、新しいスロットにゲームをセーブしてください。");
     if (v.status==SKYRIM_ECE_VERTEX_PREVIEWED)
-        return T(@"Vertex preview shown. The offsets are stored in the preset copy.",
-                 @"頂点のプレビューを反映しました。頂点の値はプリセットのコピーに保存されています。");
+        return T(@"Preview applied. You can try another preset or choose Apply and record vertices to keep these edits.",
+                 @"プレビューを反映しました。別のプリセットを試せます。この変更を残すには「頂点を反映して記録」を選んでください。");
     if (v.status==SKYRIM_ECE_APPLIED) {
         if (v.choice.face.present)
             return [NSString stringWithFormat:T(@"Standard face settings applied (%u/18). Check the face in the game.",
@@ -3987,8 +3987,8 @@ static void EceConfirmChoice(UIViewController *screen, NSString *pid, NSString *
         question = T(@"Apply these vertex edits to the player and record them in ECE? Close Settings and keep character creation open until the edit is recorded.", @"この頂点編集をプレイヤーに反映し、ECEに記録しますか？ 設定を閉じ、記録が終わるまでキャラクター作成画面を開いたままにしてください。");
         apply = T(@"Apply and record vertices", @"頂点を反映して記録");
     } else if (choice.preview_vertices) {
-        question = T(@"Preview this saved preset’s vertex edits on the current character once? Close Settings to see the result. The preview lasts until the game rebuilds the head.",
-                     @"保存済みプリセットの頂点編集を、現在のキャラクターに一度だけ表示しますか？ 設定を閉じると、ゲームが頭部を再生成するまで結果を確認できます。");
+        question = T(@"Preview these vertex edits? Close Settings to see the result. Each preview replaces the previous one and may clear when the head is rebuilt. To keep it, choose Apply and record vertices.",
+                     @"頂点の変更をプレビューしますか？ 設定を閉じると結果が見えます。次のプレビューで表示は置き換わり、頭部の再生成で消えることがあります。残すには「頂点を反映して記録」を選んでください。");
         apply = T(@"Preview vertices", @"頂点をプレビュー");
     } else if (v.player_race != 0x13746 || !v.player_female) {
         question = T(@"Apply this preset’s standard settings to your current character?", @"このプリセットの標準設定を現在のキャラクターに反映しますか？");

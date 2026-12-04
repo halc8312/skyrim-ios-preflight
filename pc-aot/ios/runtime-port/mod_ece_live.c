@@ -33,7 +33,7 @@ static struct {
     int profile_fd, data_fd;
     SkyrimEceHashBytes hash;
     bool configured, enabled, ygnord;
-    unsigned body_groups;
+    unsigned body_groups,named_scale,named_step;
     EceBodyConfig *body_config[SKYRIM_ECE_BODY_GROUPS];
 } launch;
 static _Thread_local struct {
@@ -52,8 +52,9 @@ bool skyrim_ece_live_configure(const uint8_t id[16], int p, int d, SkyrimEceHash
     int a = dup(p), b = dup(d);
     if (a < 0 || b < 0) { if (a >= 0) close(a); if (b >= 0) close(b); return false; }
     memcpy(launch.profile,id,16); launch.profile_fd=a; launch.data_fd=b;
+    launch.named_scale=skyrim_ece_profile_slider_options(b,hash,&launch.named_step);
 #ifdef SKYRIM_IOS_MOD_HOOKS
-    unsigned factor=skyrim_ece_profile_body_scale(b,hash);
+    unsigned factor=launch.named_scale;
     skyrim_ece_shortcut_set_slider_scale(factor);
     if (skyrim_ece_profile_body_assignment(b,hash)) {
         for (unsigned group=SKYRIM_ECE_REFERENCE_HUMAN;group<=SKYRIM_ECE_REFERENCE_ORC;++group)
@@ -343,13 +344,15 @@ static bool retained_tick(CPU *c, uint32_t m, SkyrimEceCommit *op, bool supports
     }
     if (!v.menu_open) {
         if (!skyrim_ece_request_open_race(&v.scope, c, m, a, b, supports_face, race_id, sex!=0, &live.owner)) return false;
+        v=skyrim_ece_request_snapshot();
     } else if (live.owner.cpu != c || live.owner.menu != m || live.owner.actor != a ||
                live.owner.base != b || v.stock_face != supports_face || v.player_race != race_id || v.player_female != (sex!=0)) {
         skyrim_ece_request_reset_menu();
         return false;
     }
+    observe_named_mode(c,v);
     VertexIdentity vi;
-    const bool allow_vertex = supports_vertex && !preview_used && vertex_identity(a,b,&vi) && vi.race==race_id && vi.sex==sex;
+    const bool allow_vertex = supports_vertex && vertex_identity(a,b,&vi) && vi.race==race_id && vi.sex==sex;
     if (v.vertex_preview != allow_vertex) skyrim_ece_request_vertex_available(&live.owner,allow_vertex);
     if (!op || v.status != SKYRIM_ECE_CONFIRMED ||
         !skyrim_ece_request_claim(&live.owner, &live.claimed)) return false;

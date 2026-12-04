@@ -143,6 +143,13 @@ int main(void) {
     M32(RECORD+0x74)=NAME+64; M32(child+0x74)=NAME; run_frame(); run_frame();
     assert(MF32(RECORD+0x64)==1.5f && fabsf(MF32(child+0x64)-1.725f)<1e-5);
     assert(MF32(child+0x30)==.5f);
+    /* Same save and same live skeleton. An authoritative complete snapshot
+     * may remove the field entirely, or explicitly set the ECE neutral.
+     * Recompose the flattened child against the real parent in both cases. */
+    wire.delta[0]=0; ++wire_revision;
+    run_frame(); assert(MF32(child+0x64)==1.5f && MF32(child+0x30)==.5f);
+    wire=(EceBodySliders){0}; ++wire_revision;
+    run_frame(); assert(MF32(child+0x64)==.75f && MF32(child+0x30)==.5f);
     SkyrimEceBodyView old=skyrim_ece_body_view();
     ++scope.scope.profile_generation; wire=(EceBodySliders){0};
     assert(!skyrim_ece_body_request(old,902,15));
@@ -176,6 +183,13 @@ int main(void) {
     assert(skyrim_ece_body_request(optional,1342,150));
     time_now+=100000000;body_edit(&cpu);run_frame();
     assert(skyrim_ece_body_result()==1 && fabsf(MF32(HEAD+0x7c)-9.f)<1e-5);
+    /* A complete zero and an omitted field must both leave the previous
+     * +9 world displacement behind on the very next unchanged skeleton. */
+    wire.extra.value[ece_body_extra_index(1342)]=0; ++wire_revision;
+    run_frame(); assert(MF32(HEAD+0x7c)==0.f);
+    wire=(EceBodySliders){0}; ++wire_revision;
+    MF32(HEAD+0x48)=.375f;
+    run_frame(); assert(MF32(HEAD+0x7c)==.75f && MF32(HEAD+0x48)==.375f);
     scale=1;
     /* A replaced beast head using a human CharGen source cannot acquire
      * the original Argonian/Khajiit fallback table. */

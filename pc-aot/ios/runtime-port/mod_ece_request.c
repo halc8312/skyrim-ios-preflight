@@ -146,7 +146,7 @@ SkyrimEceView skyrim_ece_request_snapshot(void) {
 bool skyrim_ece_request_select(const SkyrimEceView *seen, SkyrimEceWhen when,
                                const SkyrimEceChoice *choice, SkyrimEceView *selected) {
     enter();
-    if (!seen || !selected || !valid_choice(choice) || !view.enabled || view.quarantined ||
+    if (view.status==SKYRIM_ECE_VERTEX_SAVING || !seen || !selected || !valid_choice(choice) || !view.enabled || view.quarantined ||
         !same_scope(&seen->scope) || seen->menu_open != view.menu_open ||
         when != (view.menu_open ? SKYRIM_ECE_LIVE_MENU : SKYRIM_ECE_NEXT_OPEN)) return leave(false);
     if (pending()) {
@@ -273,7 +273,6 @@ bool skyrim_ece_request_report(const SkyrimEceOwner *o, uint64_t id, SkyrimEceRe
     if (!current(o, id)) return leave(false);
     if (event == SKYRIM_ECE_REPORT_VERTEX) {
         if (view.status != SKYRIM_ECE_DISPATCHED || !view.choice.preview_vertices) return leave(false);
-        view.vertex_preview = false;
         view.status = view.choice.save_vertices ? SKYRIM_ECE_VERTEX_SAVING : SKYRIM_ECE_VERTEX_PREVIEWED;
         return leave(true);
     }

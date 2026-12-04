@@ -436,7 +436,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 - (void)openNamedPreset {
     if (!self.detailsButton.enabled || !self.publish) return;
-    [self.navigationController pushViewController:skyrim_ece_named_preset_editor(self.source, self.publish) animated:YES];
+    [self.navigationController pushViewController:skyrim_ece_named_preset_editor(self.source,self.dataPath,self.reference,self.publish) animated:YES];
 }
 #endif
 - (void)applyDraft { [self finishEdit:YES]; }

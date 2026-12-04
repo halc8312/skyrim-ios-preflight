@@ -275,27 +275,9 @@ static EceExtraStatus check_outputs(const EceExtraInput *input, double *xyz, siz
     return ECE_EXTRA_OK;
 }
 
-/* Read every configured source, including the expression mesh. A shared
- * record name is ambiguous even when the other source uses a different
- * topology. Only the actual source of a selected displacement must share
- * the observed head's full, ordered triangle index stream. */
-EceExtraStatus ece_extra_named_part_bank(const EceExtraInput *input, unsigned sources, bool female,
-                                        unsigned vertices, EceNamedPair out[ECE_HUMAN_PAIRS]) {
-    if (!input || !out || (!vertices || vertices>ECE_EXTRA_VERTICES || !sources || sources>ECE_EXTRA_SOURCES) || !input->ini.bytes ||
-        !input->ini.length || input->ini.length>ECE_EXTRA_INI_LIMIT) return ECE_EXTRA_INVALID;
-    Pair pairs[ECE_HUMAN_PAIRS]={0};
-    unsigned count=0;
-    unsigned unknown[ECE_HUMAN_PAIRS]={0};
-    bool admitted[ECE_HUMAN_PAIRS]={0};
-    for (unsigned id=0;id<=4633;++id) {
-        EceHumanGroup group=ece_extra_human_group((int)id);
-        if (group>=ECE_HUMAN_STOCK) continue;
-        if (count==ECE_HUMAN_PAIRS) return ECE_EXTRA_LIMIT;
-        Pair *p=&pairs[count];
-        p->id=id; p->group=group;
-        admitted[count++]=settings(input->ini,id,group,female,&p->def)==ECE_EXTRA_OK;
-    }
-    if (count!=ECE_HUMAN_PAIRS) return ECE_EXTRA_NO_PAIR;
+static EceExtraStatus gather_named_records(const EceExtraInput *input,unsigned sources,unsigned vertices,
+                                          Pair *pairs,unsigned count,const unsigned *admitted,EceNamedPair *out) {
+    unsigned unknown[ECE_EXTRA_NAMED_MAX]={0};
     EceTriFile head={0};
     for (unsigned source=0;source<sources;++source) {
         EceExtraBytes file=input->head[source];
@@ -315,7 +297,7 @@ EceExtraStatus ece_extra_named_part_bank(const EceExtraInput *input, unsigned so
                 if (!admitted[i]) continue;
                 Pair *p=&pairs[i];
                 int side=equal(record.name,p->def.left)?0:equal(record.name,p->def.right)?1:-1;
-                if (side<0) continue;
+                if (side<0 || !(admitted[i] & (1u<<side))) continue;
                 if (!topology || p->side[side].triples) {
                     unknown[i] |= 1u << side;
                     continue;
@@ -329,7 +311,7 @@ EceExtraStatus ece_extra_named_part_bank(const EceExtraInput *input, unsigned so
         out[i]=(EceNamedPair){.id=p->id};
         memcpy(out[i].label,p->def.label,sizeof out[i].label);
         if (!admitted[i]) continue;
-        out[i].known_sides = 3u & ~unknown[i];
+        out[i].known_sides = admitted[i] & ~unknown[i];
         for (unsigned j=0;j<2;++j) {
             if (!(out[i].known_sides & (1u << j))) continue;
             out[i].triples[j]=p->side[j].triples;
@@ -337,6 +319,91 @@ EceExtraStatus ece_extra_named_part_bank(const EceExtraInput *input, unsigned so
         }
     }
     return ECE_EXTRA_OK;
+}
+
+/* Read every configured source, including the expression mesh. A shared
+ * record name is ambiguous even when the other source uses a different
+ * topology. Only the actual source of a selected displacement must share
+ * the observed head's full, ordered triangle index stream. */
+EceExtraStatus ece_extra_named_part_bank(const EceExtraInput *input, unsigned sources, bool female,
+                                        unsigned vertices, EceNamedPair out[ECE_HUMAN_PAIRS]) {
+    if (!input || !out || (!vertices || vertices>ECE_EXTRA_VERTICES || !sources || sources>ECE_EXTRA_SOURCES) || !input->ini.bytes ||
+        !input->ini.length || input->ini.length>ECE_EXTRA_INI_LIMIT) return ECE_EXTRA_INVALID;
+    Pair pairs[ECE_HUMAN_PAIRS]={0};
+    unsigned count=0;
+    unsigned admitted[ECE_HUMAN_PAIRS]={0};
+    for (unsigned id=0;id<=4633;++id) {
+        EceHumanGroup group=ece_extra_human_group((int)id);
+        if (group>=ECE_HUMAN_STOCK) continue;
+        if (count==ECE_HUMAN_PAIRS) return ECE_EXTRA_LIMIT;
+        Pair *p=&pairs[count];
+        p->id=id; p->group=group;
+        admitted[count++]=settings(input->ini,id,group,female,&p->def)==ECE_EXTRA_OK ? 3u : 0u;
+    }
+    if (count!=ECE_HUMAN_PAIRS) return ECE_EXTRA_NO_PAIR;
+    return gather_named_records(input,sources,vertices,pairs,count,admitted,out);
+}
+
+/* INI slider types 0/100/200 select female/male/both. The low two digits
+ * independently describe the operation (0 = continuous TRI morph). The
+ * profile verifier pins the INI and exactly the paths assigned to this part. */
+EceExtraStatus ece_extra_full_part_bank(const EceExtraInput *input,unsigned sources,bool female,unsigned vertices,
+                                       const unsigned *ids,unsigned count,EceNamedPair *out) {
+    if (!input || !out || !ids || !count || count>ECE_EXTRA_NAMED_MAX ||
+        !sources || sources>ECE_EXTRA_SOURCES || !vertices || vertices>ECE_EXTRA_VERTICES ||
+        !input->ini.bytes || !input->ini.length || input->ini.length>ECE_EXTRA_INI_LIMIT)
+        return ECE_EXTRA_INVALID;
+    if (memchr(input->ini.bytes,0,input->ini.length)) return ECE_EXTRA_MALFORMED;
+    Pair pairs[ECE_EXTRA_NAMED_MAX]={0};
+    unsigned admitted[ECE_EXTRA_NAMED_MAX]={0},family[ECE_EXTRA_NAMED_MAX]={0};
+    for (unsigned i=0;i<count;++i) {
+        if (!ids[i] || (i && ids[i]<=ids[i-1])) return ECE_EXTRA_INVALID;
+        pairs[i].id=ids[i];
+    }
+    const uint8_t *p=input->ini.bytes,*end=p+input->ini.length;
+    if (end-p>=3 && !memcmp(p,"\xEF\xBB\xBF",3)) p+=3;
+    while (p<end) {
+        const uint8_t *nl=memchr(p,'\n',(size_t)(end-p));
+        size_t n=(size_t)((nl ? nl : end)-p);
+        char scratch[1025];
+        if (n>=sizeof scratch) return ECE_EXTRA_LIMIT;
+        memcpy(scratch,p,n); scratch[n]=0;
+        p=nl ? nl+1 : end;
+        char *line=scratch;
+        char *label=field(&line,',');
+        unsigned id,type;
+        if (!*label || *label=='#' || *label==';' || *label=='[' || strchr(label,'=') ||
+            !number(field(&line,','),&id) || !number(field(&line,','),&type)) continue;
+        if (type!=200 && type!=(female ? 0u : 100u)) continue;
+        unsigned i=0;
+        while (i<count && ids[i]<id) ++i;
+        if (i==count || ids[i]!=id) continue;
+        char *side[2]={0};
+        side[0]=field(&line,',');
+        side[1]=field(&line,',');
+        if (strlen(label)>=ECE_EXTRA_NAME || !identifier(side[0],"") || !identifier(side[1],"") ||
+            line || equal(side[0],side[1])) return ECE_EXTRA_MALFORMED;
+        EceExtraInfo *def=&pairs[i].def;
+        if (!*def->label) {
+            strcpy(def->label,label);
+            strcpy(def->left,side[0]);
+            strcpy(def->right,side[1]);
+            admitted[i]=3;
+            family[i]=type;
+        } else {
+            /* LE 1.59 merges the later category bit into the first descriptor
+             * of the same ID, sex mask and label. The later descriptor is
+             * marked type 99 and skipped by signed-morph lookup. */
+            if (family[i]!=type || strcmp(def->label,label)) return ECE_EXTRA_AMBIGUOUS;
+        }
+    }
+    /* NoMorph explicitly denotes the zero vector, even if a different
+     * source includes a record with that spelling. */
+    for (unsigned i=0;i<count;++i) {
+        if (equal(pairs[i].def.left,"NoMorph")) pairs[i].def.left[0]=0;
+        if (equal(pairs[i].def.right,"NoMorph")) pairs[i].def.right[0]=0;
+    }
+    return gather_named_records(input,sources,vertices,pairs,count,admitted,out);
 }
 
 EceExtraStatus ece_extra_named_bank(const EceExtraInput *input,unsigned vertices,EceNamedPair out[ECE_HUMAN_PAIRS]) {

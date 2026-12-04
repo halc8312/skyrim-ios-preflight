@@ -201,15 +201,16 @@ bool skse_ece_quest_player(CPU *cpu, uint32_t *race_id, unsigned *sex, bool *pre
     return true;
 }
 
-bool skse_ece_quest_limited(CPU *cpu) {
+int skse_ece_quest_menu_mode(CPU *cpu) {
     uint32_t view = skse_menu_view("RaceSex Menu");
     uint32_t value = view ? gmalloc(16) : 0;
     if (!value) return false;
     memset(GPTR(value), 0, 16);
     skse_gfx_read(cpu, view, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance.bExCharGenLimitedMode", value);
-    bool limited = (M32(value + 4) & 0x8f) == 2 && M8(value + 8) != 0;
+    int mode=(M32(value+4)&0x8f)==2 ? (M8(value+8) ? 1:2) : 0;
     skse_gfx_clean(cpu, value);
     gfree(value);
-    return limited;
+    return mode;
 }
+bool skse_ece_quest_limited(CPU *cpu) { return skse_ece_quest_menu_mode(cpu)==1; }
 #endif

@@ -343,7 +343,8 @@ static const FileIdentity more_body_assignment={"CME_VanillaRaces.ini",2873,
     "6d43e6b4f2c87eb7b8b20710ef16f04aaf8ca3678eba25a734e90ea5c40179b4"};
 /* Extra files must not redirect an established assignment. Both official
  * SliderScale options double the bounds of types 0,2,3,5 in LE. */
-unsigned skyrim_ece_profile_body_scale(int data,bool (*digest)(const void *,size_t,uint8_t[32])) {
+unsigned skyrim_ece_profile_slider_options(int data,bool (*digest)(const void *,size_t,uint8_t[32]),unsigned *step) {
+    if(step) *step=1;
     static const FileIdentity scaled[]={
         {"SliderScale.ini",22,"5d882691c77d4d172f6263c97d73765ccc6a6cc5b47e70686cc1b01133e79f76"},
         {"SliderScale.ini",133,"9a1f4a196ff18e89dbdcacce63c57d3932aa954fc51d45144ddc280cf9be0aea"}};
@@ -368,9 +369,12 @@ unsigned skyrim_ece_profile_body_scale(int data,bool (*digest)(const void *,size
         uint8_t *bytes=NULL;
         SkyrimEceProfileStatus result=read_preview_file(data,folders,2,&scaled[i],digest,&bytes);
         free(bytes);
-        if(result==SKYRIM_ECE_PROFILE_MATCH) return 2;
+        if(result==SKYRIM_ECE_PROFILE_MATCH) {if(step) *step=i+1;return 2;}
     }
     return false;
+}
+unsigned skyrim_ece_profile_body_scale(int data,bool (*digest)(const void *,size_t,uint8_t[32])) {
+    return skyrim_ece_profile_slider_options(data,digest,NULL);
 }
 bool skyrim_ece_profile_beast_body(int data,bool (*digest)(const void *,size_t,uint8_t[32]),
                                    uint8_t **out,size_t *size) {

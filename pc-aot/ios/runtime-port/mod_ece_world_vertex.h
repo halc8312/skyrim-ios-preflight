@@ -24,36 +24,39 @@ static EceFod *find_fod_serial(uint64_t serial) {
 static void publish_pending_fods(void) {
     uint64_t newest=0;
     for (unsigned i=0;i<ECE_FOD_HISTORY;++i)
-        if (!fod[i].used && fod[i].serial>newest) newest=fod[i].serial;
+        if ((!fod[i].used || fod[i].serial==atomic_load(&sculpt_serial)) && fod[i].serial>newest) newest=fod[i].serial;
     atomic_store(&fresh_fods,newest);
 }
 
 static void clear_world_heads(void) {
     pthread_mutex_lock(&fod_lock);
     memset(fod,0,sizeof fod);
+    atomic_store(&sculpt_serial,0); atomic_store(&sculpt_seen_revision,0);
     atomic_store(&fresh_fods,0);
     atomic_store(&observed_heads,0);
     pthread_mutex_unlock(&fod_lock);
 }
 
+static EceFod *new_fod(uint32_t shape,uint32_t model,uint32_t extra,uint32_t positions) {
+    if (next_fod==UINT64_MAX || !shape || !model || !extra || !positions) return NULL;
+    EceFod *oldest=NULL;
+    for (unsigned i=0;i<ECE_FOD_HISTORY;++i) {
+        if (fod[i].player_owned) continue;
+        if (!oldest || fod[i].serial<oldest->serial) oldest=&fod[i];
+        if (!fod[i].serial) break;
+    }
+    if (oldest) {
+        *oldest=(EceFod){.serial=++next_fod,.shape=shape,.model=model,.extra=extra,.positions=positions};
+        atomic_store(&observed_heads,oldest->serial);
+    }
+    return oldest;
+}
 static void observe_fod(const SkyrimEceFodEvent *e,bool created) {
     if (!e || !e->extra) return;
     pthread_mutex_lock(&fod_lock);
     for (unsigned i=0;i<ECE_FOD_HISTORY;++i)
         if (fod[i].extra==e->extra) fod[i]=(EceFod){0};
-    if (created && next_fod!=UINT64_MAX && e->shape && e->model && e->positions) {
-        EceFod *oldest=NULL;
-        for (unsigned i=0;i<ECE_FOD_HISTORY;++i) {
-            if (fod[i].player_owned) continue;
-            if (!oldest || fod[i].serial<oldest->serial) oldest=&fod[i];
-            if (!fod[i].serial) break;
-        }
-        if (oldest) {
-            uint64_t n=++next_fod;
-            *oldest=(EceFod){.serial=n,.shape=e->shape,.model=e->model,.extra=e->extra,.positions=e->positions};
-            atomic_store(&observed_heads,n);
-        }
-    }
+    if (created) (void)new_fod(e->shape,e->model,e->extra,e->positions);
     publish_pending_fods();
     pthread_mutex_unlock(&fod_lock);
 }
@@ -62,37 +65,43 @@ static bool match_fod(EceFod f,uint32_t shape,uint32_t model,uint32_t extra,uint
     return f.serial && f.shape==shape && f.model==model && f.extra==extra && f.positions==pos;
 }
 
-static bool claim_menu_fod(void *ctx,uint32_t shape,uint32_t model,uint32_t extra,uint32_t pos) {
-    MenuVertex *request=ctx;
-    /* A loaded save can already have contributed its sculpt to this head.
-     * Never add a second absolute preset on top of it. Reserve an observed
-     * fresh instance before either world or menu performs the update. */
-    bool allowed=!skyrim_ece_quest_revision_hint();
+static uint64_t sculpt_birth(uint32_t shape,uint32_t model,uint32_t extra,uint32_t pos) {
     pthread_mutex_lock(&fod_lock);
+    uint64_t serial=0;
     for (unsigned i=0;i<ECE_FOD_HISTORY;++i) if (match_fod(fod[i],shape,model,extra,pos)) {
-        fod[i].player_owned=true;
-        allowed=!fod[i].used;
-        if (allowed) {
-            fod[i].used=true;
-            request->reserved=fod[i].serial;
-            publish_pending_fods();
-        }
+        serial=fod[i].serial;
         break;
     }
     pthread_mutex_unlock(&fod_lock);
-    return allowed;
+    return serial;
 }
-
+static bool claim_menu_fod(void *ctx,uint32_t shape,uint32_t model,uint32_t extra,uint32_t pos) {
+    MenuVertex *request=ctx;
+    pthread_mutex_lock(&fod_lock);
+    EceFod *f=NULL;
+    for (unsigned i=0;i<ECE_FOD_HISTORY;++i)
+        if (match_fod(fod[i],shape,model,extra,pos)) { f=&fod[i]; break; }
+    /* The menu may have been opened before the first observed constructor.
+     * A retained pristine owner with no saved sculpt can enroll this exact
+     * instance. Its actual lifecycle/destructor then governs subsequent use. */
+    if (!f && !skyrim_ece_quest_revision_hint()) f=new_fod(shape,model,extra,pos);
+    if (f && (!f->used || f->serial==atomic_load(&sculpt_serial))) {
+        f->used=true; f->player_owned=true; request->reserved=f->serial;
+        publish_pending_fods();
+    }
+    pthread_mutex_unlock(&fod_lock);
+    return request->reserved!=0;
+}
 static void release_unused_fod(uint64_t reserved) {
     if (!reserved) return;
     pthread_mutex_lock(&fod_lock);
     EceFod *f=find_fod_serial(reserved);
-    if (f) { f->used=false; publish_pending_fods(); }
+    if (f && f->serial!=atomic_load(&sculpt_serial)) { f->used=false; publish_pending_fods(); }
     pthread_mutex_unlock(&fod_lock);
 }
 
-/* A temporary menu edit also makes the original geometry ineligible for
- * full replay. A new FOD at the same address must have a new serial. */
+/* Record that this instance now has an absolute sculpt baseline. A new
+ * FOD at the same address must earn a new, stock-reported serial. */
 static void edited_fod(uint32_t shape,uint32_t model,uint32_t extra,uint32_t pos) {
     pthread_mutex_lock(&fod_lock);
     for (unsigned i=0;i<ECE_FOD_HISTORY;++i)
@@ -135,7 +144,9 @@ static bool claim_world_fod(void *ctx,uint32_t shape,uint32_t model,uint32_t ext
     if (w->reserved) return false;
     pthread_mutex_lock(&fod_lock);
     for (unsigned i=0;i<ECE_FOD_HISTORY;++i) {
-        if (fod[i].used || !match_fod(fod[i],shape,model,extra,pos)) continue;
+        if (!match_fod(fod[i],shape,model,extra,pos)) continue;
+        if (fod[i].used && (fod[i].serial!=atomic_load(&sculpt_serial) ||
+            atomic_load(&sculpt_seen_revision)==w->revision)) continue;
         fod[i].used=true;
         fod[i].player_owned=true;
         w->reserved=fod[i].serial;
@@ -151,6 +162,7 @@ static bool world_vertices(CPU *c,uint32_t root,const SkyrimEceVertexCommit *e) 
     uint64_t latest=atomic_load(&fresh_fods);
     if (!latest || !e || !e->apply || live.busy) return false;
     uint64_t hint=skyrim_ece_quest_revision_hint();
+    if (latest==atomic_load(&sculpt_serial) && hint==atomic_load(&sculpt_seen_revision)) return false;
     if (!hint || ece_nose_edit_must_discard()) return false;
     uint32_t player,loaded,published,face;
     if (!w32(0x1B2E8E4,0,&player) || player!=e->anchor.actor ||

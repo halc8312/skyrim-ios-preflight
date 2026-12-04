@@ -9,3 +9,6 @@
 bool skyrim_ece_named_part(unsigned group, bool female, SkyrimEcePart part, int data,
                            bool (*digest)(const void *,size_t,uint8_t[32]),
                            EceNamedPair out[ECE_NAMED_COUNT], void **storage);
+
+/* Bit 0 negative, bit 1 positive: this direction moves an assigned part. */
+unsigned skyrim_ece_named_sides(unsigned group,bool female,unsigned id);

@@ -14,9 +14,9 @@ bool skyrim_ece_live_notify(struct CPU *, enum SkyrimEceCommitEvent, uint32_t me
 
 /* Only the engine callback owning a single player-head construction or
  * confirmed menu visit may call. It guarantees the face and membership
- * stay live and supplies a fresh generation check. A rebuilt head accepts
- * the complete offset once. A reused head requires the caller to supply a
- * verified incremental edit. This function does not record or infer saves. */
+ * stay live and supplies a generation check. A preset identifies absolute
+ * coordinates relative to the tracked original head. Repeated changes use
+ * verified stock deltas and preserve unrelated authenticated channels. */
 typedef struct {
     uint32_t actor, base, face;
     void *context;

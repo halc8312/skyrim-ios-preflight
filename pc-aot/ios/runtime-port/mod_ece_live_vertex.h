@@ -5,7 +5,21 @@ static void edited_fod(uint32_t,uint32_t,uint32_t,uint32_t);
 static bool claim_menu_fod(void *,uint32_t,uint32_t,uint32_t,uint32_t);
 static void release_unused_fod(uint64_t);
 typedef struct { SkyrimEceVertexCommit op; uint64_t reserved; } MenuVertex;
-static _Atomic bool preview_used;
+/* The stock writer and the two edit paths share one scoped player head. */
+static atomic_flag face_edit_running=ATOMIC_FLAG_INIT;
+static atomic_uint_fast64_t sculpt_serial,sculpt_seen_revision;
+static uint64_t sculpt_birth(uint32_t,uint32_t,uint32_t,uint32_t);
+static void named_sculpt_done(uint64_t,const float *,const float *,unsigned);
+static struct { unsigned n;float baseline[3*996],after[3*996]; } sculpt_state;
+static void sculpt_named_done(uint64_t serial,const float *before,const float *after,unsigned n,
+                             const uint8_t *deltas,float scale) {
+    if (!serial || serial!=atomic_load(&sculpt_serial) || n!=sculpt_state.n ||
+        memcmp(sculpt_state.after,before,3*n*sizeof(float))) return;
+    for (unsigned j=0;j<3*n;++j)
+        sculpt_state.baseline[j]=(float)((double)sculpt_state.baseline[j]+(double)ece_tri_i16(deltas+2*j)*scale);
+    memcpy(sculpt_state.after,after,3*n*sizeof(float));
+}
+
 static _Thread_local EceGeometryLease vertex_geometry;
 
 typedef struct { uint32_t race,head; unsigned sex,n; } VertexIdentity;
@@ -129,6 +143,75 @@ static bool vertex_coordinates(EceGeometryLease *g, uint32_t pos,unsigned n,floa
     return ok;
 }
 
+/* Make the next representable bounded stock displacement toward an exact
+ * binary32 target. A correction is accepted only when its predicted and
+ * real game coordinates compare identically after the call. */
+static bool vertex_correction(const float *wanted,const float *actual,unsigned count,int16_t *delta,float *scale) {
+    double peak=0;
+    for (unsigned i=0;i<count;++i) {
+        if (!isfinite(wanted[i]) || !isfinite(actual[i])) return false;
+        peak=fmax(peak,fabs((double)wanted[i]-actual[i]));
+    }
+    if (!peak) return false;
+    int exponent;
+    (void)frexp(peak,&exponent);
+    if (exponent>15) return false;
+    *scale=ldexpf(1.f,exponent<-134?-149:exponent-15);
+    for (unsigned i=0;i<count;++i) {
+        double q=trunc(((double)wanted[i]-actual[i])/ *scale);
+        if (q < -32767 || q > 32767) return false;
+        delta[i]=(int16_t)q;
+    }
+    return true;
+}
+
+typedef struct {
+    CPU *cpu;
+    EceGeometryLease *geometry;
+    const SkyrimEceVertexLifetime *owner;
+    const SkyrimEceVertexTarget *target;
+    EceHeadPart part;
+    EceGeometryModel model;
+    uint64_t serial;
+    bool *unlock_failed;
+} SculptVisit;
+
+static bool sculpt_current(const SculptVisit *v) {
+    return v->owner->current(v->cpu,v->owner->context) && ece_geometry_current(v->geometry) &&
+        ece_tri_stock_current(v->cpu) &&
+        sculpt_birth(v->part.geometry,v->part.model_data,v->model.extra,v->model.extra_positions)==v->serial;
+}
+static bool move_sculpt(const SculptVisit *v,float *actual,const float *wanted,const EceVertexRecord *first,
+                        float *last_verified,bool *consumed) {
+    unsigned components=3*v->part.vertices;
+    size_t bytes=components*sizeof(float);
+    for (unsigned step=0;memcmp(actual,wanted,bytes);++step) {
+        int16_t correction[3*996];
+        const int16_t *delta;
+        float scale;
+        if (step>=21 || !sculpt_current(v)) return false;
+        if (first && !step) { delta=first->delta; scale=first->scale; }
+        else {
+            if (!vertex_correction(wanted,actual,components,correction,&scale)) return false;
+            delta=correction;
+        }
+        memcpy(last_verified,actual,bytes);
+        bool changed=false;
+        for (unsigned j=0;j<components;++j) {
+            float next=(float)((double)actual[j]+(double)delta[j]*scale);
+            changed |= actual[j]!=next;
+            actual[j]=next;
+        }
+        if (!changed) return false;
+        bool wrote=false;
+        bool ok=v->owner->apply(v->cpu,v->target,scale,delta,v->part.vertices,&wrote);
+        *consumed|=wrote;
+        if (!ok || !wrote || !sculpt_current(v) ||
+            !vertex_coordinates(v->geometry,v->model.extra_positions,v->part.vertices,actual,true,v->unlock_failed))
+            return false;
+    }
+    return sculpt_current(v);
+}
 static bool visit_vertices(CPU *c, EceGeometryLease *g, const EceVertexRecord *data,
                            const SkyrimEceVertexLifetime *owner, bool *consumed, bool *unlock_failed, uint32_t *held) {
     int head = -1;
@@ -150,33 +233,48 @@ static bool visit_vertices(CPU *c, EceGeometryLease *g, const EceVertexRecord *d
     uint32_t entry = *held = ece_tri_stock_lookup(c, p.tri_path, p.vertices);
     SkyrimEceVertexTarget t;
     if (!vertex_record(c,g,p,m,entry,owner,&t)) return false;
-    float expected[3 * 996];
-    if (!vertex_coordinates(g,m.extra_positions,p.vertices,expected,false,unlock_failed)) return false;
-    if (!data || data->vertices!=p.vertices || !isfinite(data->scale) ||
-        !data->scale || fabsf(data->scale)>1) return false;
-    bool changes = false;
-    for (unsigned i = 0; i < 3 * p.vertices; ++i) {
-        const float before = expected[i];
-        const double shift = (double)data->delta[i] * data->scale;
-        expected[i] = (float)((double)before + shift);
-        if (!isfinite(expected[i])) return false;
-        changes |= before != expected[i];
+    float before[3*996],actual[3*996],wanted[3*996];
+    unsigned components=3u*p.vertices;
+    size_t bytes=components*sizeof(float);
+    if (!vertex_coordinates(g,m.extra_positions,p.vertices,before,false,unlock_failed) ||
+        !data || data->vertices!=p.vertices || !isfinite(data->scale) || data->scale<=0 || data->scale>1 ||
+        !owner->current(c,owner->context) || !ece_geometry_current(g) || !ece_tri_stock_current(c) ||
+        !owner->claim_fod || !owner->claim_fod(owner->context,p.geometry,p.model_data,m.extra,m.extra_positions)) return false;
+    uint64_t serial=sculpt_birth(p.geometry,p.model_data,m.extra,m.extra_positions);
+    if (!serial) return false;
+    bool previous=serial==atomic_load(&sculpt_serial);
+    if (previous && (sculpt_state.n!=p.vertices || memcmp(sculpt_state.after,before,bytes))) return false;
+    const float *baseline=previous?sculpt_state.baseline:before;
+    for (unsigned j=0;j<components;++j) {
+        wanted[j]=(float)((double)baseline[j]+(double)data->delta[j]*data->scale);
+        if (!isfinite(wanted[j])) return false;
     }
-    if (!changes || !owner->current(c,owner->context) ||
-        !ece_geometry_current(g) || !ece_tri_stock_current(c)) return false;
-    if (owner->claim_fod && !owner->claim_fod(owner->context,p.geometry,p.model_data,m.extra,m.extra_positions))
+    memcpy(actual,before,bytes);
+    float last_verified[3*996];
+    memcpy(last_verified,before,bytes);
+    SculptVisit visit={c,g,owner,&t,p,m,serial,unlock_failed};
+    if (!move_sculpt(&visit,actual,wanted,previous?NULL:data,last_verified,consumed)) {
+        if (*consumed && !*unlock_failed && sculpt_current(&visit)) {
+            float observed[3*996];
+            if (vertex_coordinates(g,m.extra_positions,p.vertices,observed,false,unlock_failed) &&
+                (!memcmp(observed,before,bytes) || !memcmp(observed,actual,bytes) || !memcmp(observed,last_verified,bytes))) {
+                bool moved=false;
+                if (move_sculpt(&visit,observed,before,NULL,last_verified,&moved)) *consumed=false;
+            }
+        }
         return false;
-    if (!owner->current(c,owner->context)) return false;
-    bool applied=owner->apply(c,&t,data->scale,data->delta,p.vertices,consumed);
-    if (*consumed) edited_fod(p.geometry,p.model_data,m.extra,m.extra_positions);
-    if (!applied) return false;
-    bool ok=*consumed && owner->current(c,owner->context) &&
-        ece_geometry_current(g) && ece_tri_stock_current(c) &&
-        vertex_coordinates(g,m.extra_positions,p.vertices,expected,true,unlock_failed);
-    return ok;
+    }
+    if (!previous) memcpy(sculpt_state.baseline,before,bytes);
+    sculpt_state.n=p.vertices;
+    memcpy(sculpt_state.after,wanted,bytes);
+    atomic_store(&sculpt_serial,serial);
+    atomic_store(&sculpt_seen_revision,skyrim_ece_quest_revision_hint());
+    named_sculpt_done(serial,before,wanted,p.vertices);
+    edited_fod(p.geometry,p.model_data,m.extra,m.extra_positions);
+    return true;
 }
 
-SkyrimEceVertexResult skyrim_ece_live_apply_fresh_vertices(CPU *c,const SkyrimEceVertexLifetime *owner,
+static SkyrimEceVertexResult apply_owned_vertices(CPU *c,const SkyrimEceVertexLifetime *owner,
                                                            const EceVertexRecord *data) {
     if (!launch.enabled || !c || rt_current_cpu()!=c || !owner || !owner->apply || !owner->current ||
         (!data || !(data->scale>0 && data->scale<=1)) ||
@@ -215,6 +313,14 @@ SkyrimEceVertexResult skyrim_ece_live_apply_fresh_vertices(CPU *c,const SkyrimEc
     return consumed ? SKYRIM_ECE_VERTEX_UNCERTAIN : SKYRIM_ECE_VERTEX_REJECTED;
 }
 
+SkyrimEceVertexResult skyrim_ece_live_apply_fresh_vertices(CPU *c,const SkyrimEceVertexLifetime *owner,
+                                                           const EceVertexRecord *record) {
+    if (atomic_flag_test_and_set(&face_edit_running)) return SKYRIM_ECE_VERTEX_REJECTED;
+    SkyrimEceVertexResult result=apply_owned_vertices(c,owner,record);
+    atomic_flag_clear(&face_edit_running);
+    return result;
+}
+
 static bool confirmed_vertex(CPU *c, const void *ctx) {
     const MenuVertex *request=ctx;
     return check_frame(c,live.owner.menu,&request->op.anchor);
@@ -228,8 +334,8 @@ static bool preview_vertices(CPU *c, const SkyrimEceVertexCommit *op) {
     int err = choice.kind == SKYRIM_ECE_IMPORTED
         ? skyrim_mod_read_ece_slot(launch.profile_fd, choice.index, &bytes, &n)
         : skyrim_mod_read_ece_bundled(launch.data_fd, choice.index, &bytes, &n);
-    bool ready = !err && !preview_used && choice.preview_vertices && op->apply && verify_choice(bytes,n,&choice) &&
-        ece_slot_vertices((const char *)bytes,n,&vertices) == ECE_VERTEX_OK && vertices.nonzero &&
+    bool ready = !err && choice.preview_vertices && op->apply && verify_choice(bytes,n,&choice) &&
+        ece_slot_vertices((const char *)bytes,n,&vertices) == ECE_VERTEX_OK &&
         ece_vertex_record_encode(&vertices,live.claimed.player_female ? ECE_VERTEX_MODEL_FEMALE : ECE_VERTEX_MODEL_MALE,&record) == ECE_VERTEX_OK;
     free(bytes);
     if (!ready || !identify(c)) return report(SKYRIM_ECE_REPORT_REFUSED);
@@ -238,10 +344,6 @@ static bool preview_vertices(CPU *c, const SkyrimEceVertexCommit *op) {
     const SkyrimEceVertexLifetime owner={live.owner.actor,live.owner.base,live.target.face,&call,confirmed_vertex,op->apply,claim_menu_fod};
     SkyrimEceVertexResult result=skyrim_ece_live_apply_fresh_vertices(c,&owner,&record);
     if (result==SKYRIM_ECE_VERTEX_REJECTED) release_unused_fod(call.reserved);
-    if (result!=SKYRIM_ECE_VERTEX_REJECTED) {
-        preview_used=true;
-        skyrim_ece_request_vertex_available(&live.owner,false);
-    }
     switch (result) {
         case SKYRIM_ECE_VERTEX_VERIFIED:
             if (!report(SKYRIM_ECE_REPORT_VERTEX)) return false;

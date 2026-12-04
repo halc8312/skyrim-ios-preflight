@@ -95,6 +95,12 @@ class EceLiveTests(unittest.TestCase):
                         dest=root/"Data"/relative
                         dest.parent.mkdir(parents=True,exist_ok=True)
                         shutil.copyfile(source,dest)
+                    if case=="world_named_step":
+                        (root/"Data"/RACE.parent/"SliderScale.ini").write_bytes(Path(os.environ["SKYRIM_TEST_ECE_SCALE_AND_STEP"]).read_bytes())
+                    if case=="world_named_bad_option":
+                        (root/"Data"/RACE.parent/"SliderScale.ini").write_bytes(b"sliderScale=2\n")
+                    if case in ("world_named_x2","world_named_limited"):
+                        (root/"Data"/RACE.parent/"SliderScale.ini").write_bytes(b"#\r\n\r\nsliderScale=2\r\n\r\n")
                     def oracle(tripath,positive_name,negative_name):
                         tri=tripath.read_bytes()
                         h=struct.unpack_from("<8s14I",tri)
@@ -112,11 +118,22 @@ class EceLiveTests(unittest.TestCase):
                         right,up=found[positive_name]
                         left,down=(0.,[0]*n) if negative_name is None else found[negative_name]
                         positive=[f32(x*f32(right*.5)) for x in up]
-                        negative=[f32(f32(y-x*f32(right*.5))+z*f32(left*.5)) for x,y,z in zip(up,positive,down)]
+                        negative=[f32(f32(y-x*f32(right*.5))+z*f32(left*(1.5 if case in ("world_named_x2","world_named_step") else .5))) for x,y,z in zip(up,positive,down)]
                         return tri,struct.pack(f"<{n*2}f",*positive,*negative)
                     tri,expected=oracle(root/"Data"/COMMON/("RANs_HeadMale.tri" if male else "CME_HeadFemale.tri"),
                         "rans_foreheadforward" if male else "cme_nosedownward","rans_foreheadback" if male else "cme_noseupward")
                     (root/"named-expected").write_bytes(expected)
+                    if "eye" in case:
+                        (root/"named-expected").write_bytes(bytes(2*996*3*4))
+                        names=("eyesfemalechargen.tri","baseEyesFemale.tri","CME_EyesFemale.tri",
+                            "ECEEyesFemale.tri","RANs_EyesFemale.tri","eyesfemale.tri")
+                        for j,name in enumerate(names):
+                            source=next(p for p in inputs.rglob("*.tri") if p.name.lower()==name.lower())
+                            dest=root/"Data"/(COMMON if j else FACE.parent)/name
+                            dest.parent.mkdir(parents=True,exist_ok=True)
+                            shutil.copyfile(source,dest)
+                        _,eyes=oracle(root/"Data"/COMMON/"CME_EyesFemale.tri","cme_eyeballbig","cme_eyeballsmall")
+                        (root/"mouth-expected").write_bytes(eyes)
                     if "multipart" in case:
                         names=("mouthhumanfchargen.tri","baseMouthhumanFemale.tri","CME_MouthhumanFemale.tri",
                             "ECEMouthhumanFemale.tri","RANs_MouthhumanFemale.tri","mouthhumanf.tri")
@@ -165,6 +182,9 @@ class EceLiveTests(unittest.TestCase):
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(source, dest)
                 imported.write_bytes(preset)
+                if case=="face_vertex":
+                    imported.with_name("_2_commonTriRaces.slot").write_bytes(
+                        preset.replace(b"-10000, 16678783",b"-10000, 11632511"))
                 bundled.write_bytes(SLOT.replace(b"0.75", b"0.750"))
                 chosen = bundled if case == "bundled" else imported
                 digest = hashlib.sha256(chosen.read_bytes()).hexdigest()
@@ -225,13 +245,18 @@ class EceLiveTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("SKYRIM_TEST_ECE_DEFAULT_DATA"), "owner's six original ECE 1.59 TRIs required")
     def test_named_morphs_preserve_authoritative_quest_and_live_fod(self):
-        self.run_cases("world","world_named world_named_elf world_named_orc world_named_male world_named_elf_male world_named_orc_male world_named_multipart world_named_multipart_tampered world_named_multipart_rollback world_named_bad_source")
+        self.run_cases("world","world_named world_named_x2 world_named_limited world_named_bad_option world_named_elf world_named_orc world_named_male world_named_elf_male world_named_orc_male world_named_multipart world_named_multipart_tampered world_named_multipart_rollback world_named_eye world_named_eye_missing world_named_bad_source")
+
+    @unittest.skipUnless(os.getenv("SKYRIM_TEST_ECE_DEFAULT_DATA") and os.getenv("SKYRIM_TEST_ECE_SCALE_AND_STEP"),
+                         "owned More SliderMax and Step x2 setting required")
+    def test_full_menu_authentic_step_and_width(self):
+        self.run_cases("world","world_named_step")
 
     def test_vertex_save_requires_quest_readback_in_same_scope(self):
         self.run_cases("vertex", "face_vertex_save face_vertex_save_reset face_vertex_save_other_player")
 
     def test_scoped_vertex_preview(self):
-        self.run_cases("vertex", "face_vertex face_vertex_wrong_record face_vertex_no_write")
+        self.run_cases("vertex", "face_vertex face_vertex_wrong_record face_vertex_no_write face_vertex_failed_after_write face_vertex_cannot_verify")
 
     def test_partial_face_stops_remaining_sliders(self):
         self.run_cases("discard", "face_partial")

@@ -297,7 +297,7 @@ def project(work, sdl_prefix, archive_prefix):
     if ece_enabled:
         if not classic_enabled:
             raise SystemExit("SKYRIM_TEST_ECE_TRIAL_UI requires the Classic ece-presets fixture")
-        app_sources.append(ECE_SOURCE / "ece_quest_face.c")
+        app_sources.extend((ECE_SOURCE / "ece_quest_face.c", ECE_SOURCE / "ece_extra_preview.c","mod_ece_named_parts.c"))
         app_sources.extend(("mod_ece_request.c", "mod_ece_trial.c", "mod_ece_shortcut.c", "mod_ece_named_editor.m"))
         # PcGuestModHooksABI.h uses pointer types. No generated guest
         # headers, executable, layout or function table belongs here.
@@ -615,7 +615,7 @@ if __name__ == "__main__":
             assert {p.name for p in (folder / "CME_save").iterdir()} == {p.name for p in source.iterdir()} | {edited.name, from_save.name, named.name}
             original = (source / "_1_commonTriRaces.slot").read_bytes()
             assert original.count(b"51, 0.00000") == 1
-            assert named.read_bytes() == original.replace(b"51, 0.00000", b"51, 0.01")
+            assert named.read_bytes() == original.replace(b"51, 0.00000", b"51, 0.10")
             verify_edited_ece_slot(source / "_1_commonTriRaces.slot", edited)
             verify_ece_slot_from_authored_save(from_save)
             copied = base / "Profiles" / copy["id"]

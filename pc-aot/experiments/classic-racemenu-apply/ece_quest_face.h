@@ -19,8 +19,9 @@ typedef struct {
     uint16_t present, unsupported;
     float delta[ECE_BODY_SLOTS];
 } EceBodySliders;
-enum { ECE_NAMED_COUNT = 67 };
+enum { ECE_NAMED_COUNT = 106 };
 typedef struct {
+    bool limited;
     float value[ECE_NAMED_COUNT];
     uint8_t state[ECE_NAMED_COUNT]; /* 0 absent, 1 supported, 2 ambiguous or out of range. */
 } EceNamedSliders;
@@ -44,6 +45,8 @@ EceVertexStatus ece_quest_face_replace_body_scaled(const char *data,size_t lengt
                                                   unsigned factor,char **out,size_t *out_size);
 EceVertexStatus ece_quest_face_replace_body(const char *data, size_t length, unsigned id, int hundredths,
                                            char **output, size_t *output_length);
+EceVertexStatus ece_quest_face_replace_named_scaled(const char *data,size_t length,unsigned id,int hundredths,
+                                                   unsigned factor,char **output,size_t *output_length);
 EceVertexStatus ece_quest_face_replace_named(const char *data, size_t length, unsigned id, int hundredths,
                                             char **output, size_t *output_length);
 

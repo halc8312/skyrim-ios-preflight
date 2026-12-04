@@ -52,11 +52,18 @@ bool skyrim_ece_quest_accept_if(const SkyrimVmScope *scope, uint32_t race, unsig
     if (current && !current(serial)) { skyrim_vm_commit_end(); return false; }
     bool same_owner = saved.scope.epoch == scope->epoch && saved.scope.registry == scope->registry &&
                       saved.race == race && saved.sex == sex;
+    /* Clearing the original ECE sculpt removes all vertex rows. A previously
+     * authenticated owner must also clear the existing displayed head. A fresh
+     * VM with no record still has nothing to replay. */
+    if (same_owner && !record.vertices && saved.record.vertices) {
+        record.vertices=saved.record.vertices;
+        record.scale=1.f;
+    }
     bool vertex_changed = !same_owner || memcmp(&saved.record, &record, sizeof record) != 0;
     bool body_changed = !same_owner || memcmp(&saved.body.extra,&face.body.extra,sizeof face.body.extra) || saved.body.present != face.body.present ||
                         saved.body.unsupported != face.body.unsupported ||
                         memcmp(saved.body.delta, face.body.delta, sizeof face.body.delta) != 0;
-    bool named_changed = !same_owner || memcmp(saved.named.state,face.named.state,sizeof face.named.state) ||
+    bool named_changed = !same_owner || saved.named.limited!=face.named.limited || memcmp(saved.named.state,face.named.state,sizeof face.named.state) ||
                          memcmp(saved.named.value,face.named.value,sizeof face.named.value);
     bool accepted = (!named_changed || saved.named_revision < UINT64_MAX) &&
                     (!vertex_changed || saved.revision < UINT64_MAX) &&
@@ -70,7 +77,7 @@ bool skyrim_ece_quest_accept_if(const SkyrimVmScope *scope, uint32_t race, unsig
             saved.named=face.named;
             bool active=same_owner && atomic_load_explicit(&named_hint,memory_order_relaxed)!=0;
             for (unsigned i=0;i<ECE_NAMED_COUNT;++i)
-                if (face.named.state[i]==1) {active=true;break;}
+                if (face.named.state[i]==1 && face.named.value[i]!=0.f) {active=true;break;}
             atomic_store_explicit(&named_hint,active?saved.named_revision:0,memory_order_release);
         }
         if (vertex_changed) {

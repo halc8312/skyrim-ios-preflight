@@ -29,6 +29,8 @@ typedef struct { uint32_t r[8]; } CPU;
 typedef void (*ShimFn)(CPU *);
 uint32_t *fixture_word(uint32_t address);
 void *fixture_span(uint32_t address);
+/* Match the guest address ceiling of the pinned runtime; actual accesses use fixture_word. */
+#define GUEST_VA_END UINT32_C(0xe0000000)
 #define M32(address) (*fixture_word(address))
 #define GPTR(address) (fixture_span(address))
 #define GSTR(address) ((const char *)fixture_span(address))
@@ -149,30 +151,33 @@ class ClassicInt0StagingTests(unittest.TestCase):
                            env={**os.environ, "LB_SKSE_SELFTEST": "0", "LB_SKSE_SKYUI_PROBE": "0"})
 
     def test_stage_preserves_vendor_and_upgrades_the_release_logging_overlay(self):
-        from unittest.mock import patch
-
-        originals = [(self.vendor / "runtime" / name).read_bytes() for name in self.files]
-        target = self.stage / "skse_compat.c"
-        with patch.object(classic, "adapt_dll_only", lambda text: text):
-            self.assertEqual(classic.prepare(self.vendor, self.stage), len(self.files))
-        previous = target.read_text(encoding="utf-8")
-        self.assertEqual(classic.prepare(self.vendor, self.stage), 1)
+        name = "skse_compat.c"
+        originals = [(self.vendor / "runtime" / file).read_bytes() for file in self.files]
+        target = self.stage / name
+        vendor_text = target.read_text(encoding="utf-8")
+        ini = classic.adapt_ini(name, vendor_text)
+        queries = classic.adapt_mod_queries(name, ini)
+        release = classic.adapt_skyui_release_log(classic.adapt_skyui_selftest(queries))
+        int0 = classic.adapt_int0_probe(release)
+        values = classic.adapt_values_probe(int0)
+        previous = classic.adapt_vm_epoch(values)
+        self.assertEqual(classic.prepare(self.vendor, self.stage), len(self.files))
         source = target.read_text(encoding="utf-8")
         self.assertIn("if (pc_guest_classic_dll_only) count = 0;", source)
         self.assertLess(source.index("gfree(name);gfree(cls);"), source.index("int0_publish(c, registry, has);"))
         self.assertIn('fprintf(stderr, "IOS_CLASSIC_RELEASE value=%u', source)
         self.assertIn('fprintf(stderr, "IOS_CLASSIC_VM registered=%u', source)
         self.assertEqual(classic.prepare(self.vendor, self.stage), 0)
-        int0_only = previous.replace('#include "classic_papyrus_values.c.in"\n', "").replace(
-            "    classic_values_publish(c, registry, has);\n", "")
-        target.write_text(int0_only, encoding="utf-8")
-        self.assertEqual(classic.prepare(self.vendor, self.stage), 1)
-        old_stage = int0_only.replace(
-            '#ifdef SKYRIM_IOS_CLASSIC_INT0_PROBE\n#include "classic_papyrus_int0.c.in"\n#endif\n\n', ""
-        ).replace('#ifdef SKYRIM_IOS_CLASSIC_INT0_PROBE\n    int0_publish(c, registry, has);\n#endif\n', "")
-        target.write_text(old_stage, encoding="utf-8")
-        self.assertEqual(classic.prepare(self.vendor, self.stage), 1)
-        self.assertEqual(target.read_text(encoding="utf-8"), source)
+        # Stage the actual pre-DLL and pre-probe overlays, including the variants
+        # that already carried VM epoch notification. Later ECE changes are absent.
+        stages = {"release": release, "int0": int0, "values": values,
+                  "release_epoch": classic.adapt_vm_epoch(release), "int0_epoch": classic.adapt_vm_epoch(int0),
+                  "values_epoch": previous, "dll": classic.adapt_dll_only(previous)}
+        for stage, old_stage in stages.items():
+            with self.subTest(previous_stage=stage):
+                target.write_text(old_stage, encoding="utf-8")
+                self.assertEqual(classic.prepare(self.vendor, self.stage), 1)
+                self.assertEqual(target.read_text(encoding="utf-8"), source)
         self.assertEqual([(self.vendor / "runtime" / name).read_bytes() for name in self.files], originals)
 
     @unittest.skipUnless(os.name == "posix", "needs a POSIX C compiler and local Classic headers")

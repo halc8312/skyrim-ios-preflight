@@ -3,7 +3,13 @@
  * records for each verified pair, not seven complete TRI/INI files. */
 #include "mod_ece_named_parts.h"
 static pthread_mutex_t bank_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct { bool checked,ready; unsigned group; void *storage; EceNamedPair pairs[ECE_NAMED_COUNT]; } NamedBank;
+typedef struct {
+    bool checked,ready;
+    unsigned group;
+    uint8_t sides[ECE_NAMED_COUNT];
+    void *storage;
+    EceNamedPair pairs[ECE_NAMED_COUNT];
+} NamedBank;
 static NamedBank banks[3][2];
 static NamedBank *named_bank(uint32_t race,unsigned sex) {
     if (sex>1 || !skyrim_ece_race_head(race,sex!=0)) return NULL;
@@ -22,8 +28,8 @@ static NamedBank *named_bank(uint32_t race,unsigned sex) {
         if (skyrim_ece_named_part(group,sex!=0,head,launch.data_fd,launch.hash,bank->pairs,&bank->storage)) {
             for (unsigned i=0;i<ECE_NAMED_COUNT;++i) {
                 EceNamedPair *p=&bank->pairs[i];
-                if (p->known_sides!=3 || !p->triples[0] || !p->triples[1]) p->triples[0]=p->triples[1]=NULL;
-                else bank->ready=true;
+                bank->sides[i]=p->known_sides & skyrim_ece_named_sides(group,sex!=0,p->id);
+                if (bank->sides[i]) bank->ready=true;
             }
         }
     }
@@ -35,6 +41,28 @@ static NamedBank *named_bank(uint32_t race,unsigned sex) {
 static bool named_menu(SkyrimEceView v) {
     return v.enabled && v.menu_open && !v.quarantined && skyrim_ece_race_head(v.player_race,v.player_female);
 }
+/* Only the retained character-creation tick reads Scaleform. UIKit gets an
+ * immutable answer for the same menu generation. A missing property can be
+ * transient while the original panel loads. */
+extern int skse_ece_quest_menu_mode(CPU *);
+static _Atomic uint64_t named_full_menu;
+static void observe_named_mode(CPU *cpu,SkyrimEceView v) {
+    static _Thread_local uint64_t last_generation;
+    static _Thread_local unsigned retry;
+    if(launch.named_scale!=2 || !v.menu_open || !v.scope.menu_generation) return;
+    if(last_generation!=v.scope.menu_generation) {
+        last_generation=v.scope.menu_generation;
+        retry=0;
+    }
+    if(retry) { --retry; return; }
+    int mode=skse_ece_quest_menu_mode(cpu);
+    atomic_store(&named_full_menu,mode==2 ? v.scope.menu_generation : 0);
+    retry=mode?59:9;
+}
+static unsigned named_range(SkyrimEceView v) {
+    return launch.named_scale==2 && v.menu_open && v.scope.menu_generation &&
+        atomic_load(&named_full_menu)==v.scope.menu_generation ? 2u : 1u;
+}
 bool skyrim_ece_named_list(uint32_t race,unsigned sex,SkyrimEceNamedControls *out) {
     SkyrimEceView v=skyrim_ece_request_snapshot();
     SkyrimVmScope vm;
@@ -45,9 +73,14 @@ bool skyrim_ece_named_list(uint32_t race,unsigned sex,SkyrimEceNamedControls *ou
     EceNamedSliders values={0};
     uint64_t revision;
     (void)skyrim_ece_quest_named_current(race,sex,&revision,&values);
+    unsigned factor=values.limited ? 1 : named_range(v);
+    out->limit=(int)factor*100;
+    out->step=factor==2 && launch.named_step==2 ? 5 : 10;
     for (unsigned i=0;i<ECE_NAMED_COUNT;++i) {
         out->rows[i]=(SkyrimEceNamedControl){.id=bank->pairs[i].id,
-            .hundredths=(int)lroundf(100.f*values.value[i]),.editable=values.state[i]!=2 && bank->pairs[i].triples[0]};
+            .hundredths=(int)lroundf(100.f*values.value[i]),.sides=bank->sides[i],
+            .recorded=values.state[i]==1,.editable=values.state[i]!=2 && fabsf(values.value[i])<=factor && bank->sides[i]!=0 &&
+                (!values.value[i] || (bank->sides[i]&(values.value[i]<0 ? 1u : 2u)))};
         memcpy(out->rows[i].label,bank->pairs[i].label,sizeof out->rows[i].label);
     }
     return true;
@@ -72,15 +105,18 @@ bool skyrim_ece_named_request(const SkyrimEceView *seen,unsigned id,int hundredt
     SkyrimEceView v=skyrim_ece_request_snapshot();
     SkyrimVmScope vm;
     uint64_t now=vertex_clock();
-    if (!seen || i<0 || hundredths>100 || hundredths< -100 || !named_menu(v) ||
+    int limit=(int)named_range(v)*100;
+    if (!seen || i<0 || hundredths>limit || hundredths< -limit || !named_menu(v) ||
         !named_menu(*seen) || !now || seen->scope.profile_generation!=v.scope.profile_generation ||
         seen->scope.menu_generation!=v.scope.menu_generation || seen->player_race!=v.player_race || seen->player_female!=v.player_female || !skyrim_vm_scope_current(&vm))
         return false;
     NamedBank *bank=named_bank(v.player_race,v.player_female);
-    if (!bank || !bank->pairs[i].triples[0]) return false;
+    if (!bank || !bank->sides[i] || (hundredths && !(bank->sides[i] & (hundredths<0 ? 1u : 2u)))) return false;
     EceNamedSliders current={0};
     uint64_t revision;
-    if (skyrim_ece_quest_named_current(v.player_race,v.player_female,&revision,&current) && current.state[i]==2) return false;
+    if (skyrim_ece_quest_named_current(v.player_race,v.player_female,&revision,&current) &&
+        (current.state[i]==2 || fabsf(current.value[i])*100.f > (float)limit+0.0001f ||
+         (current.limited && (hundredths>100 || hundredths< -100)))) return false;
     pthread_mutex_lock(&named_lock);
     bool available=next_named<UINT64_MAX && atomic_load(&named_status)!=SKYRIM_ECE_NAMED_QUEUED;
     if (available) {
@@ -119,7 +155,10 @@ static bool poll_named_save(CPU *cpu) {
         skyrim_vm_scope_current(&vm) && vm.epoch==request.vm.epoch && vm.registry==request.vm.registry &&
         w32(0x1B2E8E4,0,&p) && w32(p,0x24,&b) && vertex_identity(p,b,&identity) &&
         identity.race==request.race && identity.sex==request.female && v.player_race==request.race && v.player_female==request.female;
-    bool saved=valid && skyrim_ece_quest_edit_named(cpu,request.id,request.value);
+    bool wide=valid && named_range(v)==2 && skse_ece_quest_menu_mode(cpu)==2;
+    if(request.value>100 || request.value< -100) valid=valid && wide;
+    bool saved=valid && (wide ? skyrim_ece_quest_edit_named_scaled(cpu,request.id,request.value) :
+                                 skyrim_ece_quest_edit_named(cpu,request.id,request.value));
     if (!valid || saved) {
         pthread_mutex_lock(&named_lock);
         bool same=named_save.ticket==request.ticket && atomic_load(&named_status)==SKYRIM_ECE_NAMED_QUEUED;
@@ -145,6 +184,7 @@ typedef struct {
     VertexIdentity identity;
     NamedBank *bank;
     EceNamedSliders wanted;
+    bool displayed[ECE_NAMED_COUNT];
     bool done;
 } NamedWorld;
 
@@ -165,7 +205,7 @@ static void acknowledge_named(const NamedWorld *w) {
     if (!skyrim_vm_scope_current(&vm)) return;
     pthread_mutex_lock(&named_lock);
     int i=ece_named_index(named_save.id);
-    if (atomic_load(&named_status)==SKYRIM_ECE_NAMED_SAVED && i>=0 && vm.epoch==named_save.vm.epoch &&
+    if (atomic_load(&named_status)==SKYRIM_ECE_NAMED_SAVED && i>=0 && w->displayed[i] && vm.epoch==named_save.vm.epoch &&
         vm.registry==named_save.vm.registry && w->identity.race==named_save.race && w->identity.sex==named_save.female && w->wanted.state[i]==1 &&
         fabsf(w->wanted.value[i]-(float)named_save.value/100.f)<0.000001f)
         atomic_store(&named_status,SKYRIM_ECE_NAMED_APPLIED);
@@ -192,13 +232,16 @@ static bool world_named(CPU *cpu,uint32_t root,const SkyrimEceVertexCommit *op) 
     named_shape.skip=29;
     if (!skyrim_ece_quest_named_current(w.identity.race,w.identity.sex,&w.revision,&w.wanted) ||
         w.revision!=revision || !(w.bank=named_bank(w.identity.race,w.identity.sex))) goto done;
+    unsigned limit=w.wanted.limited ? 1 : launch.named_scale;
+    for(unsigned i=0;i<ECE_NAMED_COUNT;++i)
+        if(w.wanted.state[i]==1 && fabsf(w.wanted.value[i])>limit) w.wanted.state[i]=2;
     SkyrimEceVertexResult result=named_scene(cpu,&w,op);
     if (result==SKYRIM_ECE_VERTEX_VERIFIED) {
         named_shape.skip=0;
         applied=true;
     } else if (w.done && named_current(cpu,&w)) {
         acknowledge_named(&w);
-        named_shape.skip=UINT_MAX;
+        named_shape.skip=atomic_load(&named_status)==SKYRIM_ECE_NAMED_SAVED ? 29 : UINT_MAX;
     } else if (result==SKYRIM_ECE_VERTEX_UNCERTAIN) (void)ece_nose_edit_discard();
 done:
     atomic_flag_clear(&named_rendering);

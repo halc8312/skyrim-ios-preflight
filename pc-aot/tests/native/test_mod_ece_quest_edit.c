@@ -20,6 +20,7 @@ bool skse_ece_quest_player(CPU *c, uint32_t *id, unsigned *s, bool *n) {
     assert(c == &cpu);
     *id = race; *s = sex; *n = nose33; return true;
 }
+int skse_ece_quest_menu_mode(CPU *c) { assert(c == &cpu); return limited?1:2; }
 bool skse_ece_quest_limited(CPU *c) { assert(c == &cpu); return limited; }
 bool skse_ece_quest_read(CPU *c, uint32_t registry, char *out, size_t *n) {
     assert(c == &cpu && registry == 0x112200);
@@ -37,6 +38,28 @@ static void load(const char *record) {
 }
 int main(void) {
     skyrim_vm_epoch_registered(0x112200);
+    SkyrimVmScope scope;
+    assert(skyrim_vm_scope_current(&scope));
+    const char *neutral="version,2,51,0";
+    const char *changed="version,2,51,0.25";
+    assert(skyrim_ece_quest_accept_wire(&scope,race,sex,neutral,strlen(neutral)));
+    assert(!skyrim_ece_quest_named_revision_hint());
+    assert(skyrim_ece_quest_accept_wire(&scope,race,sex,changed,strlen(changed)));
+    uint64_t moved=skyrim_ece_quest_named_revision_hint();
+    assert(moved);
+    assert(skyrim_ece_quest_accept_wire(&scope,race,sex,neutral,strlen(neutral)));
+    assert(skyrim_ece_quest_named_revision_hint()>moved);
+    load("version,2,51,1.75,77,2e-2");
+    assert(!skyrim_ece_quest_edit_named(&cpu,51,50) && sends==0);
+    assert(!skyrim_ece_quest_edit_named_scaled(&cpu,51,-150) && sends==1);
+    assert(strstr(queued,"51,-1.50") && strstr(queued,"77,2e-2"));
+    strcpy(original,queued);
+    assert(skyrim_ece_quest_edit_named_scaled(&cpu,51,-150));
+    load("version,2,51,0.25,99998,0");
+    assert(!skyrim_ece_quest_edit_named_scaled(&cpu,51,150) && sends==0);
+    load("version,2,51,0.25");
+    limited=true;
+    assert(!skyrim_ece_quest_edit_named_scaled(&cpu,51,150) && sends==0);
     load("version,2,12,0.3,77,2e-2");
     assert(!skyrim_ece_quest_edit_hair(&cpu, 255) && sends == 1);
     assert(!skyrim_ece_quest_edit_hair(&cpu, 255) && sends == 1);

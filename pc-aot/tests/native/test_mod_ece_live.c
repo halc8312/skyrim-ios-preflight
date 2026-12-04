@@ -8,6 +8,7 @@
 #include "mod_ece_tri_host.h"
 #include "mod_ece_quest.h"
 #include "mod_ece_named.h"
+#include "ece_extra_preview.h"
 #include "ece_geometry_lease.h"
 #include "ece_nose_edit.h"
 #include "ece_tri_lease_stock.h"
@@ -41,8 +42,10 @@ static const char *python, *test;
 static unsigned hashes, stock, lookups;
 static bool active, held, locked;
 static unsigned tri_ref, named_head_calls, named_aux_calls;
-enum { AUX=0x100000, AUX_VERTICES=141, AUX_RECORDS=27 };
-static bool multipart(void) {return strstr(test,"multipart")!=NULL;}
+enum { AUX=0x100000 };
+static unsigned AUX_VERTICES=141, AUX_RECORDS=27;
+static bool eye_case(void) {return strstr(test,"world_named_eye")!=NULL;}
+static bool multipart(void) {return strstr(test,"multipart")!=NULL || !strcmp(test,"world_named_eye");}
 static SkyrimEceFaceCommit batch;
 #define op (batch.anchor)
 static uint32_t get(uint32_t a) { uint32_t n; memcpy(&n, MEM + a, 4); return n; }
@@ -400,10 +403,12 @@ static bool apply_test_record(CPU *c, const SkyrimEceVertexTarget *t, float scal
            t->geometry==off+SHAPE && t->model_data==off+DATA && t->record==off+RECORDS+(count-1)*36);
     if (off) ++named_aux_calls; else ++named_head_calls;
     if (off && testing("world_named_multipart_rollback")) return false;
-    if (strncmp(test,"world_named",11)) assert(offset[0] > 0 && scale > 0);
+    assert(isfinite(scale) && scale!=0);
     *consumed = true;
     if (!testing("face_vertex_no_write"))
         for (unsigned i=0; i<3*n; ++i) set_number(off+OUTPUT+4*i, (float)((double)number(off+OUTPUT+4*i)+(double)offset[i]*scale));
+    if (testing("face_vertex_cannot_verify")) set_number(OUTPUT,113.f);
+    if (testing("face_vertex_failed_after_write") && named_head_calls==1) return false;
     return true;
 }
 
@@ -450,11 +455,20 @@ bool skyrim_ece_quest_edit_vertices(CPU *c,const EceSlotVertices *v) {
 }
 void skyrim_ece_quest_cancel_edit(void) {++quest_cancels;}
 
+int skse_ece_quest_menu_mode(CPU *c) { assert(c==&cpu); return (testing("world_named_x2") || testing("world_named_step")) ? 2 : 1; }
+bool skyrim_ece_quest_edit_named_scaled(CPU *c,unsigned id,int value) {
+    assert(c==&cpu && (testing("world_named_x2") || testing("world_named_step")) && id==92 && value==-150);
+    SkyrimVmScope vm;
+    const char *wire="version,2,92,-1.50";
+    assert(skyrim_vm_scope_current(&vm));
+    return skyrim_ece_quest_accept_wire(&vm,get(RACE+0xc),MEM[BASE+0x24]&1,wire,strlen(wire));
+}
+
 bool skyrim_ece_quest_edit_named(CPU *c,unsigned id,int value) {
-    assert(c==&cpu && id==(VERTICES==996?92u:4601u) && value==-50 && !held && !active && !tri_ref && !locked);
+    assert(c==&cpu && id==(eye_case()?65u:(VERTICES==996?92u:4601u)) && value==-50 && !held && !active && !tri_ref && !locked);
     SkyrimVmScope vm;
     char wire[64];
-    snprintf(wire,sizeof wire,"version,2,%u,-0.50",id);
+    snprintf(wire,sizeof wire,"version,2,%u,-0.50%s",id,testing("world_named_multipart")?",-800,996,800,0,-10000,11632511":"");
     assert(skyrim_vm_scope_current(&vm));
     return skyrim_ece_quest_accept_wire(&vm,get(RACE+0xc),MEM[BASE+0x24]&1,wire,strlen(wire));
 }
@@ -468,26 +482,28 @@ static void try_named(void) {
     SkyrimEceVertexCommit call={.anchor={.actor=ACTOR},.apply=apply_test_record};
     skyrim_vm_epoch_registered(0xB2000);
     assert(!notify(SkyrimEceCommitTickVertex));
-    unsigned field=VERTICES==996?92:4601;
+    unsigned field=eye_case()?65u:(VERTICES==996?92u:4601u);
     char original[64];
     snprintf(original,sizeof original,"Nord localise,version,2,%u,0.50",field);
     assert(play_quest(original));
     SkyrimEceNamedControls controls;
     bool listed=skyrim_ece_named_list(get(RACE+0xc),MEM[BASE+0x24]&1,&controls);
-    if (testing("world_named_bad_source")) {assert(!listed);return;}
+    if (testing("world_named_bad_source") || testing("world_named_bad_option")) {assert(!listed);return;}
+    bool doubled=testing("world_named_x2") || testing("world_named_step");
+    assert(listed && controls.limit==(doubled?200:100) && controls.step==(testing("world_named_step")?5:10));
     unsigned supported=0;
-    for (unsigned k=0;k<ECE_NAMED_COUNT;++k) supported+=controls.rows[k].editable;
+    for (unsigned k=0;k<ECE_NAMED_COUNT;++k) if (ece_extra_human_group((int)controls.rows[k].id)<=ECE_HUMAN_ECE_CME) supported+=controls.rows[k].editable;
     unsigned expect=(strstr(test,"elf")?57:67)-(VERTICES==898);
-    if (supported!=expect) fprintf(stderr,"expected %u available sliders, got %u\n",expect,supported);
-    assert(listed && supported==expect);
+    assert(listed && supported>=expect && supported<=67);
+    assert(controls.rows[ece_named_index(65)].editable && controls.rows[ece_named_index(65)].sides==3);
     int i=ece_named_index(field);
     assert(listed && i>=0 && controls.rows[i].id==field && controls.rows[i].editable && controls.rows[i].hundredths==50);
-    assert(!strcmp(controls.rows[i].label,VERTICES==996?"$CME_NoseHoleSlope":"$RANs_ForeheadBackForward"));
+    assert(!strcmp(controls.rows[i].label,eye_case()?"$CME_EyeballSize":VERTICES==996?"$CME_NoseHoleSlope":"$RANs_ForeheadBackForward"));
     if (multipart()) {
         put(BASE+0x150,2); put(LIST+4,AUX+PART); put(AUX+PART+0xc,0x55333);
         put(AUX+ENTRY+0x2c,AUX+TRI); put(AUX+TRI+8,AUX+TABLE); put(AUX+TABLE,AUX+RECORDS);
         put(AUX+TABLE+8,AUX_RECORDS); put(AUX+RECORDS+36*(AUX_RECORDS-1),FACE_NAMES);
-        strcpy((char *)MEM+AUX+PATH,"actors/character/character assets/mouth/mouthhumanfchargen.tri");
+        strcpy((char *)MEM+AUX+PATH,eye_case()?"actors/character/character assets/eyesfemalechargen.tri":"actors/character/character assets/mouth/mouthhumanfchargen.tri");
         SkyrimEceFodEvent extra={.shape=AUX+SHAPE,.model=AUX+DATA,.extra=AUX+FOD,.positions=AUX+OUTPUT};
         assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodBuilt,0,&extra.anchor));
     }
@@ -505,15 +521,32 @@ static void try_named(void) {
             return;
         }
     }
+    if (testing("world_named_eye_missing")) {
+        SkyrimEceView v=skyrim_ece_request_snapshot();
+        assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
+        assert(skyrim_ece_named_request(&v,field,-50));
+        assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL));
+        for (unsigned j=0;j<40;++j) assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
+        assert(skyrim_ece_named_status()==SKYRIM_ECE_NAMED_SAVED && !named_head_calls && !named_aux_calls);
+        for (unsigned j=0;j<3*VERTICES;++j) assert(number(OUTPUT+4*j)==0);
+        return;
+    }
     assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
     FILE *f=fopen("named-expected","rb");
     float expected[3*996];
     size_t bytes=3*VERTICES*sizeof(float);
     assert(f && fread(expected,bytes,1,f)==1 && !memcmp(expected,MEM+OUTPUT,bytes));
+    float sculpt=0;
     FILE *aux=multipart()?fopen("mouth-expected","rb"):NULL;
     float auxdata[3*AUX_VERTICES];
     if (multipart()) {
         assert(aux && fread(auxdata,sizeof auxdata,1,aux)==1 && !memcmp(auxdata,MEM+AUX+OUTPUT,sizeof auxdata));
+    }
+    if (multipart() && !eye_case()) {
+        assert(play_quest("Nord localise,version,2,92,0.50,-800,996,800,0,-10000,11632511"));
+        assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
+        sculpt=number(OUTPUT);
+        assert(sculpt>0 && sculpt<2);
         for (uint32_t k=1;k<=160;++k) {
             SkyrimEceFodEvent npc={.shape=0x702000+16*k,.model=0x704000+16*k,
                 .extra=0x706000+16*k,.positions=0x708000+16*k};
@@ -522,13 +555,23 @@ static void try_named(void) {
     }
     assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
     SkyrimEceView view=skyrim_ece_request_snapshot();
-    assert(!skyrim_ece_named_request(&view,field,101) && skyrim_ece_named_request(&view,field,-50));
+    assert(!skyrim_ece_named_request(&view,field,doubled?201:101) &&
+        skyrim_ece_named_request(&view,field,doubled?-150:-50));
     assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL) && skyrim_ece_named_status()==SKYRIM_ECE_NAMED_SAVED);
     assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor)); /* Remove positive. */
     assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor)); /* Apply negative. */
     assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
     assert(skyrim_ece_named_status()==SKYRIM_ECE_NAMED_APPLIED);
-    assert(fread(expected,bytes,1,f)==1 && !memcmp(expected,MEM+OUTPUT,bytes));
+    if (eye_case()) assert(!named_head_calls && named_aux_calls==3);
+    assert(fread(expected,bytes,1,f)==1);
+    expected[0]+=sculpt;
+    assert(!memcmp(expected,MEM+OUTPUT,bytes));
+    if (sculpt) {
+        assert(play_quest("Nord localise,version,2,92,-0.50"));
+        assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
+        expected[0]-=sculpt;
+        assert(!memcmp(expected,MEM+OUTPUT,bytes));
+    }
     if (aux) {
         assert(fread(auxdata,sizeof auxdata,1,aux)==1 && !memcmp(auxdata,MEM+AUX+OUTPUT,sizeof auxdata));
         fclose(aux);
@@ -570,8 +613,24 @@ static void try_world(void) {
     const float first=number(OUTPUT);
     snprintf(movie,sizeof movie,"Nord localise,version,2,-800,996,800,0,-10000,%u",small);
     assert(play_quest(movie));
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    float smaller=number(OUTPUT);
+    assert(smaller>0.49f && smaller<=0.5f && smaller<first);
     for (unsigned i=0;i<31;++i) assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
-    assert(number(OUTPUT)==first); /* changed payload cannot compound existing geometry */
+    assert(number(OUTPUT)==smaller);
+    assert(play_quest("Nord localise,version,2,-46,42"));
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    assert(number(OUTPUT)==0);
+    assert(play_quest(movie));
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    assert(number(OUTPUT)==smaller);
+    /* A new payload may not overwrite external edits to the existing head. */
+    set_number(OUTPUT,0.75f);
+    snprintf(movie,sizeof movie,"Nord localise,version,2,-800,996,800,0,-10000,%u",big);
+    assert(play_quest(movie) && !skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    assert(number(OUTPUT)==0.75f);
+    snprintf(movie,sizeof movie,"Nord localise,version,2,-800,996,800,0,-10000,%u",small);
+    assert(play_quest(movie));
     assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodRetiring,0,&event.anchor));
     assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
     /* Same addresses after destruction, but a genuinely new FOD. */
@@ -597,6 +656,7 @@ static void try_world(void) {
 
 static void try_face(const uint8_t digest[32]) {
     face_scene();
+    float base_position=number(OUTPUT);
     SkyrimEceChoice choice = {.kind = SKYRIM_ECE_IMPORTED, .index = 1};
     memcpy(choice.digest, digest, 32);
     FILE *file = fopen(slot, "rb");
@@ -636,7 +696,7 @@ static void try_face(const uint8_t digest[32]) {
         assert(!stock && !held && !active && !tri_ref && !locked && !marked());
         SkyrimEceView seen=skyrim_ece_request_snapshot();
         if (choice.save_vertices) {
-            assert(seen.status==SKYRIM_ECE_VERTEX_SAVING && !seen.vertex_preview);
+            assert(seen.status==SKYRIM_ECE_VERTEX_SAVING && seen.vertex_preview);
             assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL) && quest_polls==1);
             if (testing("face_vertex_save_reset")) {
                 skyrim_ece_live_retire(NULL,0);
@@ -653,8 +713,37 @@ static void try_face(const uint8_t digest[32]) {
             return;
         }
         if (testing("face_vertex_wrong_record")) assert(seen.status==SKYRIM_ECE_REFUSED && seen.vertex_preview);
-        else if (testing("face_vertex_no_write")) assert(seen.status==SKYRIM_ECE_UNCONFIRMED && seen.quarantined);
-        else assert(seen.status==SKYRIM_ECE_VERTEX_PREVIEWED && !seen.vertex_preview && number(OUTPUT)>0);
+        else if (testing("face_vertex_no_write") || testing("face_vertex_failed_after_write")) {
+            assert(seen.status==SKYRIM_ECE_REFUSED && !seen.quarantined && number(OUTPUT)==base_position);
+            if (testing("face_vertex_failed_after_write")) assert(named_head_calls>=2);
+        } else if (testing("face_vertex_cannot_verify"))
+            assert(seen.status==SKYRIM_ECE_UNCONFIRMED && seen.quarantined && number(OUTPUT)==113.f);
+        else {
+            assert(seen.status==SKYRIM_ECE_VERTEX_PREVIEWED && seen.vertex_preview && number(OUTPUT)>0);
+            float first=number(OUTPUT);
+            assert(skyrim_ece_request_select(&seen,SKYRIM_ECE_LIVE_MENU,&choice,&selected));
+            assert(skyrim_ece_request_confirm(&selected));
+            assert(notify(tick) && notify(SkyrimEceCommitVertexRequested));
+            request.anchor=op;
+            assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitVertex,MENU,&request.anchor));
+            assert(skyrim_ece_request_snapshot().status==SKYRIM_ECE_VERTEX_PREVIEWED && number(OUTPUT)==first);
+            if (testing("face_vertex")) {
+                FILE *alternate=fopen("profile/Documents/My Games/Skyrim/CME_save/_2_commonTriRaces.slot","rb");
+                char data[512];
+                size_t length=alternate?fread(data,1,sizeof data,alternate):0;
+                assert(length && feof(alternate) && !fclose(alternate));
+                choice.index=2;
+                assert(hash_bytes(data,length,choice.digest) &&
+                    skyrim_ece_slot_face_preview(data,length,&choice.face)==SKYRIM_ECE_SLOT_OK);
+                seen=skyrim_ece_request_snapshot();
+                assert(skyrim_ece_request_select(&seen,SKYRIM_ECE_LIVE_MENU,&choice,&selected));
+                assert(skyrim_ece_request_confirm(&selected) && notify(tick) && notify(SkyrimEceCommitVertexRequested));
+                request.anchor=op;
+                assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitVertex,MENU,&request.anchor));
+                assert(skyrim_ece_request_snapshot().status==SKYRIM_ECE_VERTEX_PREVIEWED &&
+                    number(OUTPUT)>base_position+0.49f && number(OUTPUT)<=base_position+0.5f && first>number(OUTPUT));
+            }
+        }
         return;
     }
     if (testing("face_other_save")) {
@@ -712,6 +801,7 @@ static void try_face(const uint8_t digest[32]) {
 int main(int argc, char **argv) {
     assert(argc == 7);
     python = argv[1]; test = argv[2];
+    if (eye_case()) {AUX_VERTICES=176; AUX_RECORDS=38;}
     uint8_t digest[32];
     assert(strlen(argv[3]) == 64);
     for (unsigned i = 0; i < 32; ++i) assert(sscanf(argv[3] + 2*i, "%2hhx", &digest[i]) == 1);

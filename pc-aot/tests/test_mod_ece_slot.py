@@ -80,11 +80,11 @@ class EceSlotTests(unittest.TestCase):
             path.write_bytes(data)
             return self.read_path(path, stock=stock)
 
-    def tokens(self, data):
+    def tokens(self, data, mode="tokens"):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "source.slot"
             path.write_bytes(data)
-            words = subprocess.check_output([self.binary, path, "tokens"], text=True).split()
+            words = subprocess.check_output([self.binary, path, mode], text=True).split()
         rows = [(int(words[i]), int(words[i + 1]), float(words[i + 2]), bool(int(words[i + 3])))
                 for i in range(1, len(words), 4)]
         return int(words[0]), rows
@@ -101,6 +101,17 @@ class EceSlotTests(unittest.TestCase):
             self.assertAlmostEqual(self.tokens(changed)[1][0][2], .23)
         for header in (HEADER + b"51,1\n" + V2, HEADER + V2 + V2):
             self.assertEqual(self.tokens(header + b"52,1")[0], UNSUPPORTED_VERSION)
+
+    def test_original_named_width_preserves_raw_spans_and_limited_mode(self):
+        raw=HEADER+V2+b"51, -1.5500\n52,2.0\n53,2.01\n"
+        _,wide=self.tokens(raw,"tokens2")
+        self.assertEqual([r[-1] for r in wide[:3]],[True,True,False])
+        offset,length,value,_=wide[0]
+        self.assertEqual(raw[offset:offset+length],b"-1.5500")
+        self.assertAlmostEqual(value,-1.55,places=4)
+        self.assertFalse(self.tokens(raw)[1][0][-1])
+        self.assertAlmostEqual(self.tokens(raw)[1][0][2],-1.55,places=4)
+        self.assertFalse(self.tokens(raw+b"99998,0\n","tokens2")[1][1][-1])
 
     def test_owned_bundled_named_rows_are_editable(self):
         root = os.environ.get("SKYRIM_TEST_ECE_DEFAULT_DATA")

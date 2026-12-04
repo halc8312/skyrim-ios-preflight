@@ -106,6 +106,7 @@ bool skyrim_ece_profile_part_assets(int data,unsigned group,bool female,SkyrimEc
 /* Verify race assignment and optional overrides before using the standard
  * skeleton expressions for a particular configured race group. */
 enum { SKYRIM_ECE_BODY_BEAST=4, SKYRIM_ECE_BODY_GROUPS=5 };
+unsigned skyrim_ece_profile_slider_options(int data,bool (*digest)(const void *,size_t,uint8_t[32]),unsigned *step_factor);
 unsigned skyrim_ece_profile_body_scale(int data,bool (*digest)(const void *,size_t,uint8_t[32]));
 bool skyrim_ece_profile_beast_body(int data,bool (*digest)(const void *,size_t,uint8_t[32]),uint8_t **out,size_t *size);
 int skyrim_ece_profile_text_fd(int data,const char *language);

@@ -144,6 +144,14 @@ CPU *rt_current_cpu(void) { return &cpu; }
 uint32_t skse_menu_view(const char *name) { return menu_open && !strcmp(name, "InventoryMenu") ? 1 : 0; }
 void skse_input_install(CPU *c) { assert(c == &cpu); }
 void skse_gfx_clean(CPU *c, uint32_t value) { (void)c; (void)value; abort(); }
+void skse_gfx_read(CPU *c, uint32_t view, const char *path, uint32_t out) {
+    (void)c; (void)view; (void)path; (void)out;
+    abort();
+}
+uint32_t rt_invoke(CPU *c, uint32_t fn, int nargs, const uint32_t *args) {
+    (void)c; (void)fn; (void)nargs; (void)args;
+    abort();
+}
 int input_desktop_pad_active(void) { abort(); }
 const Uint8 *platform_keys(int *count) { (void)count; static const Uint8 keys[SDL_NUM_SCANCODES]; return keys; }
 uint32_t dinput_dik_of(int key) { return (uint32_t)key; }

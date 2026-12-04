@@ -101,7 +101,8 @@ static float converted(double x,bool stock,bool legacy) {
 typedef struct {
     int (*index_for_id)(unsigned);
     SkyrimEceSlotToken *tokens;
-    unsigned count;
+    unsigned count,scale;
+    bool limited;
 } TokenQuery;
 
 static SkyrimEceSlotStatus read_values(const char *slot, size_t length, bool stock,
@@ -157,14 +158,16 @@ static SkyrimEceSlotStatus read_values(const char *slot, size_t length, bool sto
         if (!read_value(line, face && known ? 12u : stock && nose ? ECE_FRACTION_DIGITS : NUMBER_LIMIT, &value))
             return nose ? SKYRIM_ECE_SLOT_BAD_NOSE_HEIGHT : SKYRIM_ECE_SLOT_MALFORMED;
         if (query && !negative) {
+            if(id==99998 && value==0) query->limited=true;
             int key = query->index_for_id(id);
             if (key >= 0 && (unsigned)key < query->count) {
                 SkyrimEceSlotToken *t = &query->tokens[key];
-                if (t->length) t->editable=false;
+                if (t->length) { t->editable=false; t->readable=false; }
                 else {
-                    bool bounded=value>=-1 && value<=1;
+                    bool bounded=value>=-(double)query->scale && value<=query->scale;
+                    bool readable=value>=-2. && value<=2.;
                     *t=(SkyrimEceSlotToken){(size_t)(line.next-origin),(size_t)(line.end-line.next),
-                                            bounded ? (float)value : 0, bounded};
+                                            readable ? (float)value : 0, bounded, readable};
                 }
             }
         }
@@ -195,12 +198,21 @@ static SkyrimEceSlotStatus read_values(const char *slot, size_t length, bool sto
 
 SkyrimEceSlotStatus skyrim_ece_slot_tokens(const char *slot, size_t length, int (*index_for_id)(unsigned),
                                           SkyrimEceSlotToken *tokens, unsigned count) {
+    return skyrim_ece_slot_tokens_scaled(slot,length,index_for_id,tokens,count,1,NULL);
+}
+SkyrimEceSlotStatus skyrim_ece_slot_tokens_scaled(const char *slot,size_t length,int (*index_for_id)(unsigned),
+        SkyrimEceSlotToken *tokens,unsigned count,unsigned scale,bool *limited) {
+    if(scale!=1 && scale!=2) return SKYRIM_ECE_SLOT_BAD_EDIT;
     if (!index_for_id || !tokens || !count || count>256) return SKYRIM_ECE_SLOT_BAD_EDIT;
     memset(tokens,0,count*sizeof *tokens);
-    TokenQuery query={index_for_id,tokens,count};
+    TokenQuery query={index_for_id,tokens,count,scale,false};
     SkyrimEceStockFace stock;
     SkyrimEceSlotStatus result=read_values(slot,length,true,NULL,&stock,NULL,&query);
     if (result!=SKYRIM_ECE_SLOT_OK) memset(tokens,0,count*sizeof *tokens);
+    else if(query.limited) {
+        for(unsigned i=0;i<count;++i) if(tokens[i].value< -1.f || tokens[i].value>1.f) tokens[i].editable=false;
+    }
+    if(limited) *limited=query.limited;
     return result;
 }
 

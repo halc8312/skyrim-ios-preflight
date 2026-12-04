@@ -161,9 +161,12 @@ static void read_body_row(EceBodySliders *body, const QuestRow *row) {
 /* Paired continuous type-200 controls with unique, audited default female
  * head TRI sources. Keep the visible and persisted order stable by ECE ID. */
 static const uint16_t named_ids[] = {
-    51,52,53,54,60,61,62,63,64,70,71,73,74,75,76,77,78,79,80,81,82,83,84,85,87,92,94,95,96,97,
-    100,101,103,104,105,4600,4601,4602,4603,4604,4605,4606,4608,4609,4610,4611,4612,4613,4614,4615,
-    4616,4617,4618,4619,4620,4621,4622,4623,4624,4625,4627,4628,4629,4630,4631,4632,4633
+    50,51,52,53,54,60,61,62,63,64,65,66,67,68,70,71,73,74,75,
+    76,77,78,79,80,81,82,83,84,85,87,92,93,94,95,96,97,100,101,
+    103,104,105,907,913,916,937,938,939,940,941,942,943,944,945,946,947,948,949,
+    950,951,952,953,954,955,956,957,958,959,960,961,962,965,966,4600,4601,4602,4603,
+    4604,4605,4606,4607,4608,4609,4610,4611,4612,4613,4614,4615,4616,4617,4618,4619,4620,4621,4622,
+    4623,4624,4625,4626,4627,4628,4629,4630,4631,4632,4633,
 };
 _Static_assert(sizeof named_ids / sizeof *named_ids == ECE_NAMED_COUNT, "paired slider count");
 unsigned ece_named_id(unsigned index) { return index<ECE_NAMED_COUNT ? named_ids[index] : 0; }
@@ -184,7 +187,7 @@ static void read_named_row(EceNamedSliders *named,const QuestRow *r) {
         memcpy(token,r->value,n); token[n]=0;
         char *end;
         float value=strtof(token,&end);
-        if (end==token+n && isfinite(value) && fabsf(value)<=1.0f) {
+        if (end==token+n && isfinite(value) && fabsf(value)<=2.0f) {
             named->value[i]=value;
             named->state[i]=1;
             return;
@@ -229,6 +232,7 @@ EceVertexStatus ece_quest_face_read(const char *data, size_t length, EceQuestFac
         } else if (r.id == 99998) {
             if (s != end || r.end - r.value != 1 || *r.value != '0') goto done;
             result.limited_menu = true;
+            result.named.limited = true;
         } else read_named_row(&result.named,&r);
     }
     if (used != sizeof header - 1) {
@@ -321,12 +325,18 @@ EceVertexStatus ece_quest_face_replace_body_scaled(const char *data,size_t lengt
 
 EceVertexStatus ece_quest_face_replace_named(const char *data,size_t length,unsigned id,int hundredths,
                                             char **output,size_t *output_length) {
+    return ece_quest_face_replace_named_scaled(data,length,id,hundredths,1,output,output_length);
+}
+EceVertexStatus ece_quest_face_replace_named_scaled(const char *data,size_t length,unsigned id,int hundredths,
+                                                   unsigned factor,char **output,size_t *output_length) {
+    if(factor!=1 && factor!=2) return ECE_VERTEX_MALFORMED;
     int i=ece_named_index(id);
-    if (i<0 || hundredths < -100 || hundredths > 100 || !output || !output_length) return ECE_VERTEX_MALFORMED;
+    if (i<0 || hundredths < -100*(int)factor || hundredths > 100*(int)factor || !output || !output_length) return ECE_VERTEX_MALFORMED;
     EceQuestFace face;
     EceVertexStatus status=ece_quest_face_read(data,length,&face);
     if (status!=ECE_VERTEX_OK) return status;
-    if (face.named.state[i]==2) return ECE_VERTEX_UNSUPPORTED;
+    if ((face.limited_menu && (hundredths < -100 || hundredths > 100)) ||
+        face.named.state[i]==2 || fabsf(face.named.value[i])>(face.limited_menu ? 1.f : (float)factor)) return ECE_VERTEX_UNSUPPORTED;
     unsigned mag=(unsigned)abs(hundredths);
     char text[16];
     snprintf(text,sizeof text,"%s%u.%02u",hundredths<0?"-":"",mag/100,mag%100);

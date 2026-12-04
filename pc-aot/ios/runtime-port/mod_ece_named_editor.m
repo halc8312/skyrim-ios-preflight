@@ -2,14 +2,68 @@
 #import "mod_ece_named_editor.h"
 #import "ui_language.h"
 #include "mod_ece_named.h"
+#include "mod_ece_named_parts.h"
+#import <CommonCrypto/CommonDigest.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static NSString *T(NSString *en, NSString *ja) { return SKUIString(SKCurrentUILanguage(), en, ja); }
+static bool OptionsDigest(const void *data,size_t length,uint8_t hash[32]) {
+    return length && length<=UINT32_MAX && CC_SHA256(data,(CC_LONG)length,hash)!=NULL;
+}
+static unsigned PresetOptions(NSString *path,SkyrimEceReference ref,unsigned *step,bool *known) {
+    *step=1; *known=false;
+    if(!path.length || !ref.stock_head || ref.group==SKYRIM_ECE_REFERENCE_UNKNOWN) return 1;
+    int fd=open(path.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0) return 1;
+    unsigned width=skyrim_ece_profile_slider_options(fd,OptionsDigest,step);
+    if(width) {
+        if(skyrim_ece_profile_body_assignment(fd,OptionsDigest))
+            *known=skyrim_ece_profile_slider_matches(fd,ref.group,OptionsDigest);
+        else {
+            uint8_t *bytes=NULL; size_t length=0;
+            *known=skyrim_ece_profile_more_body(fd,ref.group,OptionsDigest,&bytes,&length);
+            free(bytes);
+        }
+    }
+    close(fd);
+    if(!*known) {*step=1;return 1;}
+    return width;
+}
 static NSString *TitleForID(unsigned id) {
+    if (id>=937 && id<=952) {
+        static NSString *const phones[]={@"Aah",@"BigAah",@"BMP",@"ChJSh",@"DST",@"Eee",@"Eh",@"FV",
+                                        @"I",@"K",@"N",@"Oh",@"OohQ",@"R",@"Th",@"W"};
+        return [NSString stringWithFormat:T(@"Mouth shape · %@", @"口形・%@"),phones[id-937]];
+    }
     switch (id) {
+    case 50: return T(@"Neck width", @"首の太さ");
+    case 65: return T(@"Eyeball size", @"眼球の大きさ");
+    case 66: return T(@"Eyelash length", @"まつげの長さ");
+    case 67: return T(@"Eyeball in or out", @"眼球の内外位置");
+    case 68: return T(@"Eyeball height", @"眼球の高さ");
+    case 93: return T(@"Nose root depth", @"鼻根の奥行き");
+    case 907: return T(@"Face height", @"顔全体の高さ");
+    case 913: return T(@"Forehead correction", @"額の補正");
+    case 916: return T(@"Feminine head shape", @"女性的な輪郭");
+    case 4607: return T(@"Move face forward or back", @"顔全体の前後位置");
+    case 4626: return T(@"Smile lines", @"ほうれい線");
+    case 953: return T(@"Left blink", @"左のまばたき");
+    case 954: return T(@"Right blink", @"右のまばたき");
+    case 955: return T(@"Lower left brow", @"左眉を下げる");
+    case 956: return T(@"Lower right brow", @"右眉を下げる");
+    case 957: return T(@"Move left brow inward", @"左眉を内側に寄せる");
+    case 958: return T(@"Move right brow inward", @"右眉を内側に寄せる");
+    case 959: return T(@"Raise left brow", @"左眉を上げる");
+    case 960: return T(@"Raise right brow", @"右眉を上げる");
+    case 961: return T(@"Look up or down", @"視線の上下");
+    case 962: return T(@"Look left or right", @"視線の左右");
+    case 965: return T(@"Squint left eye", @"左目を細める");
+    case 966: return T(@"Squint right eye", @"右目を細める");
     case 51: return T(@"Ear point", @"耳先の尖り");
     case 52: return T(@"Ear height", @"耳の高さ");
     case 53: return T(@"Cheek width", @"頬の幅");
@@ -81,7 +135,12 @@ static NSString *TitleForID(unsigned id) {
     }
 }
 static unsigned GroupForID(unsigned id) {
+    if (id>=937 && id<=966) return 7;
     switch (id) {
+    case 50: case 907: case 916: case 4607: case 4626: return 0;
+    case 65: case 66: case 67: case 68: return 1;
+    case 913: return 2;
+    case 93: return 3;
     case 53: case 54: case 87: case 104: case 4603: case 4604: case 4605: case 4606: case 4608: return 0;
     case 60: case 61: case 62: case 63: case 64: case 105: case 4609: case 4610: case 4611: case 4613: case 4614: case 4615: case 4616: case 4617: case 4627: return 1;
     case 70: case 71: case 4601: case 4612: case 4628: case 4629: case 4630: case 4631: case 4632: return 2;
@@ -89,7 +148,7 @@ static unsigned GroupForID(unsigned id) {
     case 80: case 81: case 82: case 83: case 84: case 85: case 4600: case 4618: case 4624: case 4625: return 4;
     case 51: case 52: case 103: return 5;
     case 73: case 74: case 75: case 76: case 77: case 78: case 79: return 6;
-    default: return 7;
+    default: return 8;
     }
 }
 
@@ -115,6 +174,7 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
 @interface SKEceNamedDetail : UIViewController
 @property(nonatomic) SkyrimEceView owner;
 @property(nonatomic) SkyrimEceNamedControl item;
+@property(nonatomic) int limit,increment;
 @property(nonatomic) UISlider *slider;
 @property(nonatomic) UIStepper *stepper;
 @property(nonatomic) UILabel *value, *note;
@@ -135,11 +195,15 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
     self.value.textAlignment=NSTextAlignmentCenter;
     self.value.adjustsFontForContentSizeCategory=YES;
     self.slider=[UISlider new];
-    self.slider.minimumValue=-100; self.slider.maximumValue=100;
+    int limit=self.limit>0 ? self.limit : 100;
+    unsigned sides=self.item.sides ? self.item.sides : 3;
+    self.slider.minimumValue=(sides&1)?-limit:0;
+    self.slider.maximumValue=(sides&2)?limit:0;
     self.slider.accessibilityLabel=self.title;
     [self.slider addTarget:self action:@selector(slide) forControlEvents:UIControlEventValueChanged];
     self.stepper=[UIStepper new];
-    self.stepper.minimumValue=-100; self.stepper.maximumValue=100; self.stepper.stepValue=1;
+    self.stepper.minimumValue=self.slider.minimumValue; self.stepper.maximumValue=self.slider.maximumValue;
+    self.stepper.stepValue=self.increment>0 ? self.increment : 10;
     [self.stepper addTarget:self action:@selector(step) forControlEvents:UIControlEventValueChanged];
     UIButton *zero=[UIButton buttonWithType:UIButtonTypeSystem];
     [zero setTitle:T(@"Set to zero", @"ゼロに戻す") forState:UIControlStateNormal];
@@ -180,7 +244,7 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
     self.slider.accessibilityValue=Number(value); self.value.text=Number(value);
     self.apply.enabled=!self.submitted && value!=self.item.hundredths;
 }
-- (void)slide { [self setAmount:(int)lroundf(self.slider.value)]; }
+- (void)slide { [self setAmount:(int)(lround(self.slider.value/self.stepper.stepValue)*self.stepper.stepValue)]; }
 - (void)step { [self setAmount:(int)self.stepper.value]; }
 - (void)zero { if (!self.submitted) [self setAmount:0]; }
 - (void)submit {
@@ -203,6 +267,8 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
 @interface SKEceNamedList : UITableViewController <UISearchResultsUpdating>
 @property(nonatomic) SkyrimEceView owner;
 @property(nonatomic) NSData *model, *source, *tokens;
+@property(nonatomic,copy) NSString *deployedData;
+@property(nonatomic) SkyrimEceReference reference;
 @property(nonatomic,copy) SKEcePublish publish;
 @property(nonatomic) NSMutableDictionary<NSNumber *,NSNumber *> *changes;
 @property(nonatomic) NSArray<NSNumber *> *sectionGroups;
@@ -242,6 +308,8 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
         return;
     }
     NSData *source=self.source;
+    NSString *deployed=self.deployedData;
+    SkyrimEceReference ref=self.reference;
     NSUInteger generation=++self.refreshGeneration;
     SkyrimEceView owner=self.owner;
     self.model=nil; self.loading=YES;
@@ -253,13 +321,22 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
         BOOL ok;
         if (source) {
             SkyrimEceSlotToken parsed[ECE_NAMED_COUNT];
-            ok=skyrim_ece_slot_tokens(source.bytes,source.length,ece_named_index,parsed,ECE_NAMED_COUNT)==SKYRIM_ECE_SLOT_OK;
+            unsigned steps=1;
+            bool limited=false,known=false;
+            unsigned width=PresetOptions(deployed,ref,&steps,&known);
+            ok=skyrim_ece_slot_tokens_scaled(source.bytes,source.length,ece_named_index,parsed,ECE_NAMED_COUNT,width,&limited)==SKYRIM_ECE_SLOT_OK;
+            controls.limit=limited?100:(int)width*100;
+            controls.step=!limited && steps==2?5:10;
             if (ok) {
                 for (unsigned i=0;i<ECE_NAMED_COUNT;++i) {
                     if (!parsed[i].length) continue;
                     controls.rows[i].id=ece_named_id(i);
-                    controls.rows[i].editable=parsed[i].editable;
-                    if (parsed[i].editable) controls.rows[i].hundredths=(int)lrintf(parsed[i].value*100);
+                    unsigned sides=known?skyrim_ece_named_sides(ref.group,ref.vertices==ECE_VERTEX_MODEL_FEMALE,ece_named_id(i)):3;
+                    controls.rows[i].sides=sides;
+                    controls.rows[i].editable=parsed[i].editable && sides &&
+                        (!parsed[i].value || (sides & (parsed[i].value<0?1u:2u)));
+                    controls.rows[i].recorded=parsed[i].readable;
+                    if (parsed[i].readable) controls.rows[i].hundredths=(int)lrintf(parsed[i].value*100);
                 }
                 tokens=[NSData dataWithBytes:parsed length:sizeof parsed];
             }
@@ -281,7 +358,7 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
     NSString *query=[searchController.searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSMutableArray *groups=[NSMutableArray array];
-    for (unsigned i=0;i<7;++i) [groups addObject:[NSMutableArray array]];
+    for (unsigned i=0;i<8;++i) [groups addObject:[NSMutableArray array]];
     const SkyrimEceNamedControls *c=self.model.bytes;
     for (unsigned i=0;c && i<ECE_NAMED_COUNT;++i) {
         unsigned id=c->rows[i].id, group=GroupForID(id);
@@ -313,7 +390,8 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)section {
     if (!section || !self.groups[self.sectionGroups[section-1].unsignedIntegerValue].count) return nil;
     NSArray *titles=@[T(@"Face", @"顔"),T(@"Eyes", @"目"),T(@"Brows", @"眉"),T(@"Nose", @"鼻"),
-                       T(@"Mouth", @"口"),T(@"Ears", @"耳"),T(@"Race features", @"種族の顔立ち")];
+                       T(@"Mouth", @"口"),T(@"Ears", @"耳"),T(@"Race features", @"種族の顔立ち"),
+                       T(@"Facial expressions", @"表情")];
     return titles[self.sectionGroups[section-1].unsignedIntegerValue];
 }
 - (SkyrimEceNamedControl)itemAt:(NSIndexPath *)index {
@@ -330,7 +408,9 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
     SkyrimEceNamedControl item=[self itemAt:index];
     UIListContentConfiguration *content=cell.defaultContentConfiguration;
     content.text=TitleForID(item.id);
-    content.secondaryText=item.editable ? Number(item.hundredths) : T(@"Unavailable in this preset", @"このプリセットでは使用できません");
+    NSString *unavailable=T(@"Unavailable in this preset", @"このプリセットでは使用できません");
+    content.secondaryText=item.editable ? Number(item.hundredths) : item.recorded ?
+        [NSString stringWithFormat:@"%@ · %@",Number(item.hundredths),unavailable] : unavailable;
     cell.contentConfiguration=content;
     cell.accessibilityIdentifier=[NSString stringWithFormat:@"ece-named-%u",item.id];
     cell.accessoryType=item.editable ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
@@ -342,6 +422,8 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
     SkyrimEceNamedControl item=[self itemAt:index];
     if (!item.editable) return;
     SKEceNamedDetail *detail=[SKEceNamedDetail new]; detail.owner=self.owner; detail.item=item;
+    const SkyrimEceNamedControls *controls=self.model.bytes;
+    detail.limit=controls->limit; detail.increment=controls->step;
     if (self.source) {
         __weak typeof(self) weak=self;
         detail.editValue=^(int next){
@@ -363,11 +445,17 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
         size_t second=tokens[ece_named_index(b.unsignedIntValue)].offset;
         return first>second ? NSOrderedAscending : first<second ? NSOrderedDescending : NSOrderedSame;
     }];
+    const SkyrimEceNamedControls *controls=self.model.bytes;
+    if(!controls) return;
+    unsigned steps=1;
+    bool known=false;
+    unsigned factor=PresetOptions(self.deployedData,self.reference,&steps,&known);
+    if((int)factor*100<controls->limit) { [self finishedCopy:NO slot:0]; return; }
     NSMutableData *output=[self.source mutableCopy];
     for (NSNumber *identifier in ids) {
         SkyrimEceSlotToken t=tokens[ece_named_index(identifier.unsignedIntValue)];
         int value=self.changes[identifier].intValue;
-        if (!t.editable || t.offset>output.length || t.length>output.length-t.offset || value< -100 || value>100) {
+        if (!t.editable || t.offset>output.length || t.length>output.length-t.offset || value< -controls->limit || value>controls->limit) {
             [self finishedCopy:NO slot:0]; return;
         }
         int magnitude=abs(value);
@@ -376,7 +464,7 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
         [output replaceBytesInRange:NSMakeRange(t.offset,t.length) withBytes:bytes length:(NSUInteger)length];
     }
     SkyrimEceSlotToken verified[ECE_NAMED_COUNT];
-    BOOL valid=skyrim_ece_slot_tokens(output.bytes,output.length,ece_named_index,verified,ECE_NAMED_COUNT)==SKYRIM_ECE_SLOT_OK;
+    BOOL valid=skyrim_ece_slot_tokens_scaled(output.bytes,output.length,ece_named_index,verified,ECE_NAMED_COUNT,factor,NULL)==SKYRIM_ECE_SLOT_OK;
     for (NSNumber *identifier in ids) {
         const SkyrimEceSlotToken *v=&verified[ece_named_index(identifier.unsignedIntValue)];
         valid=valid && v->editable && (int)lrintf(v->value*100)==self.changes[identifier].intValue;
@@ -408,9 +496,9 @@ UIViewController *skyrim_ece_named_editor(SkyrimEceView owner) {
     return list;
 }
 
-UIViewController *skyrim_ece_named_preset_editor(NSData *source, SKEcePublish publish) {
+UIViewController *skyrim_ece_named_preset_editor(NSData *source, NSString *deployedData, SkyrimEceReference reference, SKEcePublish publish) {
     SKEceNamedList *list=[[SKEceNamedList alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    list.source=[source copy];
+    list.source=[source copy]; list.deployedData=deployedData; list.reference=reference;
     list.publish=publish;
     return list;
 }

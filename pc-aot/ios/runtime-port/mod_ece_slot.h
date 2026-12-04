@@ -37,8 +37,10 @@ SkyrimEceSlotStatus skyrim_ece_slot_face_preview(const char *slot, size_t length
 typedef struct {
     size_t offset, length;
     float value;
-    bool editable;
+    bool editable, readable;
 } SkyrimEceSlotToken;
+SkyrimEceSlotStatus skyrim_ece_slot_tokens_scaled(const char *slot,size_t length,int (*index_for_id)(unsigned),
+        SkyrimEceSlotToken *tokens,unsigned count,unsigned scale,bool *limited);
 SkyrimEceSlotStatus skyrim_ece_slot_tokens(const char *slot, size_t length, int (*index_for_id)(unsigned),
                                           SkyrimEceSlotToken *tokens, unsigned count);
 

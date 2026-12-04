@@ -186,9 +186,9 @@ uint32_t pc_guest_mod_hooks_compiled(void) {
 #include "mod_ece_named.h"
 bool skyrim_ece_named_list(uint32_t race,unsigned sex,SkyrimEceNamedControls *out) {
     if (!out || race!=0x13746 || sex!=1) return false;
-    *out=(SkyrimEceNamedControls){0};
-    out->rows[0]=(SkyrimEceNamedControl){51,"ear",0,true};
-    out->rows[1]=(SkyrimEceNamedControl){52,"earheight",10,false};
+    *out=(SkyrimEceNamedControls){.limit=100,.step=10};
+    out->rows[0]=(SkyrimEceNamedControl){.id=51,.label="ear",.sides=3,.editable=true};
+    out->rows[1]=(SkyrimEceNamedControl){.id=52,.label="earheight",.hundredths=10};
     return true;
 }
 static SkyrimEceNamedStatus named_status;

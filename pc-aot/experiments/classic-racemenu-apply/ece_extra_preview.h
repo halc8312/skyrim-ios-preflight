@@ -64,7 +64,7 @@ EceExtraStatus ece_extra_subset_preview(const EceExtraInput *input, EceExtraByte
  * These groups describe the verified default INI and six TRIs only.
  * Group membership does not verify bytes or imply a live race match.
  * A selectable ID belongs to one of the first four groups. */
-enum { ECE_HUMAN_PAIRS = 67 };
+enum { ECE_HUMAN_PAIRS = 67, ECE_EXTRA_NAMED_MAX = 106 };
 typedef struct {
     unsigned id;
     char label[ECE_EXTRA_NAME];
@@ -78,6 +78,10 @@ typedef struct {
 EceExtraStatus ece_extra_named_bank(const EceExtraInput *,unsigned vertices,EceNamedPair out[ECE_HUMAN_PAIRS]);
 EceExtraStatus ece_extra_named_part_bank(const EceExtraInput *, unsigned sources, bool female,
                                         unsigned vertices, EceNamedPair out[ECE_HUMAN_PAIRS]);
+/* The full signed part map reads the authenticated INI once. IDs must be
+ * ascending; a missing/sex-inapplicable row has an empty label. */
+EceExtraStatus ece_extra_full_part_bank(const EceExtraInput *,unsigned sources,bool female,unsigned vertices,
+                                       const unsigned *ids,unsigned count,EceNamedPair *out);
 typedef enum {
     ECE_HUMAN_CME, ECE_HUMAN_ECE, ECE_HUMAN_RANS, ECE_HUMAN_ECE_CME,
     ECE_HUMAN_STOCK, ECE_HUMAN_DUPLICATE, ECE_HUMAN_ONE_SIDED, ECE_HUMAN_ABSENT,

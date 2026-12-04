@@ -9,6 +9,13 @@ typedef struct {
     bool verified;
 } NamedPartState;
 static NamedPartState named_state[ECE_HEAD_PART_LIMIT];
+static void named_sculpt_done(uint64_t serial,const float *before,const float *after,unsigned n) {
+    for (unsigned i=0;i<ECE_HEAD_PART_LIMIT;++i) if (serial==named_state[i].serial &&
+        named_state[i].verified && !memcmp(before,named_state[i].last,3*n*sizeof(float))) {
+        memcpy(named_state[i].last,after,3*n*sizeof(float));
+        break;
+    }
+}
 typedef struct {
     EceHeadPart part;
     EceGeometryModel model;
@@ -127,7 +134,29 @@ static bool all_named_current(CPU *c,const NamedWorld *w,EceGeometryLease *g,Nam
 }
 static bool plan_named(CPU *c,NamedWorld *w,EceGeometryLease *g,NamedPart *p,unsigned n,unsigned *field) {
     for (*field=0;*field<ECE_NAMED_COUNT;++*field) {
-        if (w->wanted.state[*field]==2 || !w->bank->pairs[*field].triples[0]) continue;
+        if (w->wanted.state[*field]==2 || !w->bank->sides[*field]) continue;
+        float desired=w->wanted.value[*field];
+        unsigned direction=desired<0 ? 0u : 1u;
+        if (desired && !(w->bank->sides[*field] & (1u<<direction))) continue;
+        /* An eye morph can legitimately have no head record. A request can
+         * be in the quest before its affected part is equipped. Acknowledge
+         * it only when that part has participated in a verified update. */
+        bool affects=false, resolved=true;
+        for (unsigned i=0;i<n;++i) {
+            const EceNamedPair *pair=&p[i].pairs[*field];
+            float previous=p[i].state->value[*field];
+            if (previous!=desired) {
+                float delta=previous ? previous : desired;
+                if (!(pair->known_sides & (delta<0 ? 1u : 2u))) resolved=false;
+            }
+            bool target=desired ? pair->triples[direction]!=NULL : pair->triples[0] || pair->triples[1];
+            if (target || previous!=0) affects=true;
+            if (target && p[i].state->verified && previous==desired) w->displayed[*field]=true;
+        }
+        if (!affects || !resolved) {
+            w->displayed[*field]=false;
+            continue;
+        }
         for (unsigned i=0;i<n;++i) if (p[i].state->value[*field]!=w->wanted.value[*field]) goto found;
     }
     w->done=true;
@@ -140,8 +169,7 @@ found:
         if (old==wanted) continue;
         float value=old?old:wanted;
         a->change=true; a->side=value<0?0:1; a->next=old?0:wanted;
-        bool head=a->kind==SKYRIM_ECE_PART_HEAD || a->kind==SKYRIM_ECE_PART_MALE_HEAD;
-        if (!head && !(pair->known_sides&(1u<<a->side))) return false;
+        if (!(pair->known_sides&(1u<<a->side))) return false;
         a->triples=pair->triples[a->side];
         if (!a->triples) continue;
         a->scale=pair->scale[a->side]*fabsf(value)*(old?-1.f:1.f);
@@ -205,18 +233,7 @@ static bool restore_named(CPU *c,const NamedWorld *w,EceGeometryLease *g,const S
         if (!step) {
             for (unsigned j=0;j<components;++j) d[j]=(int16_t)ece_tri_i16(p->triples+2*j);
         } else {
-            double peak=0;
-            for (unsigned j=0;j<components;++j) peak=fmax(peak,fabs((double)p->before[j]-p->after[j]));
-            if (!peak || !isfinite(peak)) return false;
-            int exponent;
-            (void)frexp(peak,&exponent);
-            if (exponent>15) return false;
-            scale=ldexpf(1.f,exponent<-134?-149:exponent-15);
-            for (unsigned j=0;j<components;++j) {
-                double q=trunc(((double)p->before[j]-p->after[j])/scale);
-                if (q< -32767 || q>32767) return false;
-                d[j]=(int16_t)q;
-            }
+            if (!vertex_correction(p->before,p->after,components,d,&scale)) return false;
         }
         bool changed=false;
         for (unsigned j=0;j<components;++j) {
@@ -232,7 +249,7 @@ static bool restore_named(CPU *c,const NamedWorld *w,EceGeometryLease *g,const S
     }
     return false;
 }
-static SkyrimEceVertexResult named_scene(CPU *c,NamedWorld *w,const SkyrimEceVertexCommit *op) {
+static SkyrimEceVertexResult apply_named_scene(CPU *c,NamedWorld *w,const SkyrimEceVertexCommit *op) {
     EceNoseTarget target={.scope={.actor=w->actor,.base=w->base}};
     if (!ece_tri_stock_begin(c,read_guest,NULL)) return SKYRIM_ECE_VERTEX_REJECTED;
     bool match=parts(c,&target) && target.face==w->face;
@@ -258,6 +275,7 @@ static SkyrimEceVertexResult named_scene(CPU *c,NamedWorld *w,const SkyrimEceVer
                 if (!p[j].change) continue;
                 p[j].state->value[field]=p[j].next;
                 if (p[j].after) {
+                    sculpt_named_done(p[j].serial,p[j].before,p[j].after,p[j].part.vertices,p[j].triples,p[j].scale);
                     memcpy(p[j].state->last,p[j].after,3*p[j].part.vertices*sizeof(float));
                     p[j].state->verified=true;
                 }
@@ -282,5 +300,12 @@ release:
     if (result==SKYRIM_ECE_VERTEX_CLEANUP_ERROR) (void)ece_nose_edit_discard();
     for (unsigned i=0;i<n;++i) free(p[i].before);
     if (!ece_nose_edit_must_discard()) named_resources(named_group(w),w->identity.sex!=0,needed);
+    return result;
+}
+
+static SkyrimEceVertexResult named_scene(CPU *c,NamedWorld *w,const SkyrimEceVertexCommit *op) {
+    if (atomic_flag_test_and_set(&face_edit_running)) return SKYRIM_ECE_VERTEX_REJECTED;
+    SkyrimEceVertexResult result=apply_named_scene(c,w,op);
+    atomic_flag_clear(&face_edit_running);
     return result;
 }

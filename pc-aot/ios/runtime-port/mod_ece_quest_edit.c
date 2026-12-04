@@ -12,10 +12,11 @@
  * between invocations. The quest setter is asynchronous. */
 extern bool skse_ece_quest_player(CPU *, uint32_t *, unsigned *, bool *);
 extern bool skse_ece_quest_limited(CPU *);
+extern int skse_ece_quest_menu_mode(CPU *);
 extern bool skse_ece_quest_read(CPU *, uint32_t, char *, size_t *);
 extern bool skse_ece_quest_send(CPU *, uint32_t, const char *);
 
-enum QuestEditKind { HAIR, BODY, BODY_SCALED, NAMED, VERTICES };
+enum QuestEditKind { HAIR, BODY, BODY_SCALED, NAMED, NAMED_SCALED, VERTICES };
 typedef struct {
     enum QuestEditKind kind;
     uint32_t id;
@@ -111,8 +112,9 @@ static char *merge(const QuestOwner *owner, const QuestChange *change, const cha
     EceVertexStatus status;
     if (change->kind == HAIR)
         status = ece_quest_face_replace_hair(data, length, change->id, &wire, size);
-    else if (change->kind == NAMED)
-        status = ece_quest_face_replace_named(data, length, change->id, change->value, &wire, size);
+    else if (change->kind==NAMED || change->kind==NAMED_SCALED)
+        status=ece_quest_face_replace_named_scaled(data,length,change->id,change->value,
+                                                   change->kind==NAMED_SCALED?2:1,&wire,size);
     else if (change->kind == BODY || change->kind == BODY_SCALED)
         status = ece_quest_face_replace_body_scaled(data,length,change->id,change->value,
                                                     change->kind==BODY_SCALED?2:1,&wire,size);
@@ -128,6 +130,7 @@ static bool edit(CPU *cpu, const QuestChange *change) {
     char *snapshot = NULL, *confirmation = NULL;
     QuestOwner owner = {.cancel = atomic_load_explicit(&cancel_serial, memory_order_acquire)};
     if (!capture(cpu, &owner, &preset33)) goto done;
+    if(change->kind==NAMED_SCALED && skse_ece_quest_menu_mode(cpu)!=2) goto done;
     uint64_t now = skyrim_mobile_now();
     if (pending.wire && (!same_owner(&owner, &pending.owner) ||
         now - pending.sent_at >= UINT64_C(25000000000))) forget();
@@ -203,4 +206,8 @@ bool skyrim_ece_quest_edit_vertices(CPU *cpu, const EceSlotVertices *vertices) {
 bool skyrim_ece_quest_edit_named(CPU *cpu, unsigned id, int hundredths) {
     return ece_named_index(id) >= 0 && hundredths >= -100 && hundredths <= 100 &&
            edit(cpu, &(QuestChange){.kind = NAMED, .id = id, .value = hundredths});
+}
+bool skyrim_ece_quest_edit_named_scaled(CPU *cpu,unsigned id,int value) {
+    return ece_named_index(id)>=0 && value>=-200 && value<=200 &&
+           edit(cpu,&(QuestChange){.kind=NAMED_SCALED,.id=id,.value=value});
 }

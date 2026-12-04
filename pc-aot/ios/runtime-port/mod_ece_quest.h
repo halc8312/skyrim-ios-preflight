@@ -23,6 +23,7 @@ bool skyrim_ece_quest_edit_hair(struct CPU *, uint32_t rgb);
 bool skyrim_ece_quest_edit_body_scaled(struct CPU *, unsigned id, int signed_hundredths);
 bool skyrim_ece_quest_edit_body(struct CPU *, unsigned id, int signed_hundredths);
 bool skyrim_ece_quest_edit_vertices(struct CPU *, const EceSlotVertices *);
+bool skyrim_ece_quest_edit_named_scaled(struct CPU *,unsigned id,int hundredths);
 bool skyrim_ece_quest_edit_named(struct CPU *, unsigned id, int hundredths);
 bool skyrim_ece_quest_observe(const SkyrimVmScope *, uint32_t race, unsigned sex,
                               const char *wire, size_t length);
