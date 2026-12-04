@@ -4,6 +4,9 @@ import hashlib
 from pathlib import Path
 
 from stage_ece_nose_witness import call, insert
+from stage_ece_task_queue import stage as stage_task_queue
+from stage_ece_body import stage as stage_body
+from stage_ece_vertex_visit import bodies as vertex_visitor, stage_world
 from stage_slider import MARK, SLIDER_SHA256, UPDATE_SHA256, function_span
 
 ORIGINAL = {
@@ -146,8 +149,26 @@ def stage(root, staged):
         SPILL(); ece_retained(c, ecx); RELOAD();
     }
 """))
+    vertex = vertex_visitor(root / "gen") + HELPER.with_name("ece_vertex_scratch.c.in").read_bytes()
     stock = original["exe_185.c"]
     actor = refresh((root / "gen" / "exe_131.c").read_bytes())
     result["exe_262.c"] = insert(dispatch, DECLARATION,
-                                 after=HELPER.read_bytes() + publish(stock) + actor + finish(stock))
+                                 after=b"#include <math.h>\n#define ECE_HAS_VERTEX_VISITOR 1\n" + vertex + HELPER.read_bytes() + publish(stock) + actor + finish(stock))
+    # Original ECE replays saved face data through the ordinary PlayBink
+    # native. Older hosts and actual movies take the unmodified stock path.
+    quest_unit = "exe_203.c"
+    quest = (root / "gen" / quest_unit).read_bytes()
+    if quest_unit in staged or hashlib.sha256(quest).hexdigest() != "d82de496f7f9b698300a10c95beeecad1b9d67e75eb28beac11f2f5cafd31d4d":
+        raise ValueError("Unreviewed Classic PlayBink native")
+    quest = insert(quest, PRELUDE, after=b'#include "PcGuestEceEdit.h"\n')
+    result[quest_unit] = transform(quest, "8F0A70", lambda f: insert(f, b"L_8F0A70:\n", after=b"""    if (skyrim_ece_nose_commit_selected) {
+        SPILL();
+        bool restored = skyrim_ece_nose_commit_notify(c, SkyrimEceCommitQuestRestore, 0, NULL);
+        RELOAD();
+        if (restored) { esp += 4; SPILL(); return; }
+    }
+"""))
+    result.update(stage_world(root,staged))
+    result.update(stage_body(root, result, staged))
+    result.update(stage_task_queue(root, staged))
     return result

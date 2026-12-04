@@ -171,6 +171,12 @@ int main(void) {
         for flags in ((), ("-DSKYRIM_IOS_MOD_HOOKS",)):
             self.run_fixture("test_classic_skse_face_preset", flags)
 
+    def test_localized_form_name_and_locked_receiver(self):
+        for flags in ((), ("-DSKYRIM_IOS_MOD_HOOKS",)):
+            self.run_fixture("test_classic_skse_form_name", flags)
+        self.assertIn("if (fn->operation != (S_METHOD | S_FORM_NAME))",
+                      (self.stage / "skse_compat.c").read_text())
+
     def test_game_queries_read_loaded_files_and_master_indices(self):
         lines = self.run_fixture("test_classic_skse_mod_list")
         self.assertEqual(len(lines), len(set(lines)))
@@ -179,6 +185,14 @@ int main(void) {
         self.assertIn("IOS_CLASSIC_QUERY id=0 handled=0", lines)
         for line in lines:
             self.assertRegex(line, r"^IOS_CLASSIC_QUERY id=[0-6] handled=[01]$")
+
+    @unittest.skipUnless(os.name == "posix", "needs a POSIX C compiler")
+    def test_color_form_methods_preserve_shared_palettes(self):
+        for flags in ((), ("-DSKYRIM_IOS_MOD_HOOKS",)):
+            self.run_fixture("test_classic_skse_color_form", flags)
+        registration = (self.stage / "skse_compat.c").read_text()
+        self.assertLess(registration.index("skse_virtual(c, registry, 8, 2, form_args)"),
+                        registration.index("skse_virtual(c,registry,REGISTER_SLOT,1,&object)"))
 
 
 if __name__ == "__main__":

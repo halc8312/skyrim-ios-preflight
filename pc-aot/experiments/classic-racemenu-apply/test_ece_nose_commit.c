@@ -37,6 +37,7 @@ bool skyrim_ece_nose_commit_notify(CPU *c, enum SkyrimEceCommitEvent event, uint
     assert(c == &cpu && menu == MENU && !returned);
     if (event == SkyrimEceCommitReset) { assert(!op); ++resets; return false; }
     assert(c->r[4] == STACK - 48 && c->r[1] == MENU && M32(DATA + 0x4AC) == 0x43);
+    if (event == SkyrimEceCommitSupportsVertex) return false;
     if (event == SkyrimEceCommitSupportsFace) { assert(!op); return mode >= FACE; }
     if (event == SkyrimEceCommitTick || event == SkyrimEceCommitTickFace) {
         assert(!ticks++);
@@ -181,7 +182,7 @@ static void setup(void) {
     }
     M32(TABLE + 0x10) = M32(TABLE + 0x124) = UINT32_MAX; MF64(0x108E948) = 4294967296.0;
     M32(0x1B2E8E4) = PLAYER; M32(PLAYER + 0x24) = BASE; M32(BASE) = 0x10A5964;
-    M32(0x10A598C) = 0x55B970; M32(BASE + 0xC) = 7;
+    M32(0x10A598C) = 0x55B970; M32(BASE + 0xC) = 7; M8(BASE + 0x24) = 1;
     M32(0x1B2E38C) = SAVES; M32(SAVES + 0x3E8) = CHANGES; M8(DATA + 0x334) = mode == SUPPRESSED;
     M32(PLAYER) = VT; M32(VT + 0x1FC) = GET_NULL; M32(PLAYER + 0x20) = SUB; M32(SUB + 8) = NO_SCENE;
     M32(0x1B38308) = M32(PLAYER + 0x88) = MANAGER;
@@ -247,5 +248,14 @@ int main(void) {
         assert(updates == (unsigned)(success || mode == SUPPRESSED));
         assert(end == (unsigned)success && resets == (unsigned)(mode == RESET));
     }
+    /* The retained publisher indexes +0xc0 for male and +0xcc for female.
+     * Leave the inactive array empty so the wrong offset cannot pass. */
+    mode = FACE;
+    setup();
+    M32(MENU+0xf4) = 0; M8(BASE+0x24) = 0;
+    M32(MENU+0xc0) = ROW; M32(MENU+0xc8) = 1;
+    M32(MENU+0xcc) = 0; M32(MENU+0xd4) = 0;
+    f_A5CD90(&cpu);
+    assert(!failures && published == 1 && marks == 1 && changes == 1 && updates == 1 && end == 1);
     free(MEM); return 0;
 }

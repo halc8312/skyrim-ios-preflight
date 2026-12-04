@@ -64,6 +64,15 @@ EceExtraStatus ece_extra_subset_preview(const EceExtraInput *input, EceExtraByte
  * Group membership does not verify bytes or imply a live race match.
  * A selectable ID belongs to one of the first four groups. */
 enum { ECE_HUMAN_PAIRS = 67 };
+typedef struct {
+    unsigned id;
+    char label[ECE_EXTRA_NAME];
+    const uint8_t *triples[2];
+    float scale[2];
+} EceNamedPair;
+/* Ordered records borrow the already authenticated, immutable input bytes.
+ * Retain all input buffers until the returned bank is retired. */
+EceExtraStatus ece_extra_named_bank(const EceExtraInput *,unsigned vertices,EceNamedPair out[ECE_HUMAN_PAIRS]);
 typedef enum {
     ECE_HUMAN_CME, ECE_HUMAN_ECE, ECE_HUMAN_RANS, ECE_HUMAN_ECE_CME,
     ECE_HUMAN_STOCK, ECE_HUMAN_DUPLICATE, ECE_HUMAN_ONE_SIDED, ECE_HUMAN_ABSENT,

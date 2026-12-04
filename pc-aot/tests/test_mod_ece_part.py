@@ -85,7 +85,9 @@ class EcePartTests(unittest.TestCase):
         flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2"]
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
-        subprocess.run([cc, *flags, "-I", PORT, "-I", ROOT / "tests/native", PORT / "mod_ece_profile.c",
+        geometry = ROOT / "experiments/classic-racemenu-apply"
+        subprocess.run([cc, *flags, "-I", geometry, geometry / "ece_stock_part_preview.c",
+                        geometry / "ece_tri_file.c", PORT / "mod_ece_slot.c", "-lm", "-I", PORT, "-I", ROOT / "tests/native", PORT / "mod_ece_profile.c",
                         "-x", "c", "-", "-o", cls.driver], input=DRIVER, text=True, check=True, timeout=60)
 
     def setUp(self):

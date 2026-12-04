@@ -5,6 +5,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "mod_ece_profile.h"
+#include "mod_ece_race.h"
+#include "ece_stock_part_preview.h"
 
 #include <assert.h>
 #include <fcntl.h>
@@ -91,6 +93,41 @@ static int check_preview(int data) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "head")) {
+        printf("%u\n", skyrim_ece_race_head((uint32_t)strtoul(argv[2], NULL, 10), atoi(argv[3])!=0));
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "select")) {
+        SkyrimEceReference r = skyrim_ece_reference(argv[2], strlen(argv[2]), (unsigned)atoi(argv[3]));
+        printf("%d %u %d\n", r.group, r.vertices, r.stock_nord_female);
+        return 0;
+    }
+    if (argc == 6 && !strcmp(argv[2], "reference")) {
+        python = argv[3];
+        int data = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        assert(data >= 0);
+        SkyrimEceReference reference = skyrim_ece_reference(argv[4], strlen(argv[4]), (unsigned)atoi(argv[5]));
+        SkyrimEcePreviewAssets assets;
+        assert(skyrim_ece_profile_reference_assets(data, reference, digest_preview, &assets) == SKYRIM_ECE_PROFILE_MATCH);
+        preview_calls = 0;
+        assert(skyrim_ece_profile_vertex_table_matches(data, digest_preview));
+        close(data);
+        SkyrimEcePartInfo info = skyrim_ece_reference_head_info(reference);
+        float xyz[3 * ECE_STOCK_MAX_VERTICES];
+        uint16_t indices[3 * ECE_STOCK_MAX_TRIANGLES];
+        for (int sign = -1; sign <= 1; ++sign) {
+            SkyrimEceStockFace face = {.present=(1u << SKYRIM_ECE_STOCK_FIELDS)-1};
+            for (unsigned f=0; f<SKYRIM_ECE_STOCK_FIELDS; ++f) face.value[f]=(float)sign;
+            EceStockPartSummary summary;
+            assert(ece_stock_part_preview(&info, assets.ini, assets.ini_size, assets.tri, assets.tri_size,
+                &face, xyz, 3 * ECE_STOCK_MAX_VERTICES, indices, 3 * ECE_STOCK_MAX_TRIANGLES, &summary) == ECE_STOCK_PREVIEW_OK);
+            assert(summary.vertices == reference.vertices && summary.triangles > 0);
+            assert(sign ? summary.moved > 0 : summary.moved == 0);
+            for (unsigned i=0; i<3u*summary.triangles; ++i) assert(indices[i]<reference.vertices);
+        }
+        free(assets.ini); free(assets.tri);
+        return 0;
+    }
     assert(argc == 3 || argc == 4);
     const bool preview = !strncmp(argv[2], "preview-", 8);
     const char *mode = preview ? argv[2] + 8 : argv[2];

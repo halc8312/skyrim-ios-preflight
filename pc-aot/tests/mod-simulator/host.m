@@ -183,6 +183,22 @@ uint32_t pc_guest_mod_hooks_compiled(void) {
         eceStage(@"-ECETrialFace") || eceStage(@"-ECETrialFallback")
         ? PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT : 0;
 }
+#include "mod_ece_named.h"
+bool skyrim_ece_named_list(uint32_t race,unsigned sex,SkyrimEceNamedControls *out) {
+    if (!out || race!=0x13746 || sex!=1) return false;
+    *out=(SkyrimEceNamedControls){0};
+    out->rows[0]=(SkyrimEceNamedControl){51,"ear",0,true};
+    out->rows[1]=(SkyrimEceNamedControl){52,"earheight",10,false};
+    return true;
+}
+static SkyrimEceNamedStatus named_status;
+bool skyrim_ece_named_request(const SkyrimEceView *v,unsigned id,int value) {
+    if (!v || !v->menu_open || id!=51 || value < -100 || value > 100) return false;
+    named_status=SKYRIM_ECE_NAMED_QUEUED;
+    return true;
+}
+SkyrimEceNamedStatus skyrim_ece_named_status(void) { return named_status; }
+
 bool ece_nose_edit_must_discard(void) { return skyrim_ece_request_snapshot().quarantined; }
 
 static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSString *view) {

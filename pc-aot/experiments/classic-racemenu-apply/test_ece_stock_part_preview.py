@@ -136,6 +136,7 @@ class StockPartPreviewTests(unittest.TestCase):
         self.assertEqual(xyz, struct.pack("<9f", *BASE))
 
     def test_incomplete_or_conflicting_config_is_distinct_from_absence(self):
+        self.assertEqual(self.run_preview(ini=INI + INI.splitlines(keepends=True)[0]), self.run_preview())
         for ini, st in ((INI + b"S,13,200,Dx,Ux", MISMATCH), (INI.replace(b",D0,", b",U1,"), MISMATCH),
                         (INI.replace(b",200,", b",20,", 1), UNSUPPORTED), (INI.replace(b",12,", b",0,"), UNSUPPORTED),
                         (b"x"*1026, FORMAT), (b"A\0B", FORMAT)):

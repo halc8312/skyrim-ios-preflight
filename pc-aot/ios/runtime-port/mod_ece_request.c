@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "mod_ece_request.h"
+#include "mod_ece_race.h"
 #include "mod_deploy.h"
 
 #include <math.h>
@@ -34,6 +35,8 @@ static bool valid_choice(const SkyrimEceChoice *c) {
     if (!c || !nonzero(c->digest, sizeof c->digest) ||
         !((c->kind == SKYRIM_ECE_IMPORTED && c->index >= 1 && c->index <= 40) ||
           (c->kind == SKYRIM_ECE_BUNDLED && c->index < SKYRIM_ECE_BUNDLED_COUNT))) return false;
+    if (c->save_vertices && !c->preview_vertices) return false;
+    if (c->preview_vertices && (!view.vertex_preview || !c->face.present || c->draft_fields)) return false;
     if (c->draft_fields & ~c->face.present) return false;
     if (!c->face.present) return isfinite(c->nose_height) && c->nose_height >= -1 && c->nose_height <= 1;
     if (!view.stock_face || c->face.present >> SKYRIM_ECE_STOCK_FIELDS) return false;
@@ -46,6 +49,7 @@ static bool valid_choice(const SkyrimEceChoice *c) {
 static bool same_choice(const SkyrimEceChoice *c) {
     return c && c->kind == view.choice.kind && c->index == view.choice.index &&
            !memcmp(c->digest, view.choice.digest, sizeof c->digest) &&
+           c->preview_vertices == view.choice.preview_vertices && c->save_vertices == view.choice.save_vertices &&
            c->draft_fields == view.choice.draft_fields && c->face.present == view.choice.face.present &&
            (c->face.present ? c->face.other_rows == view.choice.face.other_rows &&
                              !memcmp(c->face.value, view.choice.face.value, sizeof c->face.value)
@@ -104,6 +108,9 @@ static bool advance(bool preselected) {
     }
     view.menu_open = false;
     view.stock_face = false;
+    view.player_race = 0;
+    view.player_female = false;
+    view.vertex_preview = false;
     owner = (SkyrimEceOwner){0};
     if (view.scope.menu_generation == UINT64_MAX) {
         quarantine(SKYRIM_ECE_UNCONFIRMED);
@@ -180,9 +187,15 @@ static bool receiver(uint32_t p) {
 bool skyrim_ece_request_open(const SkyrimEceScope *s, const struct CPU *cpu,
                              uint32_t menu, uint32_t actor, uint32_t base, bool stock_face,
                              SkyrimEceOwner *out) {
+    return skyrim_ece_request_open_race(s, cpu, menu, actor, base, stock_face, 0x13746, true, out);
+}
+
+bool skyrim_ece_request_open_race(const SkyrimEceScope *s, const struct CPU *cpu,
+                                  uint32_t menu, uint32_t actor, uint32_t base, bool stock_face,
+                                  uint32_t player_race, bool female, SkyrimEceOwner *out) {
     enter();
     if (!view.enabled || !same_scope(s)) return leave(false);
-    bool valid = out && cpu && receiver(menu) && receiver(actor) && receiver(base) &&
+    bool valid = out && cpu && skyrim_ece_race_head(player_race,female) && receiver(menu) && receiver(actor) && receiver(base) &&
                  menu != actor && menu != base && actor != base;
     bool carry = valid && !view.menu_open && view.status == SKYRIM_ECE_SELECTED &&
                  view.when == SKYRIM_ECE_NEXT_OPEN;
@@ -190,6 +203,8 @@ bool skyrim_ece_request_open(const SkyrimEceScope *s, const struct CPU *cpu,
     if (carry) view.when = SKYRIM_ECE_LIVE_MENU;
     view.menu_open = true;
     view.stock_face = stock_face;
+    view.player_race = player_race;
+    view.player_female = female;
     opened = view.scope.menu_generation;
     owner = (SkyrimEceOwner){view.scope, cpu, menu, actor, base};
     *out = owner;
@@ -215,6 +230,12 @@ bool skyrim_ece_request_close(const SkyrimEceOwner *o) {
 void skyrim_ece_request_reset_menu(void) {
     enter();
     advance(false);
+    leave(true);
+}
+
+void skyrim_ece_request_vertex_available(const SkyrimEceOwner *o, bool available) {
+    enter();
+    if (owns(o)) view.vertex_preview = available;
     leave(true);
 }
 
@@ -250,6 +271,12 @@ bool skyrim_ece_request_dispatch(const SkyrimEceOwner *o, uint64_t id, const Sky
 bool skyrim_ece_request_report(const SkyrimEceOwner *o, uint64_t id, SkyrimEceReport event) {
     enter();
     if (!current(o, id)) return leave(false);
+    if (event == SKYRIM_ECE_REPORT_VERTEX) {
+        if (view.status != SKYRIM_ECE_DISPATCHED || !view.choice.preview_vertices) return leave(false);
+        view.vertex_preview = false;
+        view.status = view.choice.save_vertices ? SKYRIM_ECE_VERTEX_SAVING : SKYRIM_ECE_VERTEX_PREVIEWED;
+        return leave(true);
+    }
     if (event == SKYRIM_ECE_REPORT_UNCONFIRMED || event == SKYRIM_ECE_REPORT_CLEANUP_FAILED) {
         quarantine(event == SKYRIM_ECE_REPORT_CLEANUP_FAILED ? SKYRIM_ECE_CLEANUP_FAILED : SKYRIM_ECE_UNCONFIRMED);
         return leave(true);
@@ -266,6 +293,14 @@ bool skyrim_ece_request_report(const SkyrimEceOwner *o, uint64_t id, SkyrimEceRe
     if (event == SKYRIM_ECE_REPORT_GEOMETRY) view.status = SKYRIM_ECE_GEOMETRY_VERIFIED;
     expected = event == SKYRIM_ECE_REPORT_ACTOR_REFRESH ? READY_TO_FINISH : expected + 1;
     return leave(true);
+}
+
+bool skyrim_ece_request_vertex_readback(const SkyrimEceScope *s, uint64_t id, bool stored) {
+    enter();
+    bool current = view.enabled && view.menu_open && !view.quarantined && same_scope(s) && id && view.serial==id &&
+        view.status==SKYRIM_ECE_VERTEX_SAVING && view.choice.preview_vertices && view.choice.save_vertices;
+    if (current) view.status=stored ? SKYRIM_ECE_VERTEX_SAVED : SKYRIM_ECE_VERTEX_PREVIEWED;
+    return leave(current);
 }
 
 bool skyrim_ece_request_finish(const SkyrimEceOwner *o, uint64_t id, bool (*finalize)(void *), void *ctx) {

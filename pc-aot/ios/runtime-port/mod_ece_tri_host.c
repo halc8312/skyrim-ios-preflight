@@ -23,7 +23,7 @@ enum {
     FIRST_MAPPED = 0x10000, LOOSE_STREAM = 0x110CD68,
     ARCHIVE_STREAM = 0x110CBB4, ARCHIVE_ENTRY_STREAM = 0x110CBE4,
     LOOSE_FILE_HANDLE = 0x1C, LOOSE_BACKING_STREAM = 0x30, LOOSE_READ_RETURN = 0xA580E2,
-    TRI_FROM_ENTRY = 0x2C, RUNTIME_TRI_VTABLE = 0x10BE9D4, TRI_CACHE_LIMIT = 16,
+    TRI_FROM_ENTRY = 0x2C, RUNTIME_TRI_VTABLE = 0x10BE9D4, TRI_CACHE_LIMIT = 2 * SKYRIM_ECE_PART_COUNT,
     UNKNOWN = 0, LOOSE = 1, BSA = 2
 };
 
@@ -91,7 +91,7 @@ bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest) {
         return false;
     }
     head->info = skyrim_ece_profile_head_info;
-    /* At most five small files, once in an explicitly enabled ECE launch.
+    /* Authenticate installed face parts once per explicitly enabled ECE launch.
      * No directory enumeration or hashing inside a guest call. An absent
      * scar must not disqualify the parts of a face that has no such scar. */
     for (SkyrimEcePart part = SKYRIM_ECE_PART_EYES; part < SKYRIM_ECE_PART_COUNT; ++part) {

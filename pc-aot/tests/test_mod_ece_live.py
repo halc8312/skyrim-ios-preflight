@@ -3,18 +3,35 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 
 from test_mod_ece_face_preview import IDS
+from test_mod_ece_profile import COMMON, FACE, RACE, SLIDERS
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = ROOT / "ios/runtime-port"
 APPLY = ROOT / "experiments/classic-racemenu-apply"
 SLOT = (b"# CharacterMakingExtender face data\n# character race: Nord\n"
         b"# version: 2.0\n# 'uniqueID, value' pair\n12, 0.75\n")
+# Source metadata and actual vanilla race/head records in a bound menu.
+RACES = {
+    "breton": ("Breton", 0x13741, 0x51621), "imperial": ("Imperial", 0x13744, 0x5161d),
+    "redguard": ("Redguard", 0x13748, 0x51622), "nordvampire": ("Nord", 0x88794, 0x51623),
+    "darkelf": ("Dark Elf", 0x13742, 0x5161c), "highelf": ("High Elf", 0x13743, 0x5161e),
+    "woodelf": ("Wood Elf", 0x13749, 0x5161f), "orc": ("Orc", 0x13747, 0x5161b),
+    "wrong_source": ("Nord", 0x13741, 0x51621), "wrong_head": ("Breton", 0x13741, 0x51623),
+    "ygnord": ("YgNord", 0x07002894, 0x07002893),
+    "ygnord_vampire": ("YgNord", 0x050038bb, 0x05002893),
+    "wrong_plugin": ("YgNord", 0x07002894, 0x07002893),
+    "wrong_winner": ("YgNord", 0x07002894, 0x07002893),
+    "wrong_path": ("Breton", 0x13741, 0x51621),
+}
+MALE_HEADS = dict(breton=0x51633, imperial=0x51630, redguard=0x5162e, nordvampire=0x5162f,
+                  darkelf=0x5162c, highelf=0x5162d, woodelf=0x5162b, orc=0x5162a)
 RT = """#pragma once
 #include <stdint.h>
 #define GUEST_VA_END 0x1C00000u
@@ -39,7 +56,7 @@ class EceLiveTests(unittest.TestCase):
         (build / "x86.h").write_text('#include "rt.h"\n', encoding="ascii")
         (build / "rt_table.h").write_text("typedef struct FnEntry FnEntry;\n", encoding="ascii")
         cls.driver = build / "ece-live"
-        flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+        flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", "-DSKYRIM_ECE_QUEST_EDIT_TEST",
                  "-I", build, "-I", PORT, "-I", APPLY, "-I", ROOT / "ios/private-abi",
                  "-I", APPLY.parent / "fuz-voice", "-ffunction-sections", "-fdata-sections",
                  "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"]
@@ -48,8 +65,8 @@ class EceLiveTests(unittest.TestCase):
             if sys.platform.startswith("linux"):
                 flags += ["-fno-pie", "-no-pie"]
         files = [PORT / (name + ".c") for name in (
-            "mod_ece_live", "mod_ece_menu", "mod_ece_request", "mod_ece_slot", "mod_ece_trial", "mod_deploy")]
-        files += [APPLY / (name + ".c") for name in ("ece_nose_edit", "ece_nose_preview", "ece_tri_lease", "ece_stock_pairs")]
+            "classic_vm_epoch", "mod_ece_quest_replay", "mod_ece_quest", "mod_ece_live", "mod_ece_menu", "mod_ece_request", "mod_ece_profile", "mod_ece_slot", "mod_ece_trial", "mod_deploy")]
+        files += [APPLY / (name + ".c") for name in ("ece_extra_preview", "ece_tri_file", "ece_quest_face", "ece_vertex_record", "ece_slot_vertices", "ece_nose_edit", "ece_nose_preview", "ece_tri_lease", "ece_stock_pairs")]
         subprocess.run([cc, *flags, ROOT / "tests/native/test_mod_ece_live.c", *files,
                         "-lm", "-o", cls.driver], check=True, timeout=60)
 
@@ -62,9 +79,75 @@ class EceLiveTests(unittest.TestCase):
                 imported.parent.mkdir(parents=True)
                 bundled.parent.mkdir(parents=True)
                 preset = SLOT
+                if case.startswith("world_named"):
+                    inputs=Path(os.environ["SKYRIM_TEST_ECE_DEFAULT_DATA"])
+                    male=case.endswith("_male")
+                    group=next((g for g in ("Elf","Orc") if g.lower() in case),"Human")
+                    head=FACE.with_name("maleHeadCustomizations.tri") if male else FACE
+                    suffix="Male" if male else "Female"
+                    paths=[RACE,head,COMMON/f"{group}Races_Slider.ini"]+[COMMON/name for name in (
+                        f"baseHead{suffix}.tri",f"CME_Head{suffix}.tri","ECE_HeadMale.tri" if male else "ECEHeadFemale.tri",
+                        f"RANs_Head{suffix}.tri",suffix.lower()+"head.tri")]
+                    for relative in paths:
+                        source=inputs
+                        for component in relative.parts:
+                            source,=[p for p in source.iterdir() if p.name.lower()==component.lower()]
+                        dest=root/"Data"/relative
+                        dest.parent.mkdir(parents=True,exist_ok=True)
+                        shutil.copyfile(source,dest)
+                    # Independent original 1.59 source for slider 92. Compare
+                    # every coordinate after apply, removal, and opposite sign.
+                    tri=(root/"Data"/COMMON/("RANs_HeadMale.tri" if male else "CME_HeadFemale.tri")).read_bytes()
+                    h=struct.unpack_from("<8s14I",tri)
+                    n=h[1]*3
+                    offset=64+h[1]*12+h[2]*24+h[6]*8
+                    found={}
+                    for _ in range(h[8]):
+                        length,=struct.unpack_from("<I",tri,offset)
+                        key=tri[offset+4:offset+3+length].decode("ascii").lower()
+                        scale,*raw=struct.unpack_from(f"<f{n}h",tri,offset+4+length)
+                        found[key]=(scale,raw)
+                        offset+=8+length+2*n
+                    def f32(x):
+                        return struct.unpack("<f",struct.pack("<f",x))[0]
+                    right,up=found["rans_foreheadforward" if male else "cme_nosedownward"]
+                    left,down=found["rans_foreheadback" if male else "cme_noseupward"]
+                    positive=[f32(x*f32(right*.5)) for x in up]
+                    negative=[f32(f32(y-x*f32(right*.5))+z*f32(left*.5)) for x,y,z in zip(up,positive,down)]
+                    (root/"named-expected").write_bytes(struct.pack(f"<{n*2}f",*positive,*negative))
+                    if case=="world_named_bad_source":
+                        dest=root/"Data"/COMMON/"CME_HeadFemale.tri"
+                        dest.write_bytes(tri[:-1]+bytes([tri[-1]^1]))
                 if case.startswith("face_"):
                     fields = (IDS[0], IDS[1], IDS[4]) if case == "face_sparse" else IDS
                     preset = SLOT[:SLOT.rfind(b"12,")] + b"".join(f"{field}, 0.75\n".encode() for field in fields)
+                if case.startswith("face_vertex"):
+                    preset += b"-800, 996\n800, 0\n-10000, 16678783\n"
+                race_id = head_id = 0
+                if case.startswith("world_named"):
+                    key="darkelf" if "elf" in case else "orc" if "orc" in case else "imperial"
+                    _,race_id,head_id=RACES[key]
+                    if case.endswith("_male"):
+                        head_id=MALE_HEADS[key]
+                if case.startswith("face_race_"):
+                    key = case[len("face_race_"):].removesuffix("_male")
+                    name, race_id, head_id = RACES[key]
+                    if case.endswith("_male"):
+                        head_id = ((race_id & 0xff000000) | 0xbf85) if name=="YgNord" else MALE_HEADS[key]
+                    preset = preset.replace(b"# character race: Nord", f"# character race: {name}".encode()) + (b"1, 0\n" if case.endswith("_male") else b"1, 1\n")
+                    if name == "YgNord":
+                        plugin = Path(os.environ["SKYRIM_TEST_ECE_YGNORD_ESP"])
+                        if case == "face_race_wrong_winner":
+                            (root / "Data/EnhancedCharacterEdit.esp").write_bytes(b"wrong")
+                        else:
+                            shutil.copyfile(plugin, root / "Data/EnhancedCharacterEdit.esp")
+                    if name in ("Dark Elf", "High Elf", "Wood Elf", "Orc"):
+                        group = "Orc" if name == "Orc" else "Elf"
+                        source = next(p for p in Path(os.environ["SKYRIM_TEST_ECE_DEFAULT_DATA"]).rglob("*.ini")
+                                      if p.name.lower() == f"{group}Races_Slider.ini".lower())
+                        dest = root / "Data" / COMMON / source.name
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, dest)
                 imported.write_bytes(preset)
                 bundled.write_bytes(SLOT.replace(b"0.75", b"0.750"))
                 chosen = bundled if case == "bundled" else imported
@@ -72,14 +155,17 @@ class EceLiveTests(unittest.TestCase):
                 marker = root / "profile/.ece-edit-pending"
                 if case == "existing":
                     marker.touch()
-                run=subprocess.run([self.driver, sys.executable, case, digest, mode], check=True, timeout=15,
+                run=subprocess.run([self.driver, sys.executable, case, digest, mode, str(race_id), str(head_id)], timeout=15,
                                    cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
                 records=[s for s in run.stderr.splitlines() if s.startswith("IOS_ECE_EDIT ")]
                 if mode=="success" or case in ("unchanged","missing","partial"):
                     expected=6 if mode=="success" else {"unchanged":7,"missing":8,"partial":13}[case]
                     self.assertEqual(records,[f"IOS_ECE_EDIT schema=1 status={expected}"])
                 for rec in records:
-                    self.assertRegex(rec,r"^IOS_ECE_EDIT schema=1 status=(?:[6-9]|1[0-4])$")
+                    self.assertRegex(rec,r"^IOS_ECE_EDIT schema=1 status=(?:[6-9]|1[0-7])$")
+                if case == "face_vertex_save":
+                    self.assertEqual(records, ["IOS_ECE_EDIT schema=1 status=16", "IOS_ECE_EDIT schema=1 status=17"])
                 self.assertEqual(marker.exists(), mode == "discard" or case == "existing")
                 self.assertEqual(bundled.read_bytes(), SLOT.replace(b"0.75", b"0.750"))
                 if case not in ("missing", "bytes"):
@@ -99,8 +185,37 @@ class EceLiveTests(unittest.TestCase):
     def test_apply_existing_face_and_preserve_omitted_fields(self):
         self.run_cases("success", "face_all face_sparse face_draft")
 
+    def test_apply_only_the_matching_live_race_and_head(self):
+        self.run_cases("success", "face_race_breton face_race_imperial face_race_redguard face_race_nordvampire "
+                       "face_race_breton_male face_race_imperial_male face_race_redguard_male face_race_nordvampire_male")
+        self.run_cases("before", "face_race_wrong_head face_race_wrong_source face_race_wrong_path")
+
+    @unittest.skipUnless(os.getenv("SKYRIM_TEST_ECE_DEFAULT_DATA"), "owner's signed Elf and Orc slider tables required")
+    def test_apply_with_owned_elf_and_orc_slider_tables(self):
+        self.run_cases("success", "face_race_darkelf face_race_highelf face_race_woodelf face_race_orc "
+                       "face_race_darkelf_male face_race_highelf_male face_race_woodelf_male face_race_orc_male")
+
+    @unittest.skipUnless(os.getenv("SKYRIM_TEST_ECE_YGNORD_ESP"), "owner's optional ECE ygNord ESP required")
+    def test_ygnord_resolves_actual_plugin_index_and_head(self):
+        self.run_cases("success", "face_race_ygnord face_race_ygnord_male "
+                       "face_race_ygnord_vampire face_race_ygnord_vampire_male")
+        self.run_cases("before", "face_race_wrong_plugin face_race_wrong_winner")
+
     def test_face_requires_the_same_load_and_unambiguous_live_rows(self):
         self.run_cases("before", "face_other_save face_missing_slider face_duplicate face_tamper")
+
+    def test_world_fresh_fod_lifetime(self):
+        self.run_cases("world","world")
+
+    @unittest.skipUnless(os.getenv("SKYRIM_TEST_ECE_DEFAULT_DATA"), "owner's six original ECE 1.59 TRIs required")
+    def test_named_morphs_preserve_authoritative_quest_and_live_fod(self):
+        self.run_cases("world","world_named world_named_elf world_named_orc world_named_male world_named_elf_male world_named_orc_male world_named_bad_source")
+
+    def test_vertex_save_requires_quest_readback_in_same_scope(self):
+        self.run_cases("vertex", "face_vertex_save face_vertex_save_reset face_vertex_save_other_player")
+
+    def test_scoped_vertex_preview(self):
+        self.run_cases("vertex", "face_vertex face_vertex_wrong_record face_vertex_no_write")
 
     def test_partial_face_stops_remaining_sliders(self):
         self.run_cases("discard", "face_partial")

@@ -1,0 +1,57 @@
+#include "rt.h"
+/* Bytes are private to this synchronous invocation on the current guest
+ * thread's own stack. The stock caller does all retention and unlocking.
+ * Never install the constructed record in a shared model or lookup table. */
+static bool ece_vertex_scratch_apply(CPU *c, const SkyrimEceVertexTarget *t,
+                                    float scale, const int16_t *deltas, unsigned n, bool *consumed) {
+    if (!consumed) return false;
+    *consumed = false;
+    if (!c || !t || !deltas || (n != 996 && n != 898) || !isfinite(scale) || scale == 0 || scale < -1 || scale > 1 ||
+        !t->name || !t->record || !t->geometry || !t->model_data || !t->tri) return false;
+    uint32_t sp = c->r[4];
+    uintptr_t slot = (uintptr_t)c->thread;
+    if (slot >= GUEST_STACK_SLOTS || c->fs_base != GUEST_TEB_BASE + slot * 0x2000u) return false;
+    uint32_t low = GUEST_STACK_BASE + (uint32_t)slot * GUEST_STACK_SIZE;
+    uint32_t high = TL32(c->fs_base + 4u);
+    if ((sp & 3u) || TL32(c->fs_base + 8u) != low || high > low + GUEST_STACK_SIZE ||
+        sp > high || sp < low + 65536u + n * 6u + 64u || !TL32(0x12E3538u)) return false;
+    const uint32_t record = sp - n * 6u - 36u, call = record - 20u;
+    CPU saved;
+    (memmove)(&saved, c, sizeof saved);
+    EceVertexVisit v = {.cpu = c, .actor = t->actor, .face = t->face, .part = t->part,
+        .geometry = t->geometry, .model_data = t->model_data, .tri = t->tri, .record = t->record,
+        .name = t->name, .replacement = record, .vertices = n};
+    M32(record) = t->name;
+    M32(record + 4u) = 0;
+    M32(record + 8u) = record + 36u;
+    M32(record + 12u) = M32(record + 16u) = 3u * n;
+    MF32(record + 20u) = scale;
+    M32(record + 24u) = M32(record + 28u) = n;
+    M32(record + 32u) = 0;
+    memmove(MEM + record + 36u, deltas, n * 6u);
+    M32(call) = 0; M32(call + 4u) = t->face; M32(call + 8u) = t->part;
+    M32(call + 12u) = record; MF32(call + 16u) = 1.0f;
+    c->r[1] = TL32(0x12E3538u);
+    c->r[4] = call;
+    ece_vertex_visit_part(c, &v);
+    bool returned = c->r[4] == record;
+    (memmove)(c, &saved, sizeof saved);
+    for (uint32_t a = call; a < sp; ++a) ((volatile uint8_t *)MEM)[a] = 0;
+    *consumed = v.consumed;
+    return returned && v.consumed;
+}
+
+void skyrim_ece_fod_changed(CPU *c, uint32_t shape, uint32_t extra, bool created) {
+    SkyrimEceFodEvent event;
+    event.extra = extra;
+    event.shape = shape;
+    event.model = created ? TL32(shape + 0xB0u) : 0;
+    event.positions = created ? TL32(extra + 0xCu) : 0;
+    skyrim_ece_nose_commit_notify(c,created ? SkyrimEceFodBuilt : SkyrimEceFodRetiring,0,&event.anchor);
+}
+void skyrim_ece_player_scene(CPU *c, uint32_t actor) {
+    SkyrimEceVertexCommit event;
+    event.anchor.actor = actor;
+    event.apply = ece_vertex_scratch_apply;
+    skyrim_ece_nose_commit_notify(c,SkyrimEcePlayerScene,0,&event.anchor);
+}

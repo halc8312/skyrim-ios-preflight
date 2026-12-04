@@ -105,6 +105,10 @@ def patch_platform(s: str) -> str:
         '#ifdef SKYRIM_IOS_ECE_PRESET_EDIT\n#include "mod_ece_shortcut.h"\n'
         'static SDL_Scancode appearance_scan(unsigned key) {\n'
         "    if (key >= 'a' && key <= 'z') return (SDL_Scancode)(SDL_SCANCODE_A + key - 'a');\n"
+        "    if (key >= '1' && key <= '9') return (SDL_Scancode)(SDL_SCANCODE_1 + key - '1');\n"
+        "    if (key == '0') return SDL_SCANCODE_0;\n"
+        "    if (key == '.') return SDL_SCANCODE_PERIOD;\n"
+        "    if (key == ' ') return SDL_SCANCODE_SPACE;\n"
         "    if (key == '`') return SDL_SCANCODE_GRAVE;\n"
         '    if (key == 13) return SDL_SCANCODE_RETURN;\n'
         '    return key == 27 ? SDL_SCANCODE_ESCAPE : SDL_SCANCODE_UNKNOWN;\n}\n#endif', "platform includes")

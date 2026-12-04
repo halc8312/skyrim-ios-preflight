@@ -17,13 +17,13 @@ import tempfile
 import unittest
 
 from test_ece_nose_vertices import HERE, PORT, ROOT, PARTS, ASSETS, fixture_sources, validate_generation
-from stage_slider import function_span
+from stage_ece_vertex_visit import bodies
 
 
 def part_input(data, sparse=None):
-    """Use known on-disk ordinals. The case addresses only the female head."""
+    """Use known on-disk ordinals. Use the shipped last record of either authenticated head."""
     magic, vertices, faces, _, _, _, uv, _, count = struct.unpack_from("<8s8I", data)
-    if magic != b"FRTRI003" or vertices != 996 or not 123 < count < 176:
+    if magic != b"FRTRI003" or (vertices,count) not in ((996,124),(898,134)):
         raise ValueError("Unexpected ECE model")
     offset = 64 + 12 * vertices + 24 * faces + 8 * uv
     inputs = bytearray()
@@ -38,7 +38,7 @@ def part_input(data, sparse=None):
             if name != b"NoseDown\0":
                 raise ValueError("Unexpected companion record")
             tag = 1
-        elif ordinal == 123:
+        elif ordinal == count-1:
             if name != b"NoseType33\0":
                 raise ValueError("Unexpected Type33 record")
             tag = 2
@@ -52,29 +52,18 @@ def part_input(data, sparse=None):
 
 
 def scoped_fixture_sources(gen):
-    code = fixture_sources(gen)
-    start, end = function_span(code, "5A75F0")
-    selector = code[start:end].replace(b"void f_5A75F0(", b"static void scoped_vertex_apply(", 1)
-    lookup = b"SPILL(); f_5A7570(c); RELOAD();\n"
-    if selector.count(lookup) != 1:
-        raise ValueError("Type33 fixture expects exactly one reviewed record lookup")
-    # Keep the stock result unless this fixture verifies the synchronous
-    # call's lease. This clone is visible only at one part visitor call.
-    prototype = b"uint32_t ece_vertex_scope_record(CPU *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);\n"
-    selector = prototype + selector.replace(lookup, lookup + b"""    eax = ece_vertex_scope_record(c, esi,
-        M32(esp + 0x18u), M32(esp + 0x14u), eax, M32(esp + 0x10u), M32(esp + 0x20u));
-""", 1)
-    start, end = function_span(code, "5A5B70")
-    part = code[start:end]
-    site = b"M32(esp) = 0x5A5C79u; SPILL(); f_5A75F0(c); RELOAD();"
-    if part.count(site) != 1:
-        raise ValueError("Expected the reviewed locked vertex application call")
-    part = part.replace(site, site.replace(b"f_5A75F0", b"scoped_vertex_apply"), 1)
-    return code[:start] + selector + part + code[end:]
+    probe = b"""
+bool test_vertex_scratch(CPU *c, const SkyrimEceVertexTarget *t, float scale,
+                         const int16_t *d, unsigned n, bool *consumed) {
+    return ece_vertex_scratch_apply(c,t,scale,d,n,consumed);
+}
+"""
+    return (fixture_sources(gen) + bodies(gen) + b'#include "PcGuestEceEdit.h"\n#include <math.h>\n'
+            + (HERE / "ece_vertex_scratch.c.in").read_bytes() + probe)
 
 
 class EceStockVertexTests(unittest.TestCase):
-    def owned_inputs(self):
+    def owned_inputs(self, male=False):
         owner = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
         package = os.environ.get("SKYRIM_TEST_ECE_DEFAULT_DATA")
         compiler = shutil.which(os.environ.get("CC", "cc"))
@@ -84,7 +73,8 @@ class EceStockVertexTests(unittest.TestCase):
         generation = Path(owner).resolve()
         state = json.loads((generation / "generation.json").read_text(encoding="utf-8"))
         validate_generation(state)
-        head_name, length, digest, _ = PARTS[1]
+        head_name, length, digest = ("maleHeadCustomizations.tri", 783120,
+            "8b33d232b12268921eea35a4abd9a283e2c757e4f52ed02ba652a9ffd77774c1") if male else PARTS[1][:3]
         head = Path(package).resolve()
         for part in (ASSETS / head_name).parts:
             head, = [p for p in head.iterdir() if p.name.lower() == part.lower()]
@@ -110,7 +100,7 @@ class EceStockVertexTests(unittest.TestCase):
             flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
             if sys.platform.startswith("linux"):
                 flags += ["-fno-pie", "-no-pie"]
-        subprocess.run([compiler, *flags, "-I", PORT, "-isystem", work, "-isystem", generation / "gen",
+        subprocess.run([compiler, *flags, "-I", PORT, "-I", ROOT / "ios/private-abi", "-I", HERE, "-isystem", work, "-isystem", generation / "gen",
                         "-isystem", generation / "source/runtime", entry,
                         HERE / fixture, HERE / "ece_vertex_record.c", HERE / "ece_nose_preview.c",
                         "-DECE_TEST_MORPH_TRANSFER", HERE / "test_face_morph_save.c",
@@ -142,11 +132,12 @@ class EceStockVertexTests(unittest.TestCase):
     def test_scoped_substitute_never_mutates_shared_tri(self):
         generation, compiler, tri = self.owned_inputs()
         binary = self.build_fixture(generation, compiler, "test_ece_vertex_scope.c", scoped_fixture_sources)
-        count, body = part_input(tri)
-        for compressed in ("0", "1"):
-            with self.subTest(compressed=compressed):
-                subprocess.run([binary, str(count), compressed], input=body, cwd=binary.parent,
-                               check=True, timeout=30)
+        for n,head in ((996,tri),(898,self.owned_inputs(male=True)[2])):
+            count, body = part_input(head)
+            for compressed in ("0", "1"):
+                with self.subTest(vertices=n,compressed=compressed):
+                    subprocess.run([binary, str(n),str(count),compressed],input=body,cwd=binary.parent,
+                                   check=True,timeout=30)
 
 
 if __name__ == "__main__":

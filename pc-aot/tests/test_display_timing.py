@@ -192,7 +192,7 @@ class DisplayTimingTests(unittest.TestCase):
 # Keep the pinned DXVK adapter and its water observer in the full cache key
 # until a separate compatibility review.
 # The fixed-function shader emitter and attachment policies changed together.
-BASELINE_REUSE_IDENTITY = '834385a8ae4ff620ea730e1e02c30c8a66963a2405998a6975aebfd19de25317'
+BASELINE_REUSE_IDENTITY = 'c22e539a98566383302926cdb51ef0a571bcd59392a691badeb8bb12dc414b36'
 
 if __name__ == '__main__':
     unittest.main()

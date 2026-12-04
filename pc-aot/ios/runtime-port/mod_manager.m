@@ -45,6 +45,10 @@
 #include "enb_preset.h"
 #endif
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#include "mod_ece_profile.h"
+#include "mod_ece_race.h"
+#import "mod_ece_named_editor.h"
+#include "ece_slot_vertices.h"
 #include "PcGuestModHooksABI.h"
 #include "mod_ece_live.h"
 #include "mod_ece_trial.h"
@@ -3739,6 +3743,10 @@ typedef struct {
     uint8_t digest[40][32];
     SkyrimEceSlotStatus face_status[40];
     SkyrimEceStockFace face[40];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    uint32_t stock_source[40];
+    bool vertex_source[40];
+#endif
 } EcePreviews;
 
 /* The selected profile can differ from the one actually deployed. Never
@@ -3781,6 +3789,17 @@ static EcePreviews InspectEcePresets(NSString *directory, BOOL bundled, BOOL val
         bool hashed = !error && EceDigest(bytes,length,result.digest[i]);
         result.face_status[i] = hashed ? skyrim_ece_slot_face_preview((const char *)bytes, length, &result.face[i])
                                        : SKYRIM_ECE_SLOT_MALFORMED;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        if (hashed) {
+            EceSlotVertices vertices;
+            bool parsed = ece_slot_vertices((const char *)bytes, length, &vertices) == ECE_VERTEX_OK;
+            SkyrimEceReference reference = skyrim_ece_reference((const char *)bytes, length, parsed ? vertices.vertex_num : 0);
+            result.stock_source[i] = reference.stock_head;
+            result.vertex_source[i] = parsed && reference.stock_head && vertices.version_two &&
+                vertices.vertex_num == reference.vertices && vertices.nonzero &&
+                result.face_status[i] == SKYRIM_ECE_SLOT_OK && result.face[i].present;
+        }
+#endif
         if (!hashed && result.status[i]==SKYRIM_ECE_SLOT_OK) result.status[i]=SKYRIM_ECE_SLOT_MALFORMED;
         free(bytes);
     }
@@ -3811,13 +3830,20 @@ static NSString *EceValueText(const EcePreviews *rows, unsigned i, BOOL stockFac
 
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 static BOOL EceFaceAwaitingGame(const SkyrimEceView *v) {
-    return v->choice.face.present && v->status >= SKYRIM_ECE_CONFIRMED && v->status <= SKYRIM_ECE_GEOMETRY_VERIFIED;
+    return v->status == SKYRIM_ECE_VERTEX_SAVING || (v->choice.face.present && v->status >= SKYRIM_ECE_CONFIRMED && v->status <= SKYRIM_ECE_GEOMETRY_VERIFIED);
 }
 
 static NSString *EceStatusText(SkyrimEceView v) {
     if (v.quarantined || ece_nose_edit_must_discard())
         return T(@"The trial could not verify the edit. Restart and use your original profile.",
                  @"編集結果を確認できませんでした。再起動して元のプロファイルを使ってください。");
+    if (v.status == SKYRIM_ECE_VERTEX_SAVING)
+        return T(@"Keep character creation open while ECE records the vertex edits.", @"頂点の変更を記録しています。キャラクター作成画面を開いたままお待ちください。");
+    if (v.status == SKYRIM_ECE_VERTEX_SAVED)
+        return T(@"ECE recorded the vertex edits. Finish character creation and make a new game save.", @"ECEに頂点の変更を記録しました。キャラクター作成を終え、新しいスロットにゲームをセーブしてください。");
+    if (v.status==SKYRIM_ECE_VERTEX_PREVIEWED)
+        return T(@"Vertex preview shown. The offsets are stored in the preset copy.",
+                 @"頂点のプレビューを反映しました。頂点の値はプリセットのコピーに保存されています。");
     if (v.status==SKYRIM_ECE_APPLIED) {
         if (v.choice.face.present)
             return [NSString stringWithFormat:T(@"Standard face settings applied (%u/18). Check the face in the game.",
@@ -3837,7 +3863,7 @@ static NSString *EceStatusText(SkyrimEceView v) {
     if (EceFaceAwaitingGame(&v))
         return T(@"Close Settings to apply. Return here to see the result.", @"設定を閉じると反映します。結果はこの画面で確認できます。");
     if (!v.menu_open)
-        return T(@"Open character creation with a female Nord, then return here.", @"ノルド女性のキャラクター作成画面を開いた状態で、ここに戻ってください。");
+        return T(@"Open character creation with a supported character, then return here.", @"対応するキャラクターの作成画面を開き、ここに戻ってください。");
     if (v.stock_face)
         return T(@"Choose a preset to apply its standard face settings.", @"プリセットを選ぶと、含まれる顔の標準項目を反映できます。");
     return T(@"Choose a preset to apply only its Nose Height.", @"プリセットを選ぶと、その鼻の高さだけを反映できます。");
@@ -3872,6 +3898,9 @@ static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListContr
                        NSString *name, const EcePreviews *rows, unsigned i, BOOL bundled) {
     if (rows->face_status[i] != SKYRIM_ECE_SLOT_OK) return;
     NSData *expected = [NSData dataWithBytes:rows->digest[i] length:sizeof rows->digest[i]];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    uint32_t stockSource = rows->stock_source[i];
+#endif
     __weak SKListController *weak = screen;
     details[@(row)] = [^{
         SKListController *current = weak;
@@ -3903,7 +3932,8 @@ static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListContr
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
                 __block __weak UIViewController *weakEditor = nil;
                 SkyrimEceView seen = skyrim_ece_request_snapshot();
-                if (seen.enabled && seen.menu_open && seen.stock_face && !seen.quarantined &&
+                if (stockSource && stockSource == skyrim_ece_preset_head(seen.player_race,seen.player_female) &&
+                    seen.enabled && seen.menu_open && seen.stock_face && !seen.quarantined &&
                     [pid isEqual:activeProfile] && EceTrialProfile(ProfileById(pid))) {
                     applyDraft = ^(NSData *draft) {
                         UIViewController *presenter = weakEditor;
@@ -3943,7 +3973,7 @@ static void EceConfirmChoice(UIViewController *screen, NSString *pid, NSString *
     [identity getUUIDBytes:uuid];
     if (v.scope.profile_generation != seen.scope.profile_generation || v.scope.menu_generation != seen.scope.menu_generation ||
         !v.enabled || memcmp(uuid,v.scope.profile,16) || !v.menu_open || EceFaceAwaitingGame(&v) ||
-        v.stock_face != (choice.face.present != 0) ||
+        v.stock_face != (choice.face.present != 0) || (choice.preview_vertices && !v.vertex_preview) ||
         !skyrim_ece_request_select(&v,SKYRIM_ECE_LIVE_MENU,&choice,&selected)) {
         if ([screen isKindOfClass:SKListController.class]) {
             SKListController *list = (SKListController *)screen;
@@ -3953,7 +3983,17 @@ static void EceConfirmChoice(UIViewController *screen, NSString *pid, NSString *
     }
     NSString *question;
     NSString *apply;
-    if (choice.face.present) {
+    if (choice.save_vertices) {
+        question = T(@"Apply these vertex edits to the player and record them in ECE? Close Settings and keep character creation open until the edit is recorded.", @"この頂点編集をプレイヤーに反映し、ECEに記録しますか？ 設定を閉じ、記録が終わるまでキャラクター作成画面を開いたままにしてください。");
+        apply = T(@"Apply and record vertices", @"頂点を反映して記録");
+    } else if (choice.preview_vertices) {
+        question = T(@"Preview this saved preset’s vertex edits on the female Nord once? Close Settings to see the result. The preview lasts until the game rebuilds the head.",
+                     @"保存済みプリセットの頂点編集を、ノルド女性に一度だけ表示しますか？ 設定を閉じると、ゲームが頭部を再生成するまで結果を確認できます。");
+        apply = T(@"Preview vertices", @"頂点をプレビュー");
+    } else if (v.player_race != 0x13746 || !v.player_female) {
+        question = T(@"Apply this preset’s standard settings to your current character?", @"このプリセットの標準設定を現在のキャラクターに反映しますか？");
+        apply = choice.face.present ? T(@"Apply face settings", @"顔の標準項目を反映") : T(@"Apply Nose Height", @"鼻の高さを反映");
+    } else if (choice.face.present) {
         question = [NSString stringWithFormat:T(@"Apply this preset to the female Nord in the ECE test profile? It contains %u of the 18 standard face settings.",
                                                 @"このプリセットの顔の標準項目（18項目中%u項目）を、ECE試験用プロファイルのノルド女性に反映しますか？"),
                                               EceFieldCount(&choice.face)];
@@ -3983,6 +4023,8 @@ static void EceConfirmChoice(UIViewController *screen, NSString *pid, NSString *
 }
 static void EceAction(NSMutableDictionary *actions,NSUInteger row, SKListController *screen,NSString *pid,
                       NSString *name,const EcePreviews *rows,unsigned i,bool bundled,BOOL stockFace) {
+    SkyrimEceView seen = skyrim_ece_request_snapshot();
+    if (!rows->stock_source[i] || rows->stock_source[i] != skyrim_ece_preset_head(seen.player_race,seen.player_female)) return;
     SkyrimEceChoice choice={.kind=bundled?SKYRIM_ECE_BUNDLED:SKYRIM_ECE_IMPORTED,.index=bundled?i:i+1,
         .nose_height=rows->value[i]};
     if (stockFace) {
@@ -3991,7 +4033,24 @@ static void EceAction(NSMutableDictionary *actions,NSUInteger row, SKListControl
     } else if (rows->status[i] != SKYRIM_ECE_SLOT_OK) return;
     memcpy(choice.digest,rows->digest[i],sizeof choice.digest);
     __weak SKListController *weak=screen;
-    actions[@(row)]=[^{ EceConfirmChoice(weak,pid,name,choice,skyrim_ece_request_snapshot()); } copy];
+    actions[@(row)]=[^{ EceConfirmChoice(weak,pid,name,choice,seen); } copy];
+}
+static void EceVertexAction(NSMutableArray *lines, NSMutableDictionary *actions, SKListController *screen,
+                            NSString *pid, NSString *name, const EcePreviews *rows, unsigned i,
+                            BOOL bundled, SkyrimEceView seen) {
+    if (!seen.enabled || !seen.menu_open || !seen.vertex_preview || seen.quarantined ||
+        EceFaceAwaitingGame(&seen) || !rows->vertex_source[i] ||
+        rows->stock_source[i] != skyrim_ece_preset_head(seen.player_race,seen.player_female)) return;
+    SkyrimEceChoice choice = {.kind = bundled ? SKYRIM_ECE_BUNDLED : SKYRIM_ECE_IMPORTED,
+        .index = bundled ? i : i + 1, .face = rows->face[i], .preview_vertices = true};
+    memcpy(choice.digest, rows->digest[i], sizeof choice.digest);
+    __weak SKListController *weak = screen;
+    actions[@(lines.count)] = [^{ EceConfirmChoice(weak, pid, name, choice, seen); } copy];
+    [lines addObject:[NSString stringWithFormat:T(@"Preview vertices in game · %@", @"ゲームで頂点をプレビュー · %@"), name]];
+    SkyrimEceChoice persistent = choice;
+    persistent.save_vertices = true;
+    actions[@(lines.count)] = [^{ EceConfirmChoice(weak, pid, name, persistent, seen); } copy];
+    [lines addObject:[NSString stringWithFormat:T(@"Apply and record vertices · %@", @"頂点を反映して記録 · %@"), name]];
 }
 static void EceCreateAlert(SKListController *screen,NSString *pid) {
     if (!screen || screen.navigationController.topViewController!=screen || screen.presentedViewController) return;
@@ -4257,6 +4316,7 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                                  @"鼻の高さを標準の範囲（−1〜+1）で表示します。キャラクターの外見やセーブは変更しません。");
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
             bool edit=false;
+            SkyrimEceView vertexView = {0};
 #endif
             if (![SelectedProfile()[@"id"] isEqual:pid] || !ProfileById(pid)) {
                 [lines addObject:T(@"Could not check the presets in this profile.", @"このプロファイルのプリセットを確認できませんでした。")];
@@ -4282,14 +4342,28 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                         SkyrimEceView current=skyrim_ece_request_snapshot();
                         edit=current.enabled && !current.quarantined && !ece_nose_edit_must_discard();
                         stockFace = edit && current.stock_face;
+                        if (stockFace) vertexView = current;
                         [lines addObject:current.enabled ? EceStatusText(current) :
                             T(@"ECE editing is unavailable with the currently loaded MOD files.",
                               @"現在読み込まれているMODファイルではECEの編集を使用できません。")];
+                        if (edit) {
+                            __weak SKListController *weak=preview;
+                            actions[@(lines.count)]=[^{
+                                SKListController *screen=weak;
+                                if (!screen || screen.navigationController.topViewController!=screen ||
+                                    ![pid isEqual:SelectedProfile()[@"id"]]) return;
+                                [screen.navigationController pushViewController:skyrim_ece_named_editor(skyrim_ece_request_snapshot()) animated:YES];
+                            } copy];
+                            [lines addObject:T(@"ECE face details", @"ECEの顔の微調整")];
+                        }
                         if (edit && current.menu_open) {
                             footer = stockFace ? T(@"This trial applies up to 18 standard face settings to a female Nord, including the nose, eyes, cheeks and jaw.",
                                                    @"この試験ではノルド女性に、鼻・目・頬・顎など標準の顔設定を最大18項目反映できます。")
                                                : T(@"Only Nose Height changes. Other sliders, hair, and custom races stay as they are.",
                                                    @"変更するのは鼻の高さだけです。他のスライダー、髪、カスタム種族は変更しません。");
+                            if (current.player_race != 0x13746 || !current.player_female)
+                                footer = T(@"Choose a preset for the current character’s race to apply its standard face settings.",
+                                           @"現在のキャラクターと同じ種族のプリセットを選ぶと、顔の標準項目を反映できます。");
                             if (preview.eceReturnToCharacterMenu) {
                                 footer = [footer stringByAppendingFormat:@"\n%@", T(
                                     @"Adjust hair style, hair color, skin tone, and weight in the game's character creation menu.",
@@ -4316,6 +4390,9 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                     if (edit && !stockFace) EceAction(actions,lines.count,preview,pid,[NSString stringWithFormat:@"#%u",i+1],&result,i,false,stockFace);
 #endif
                     [lines addObject:[NSString stringWithFormat:T(@"Slot %u · %@", @"スロット%u · %@"), i + 1, value]];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                    EceVertexAction(lines, actions, preview, pid, [NSString stringWithFormat:@"#%u", i+1], &result, i, NO, vertexView);
+#endif
                 }
                 if (bundled.error || (view && ![view isEqual:LaunchedEceView(pid)])) {
                     [lines addObject:T(@"Could not check the bundled ECE presets.", @"ECEの同梱プリセットを確認できませんでした。")];
@@ -4331,6 +4408,9 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                         if (edit && !stockFace) EceAction(actions,lines.count,preview,pid,name,&bundled,i,true,stockFace);
 #endif
                         [lines addObject:[NSString stringWithFormat:@"%@ · %@", name, EceValueText(&bundled, i, stockFace)]];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                        EceVertexAction(lines, actions, preview, pid, name, &bundled, i, YES, vertexView);
+#endif
                     }
                 } else if (!result.error && !result.slots) {
                     [lines addObject:T(@"Enable ECE 1.59 in this profile and restart to see its bundled presets. You can also import a numbered .slot file (1–40).",

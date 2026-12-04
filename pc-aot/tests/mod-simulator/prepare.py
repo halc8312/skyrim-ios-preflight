@@ -157,10 +157,10 @@ def fixtures(directory):
         slots = directory / "FacePresets"
         slots.mkdir()
         header = b"# CharacterMakingExtender face data\n# 'uniqueID, value' pair\n"
-        # The simulator will edit only ID 12 in a fresh numbered copy.
+        # The simulator edits IDs 12 and 51 in separate numbered copies.
         # Preserve the other stock row, the extension row and the comment.
         (slots / "_1_commonTriRaces.slot").write_bytes(header + b"# version: 2.0\n"
-            b"13, +0.375000\n12, -0.25\n# authored extension setting\n501, +0.125000\n")
+            b"13, +0.375000\n12, -0.25\n# authored extension setting\n501, +0.125000\n51, 0.00000\n")
         (slots / "_40_commonTriRaces.slot").write_bytes(header + b"# version: 9.0\n12, 0.75\n")
         # A second profile has only loose presets. The last package wins.
         state = json.loads((directory / "initial-mod-state.json").read_text(encoding="utf-8"))
@@ -297,7 +297,8 @@ def project(work, sdl_prefix, archive_prefix):
     if ece_enabled:
         if not classic_enabled:
             raise SystemExit("SKYRIM_TEST_ECE_TRIAL_UI requires the Classic ece-presets fixture")
-        app_sources.extend(("mod_ece_request.c", "mod_ece_trial.c", "mod_ece_shortcut.c"))
+        app_sources.append(ECE_SOURCE / "ece_quest_face.c")
+        app_sources.extend(("mod_ece_request.c", "mod_ece_trial.c", "mod_ece_shortcut.c", "mod_ece_named_editor.m"))
         # PcGuestModHooksABI.h uses pointer types. No generated guest
         # headers, executable, layout or function table belongs here.
         opaque = work / "UIBoundary"
@@ -610,7 +611,11 @@ if __name__ == "__main__":
                 assert (folder / "CME_save" / item.name).read_bytes() == item.read_bytes()
             edited = folder / "CME_save/_2_commonTriRaces.slot"
             from_save = folder / "CME_save/_3_commonTriRaces.slot"
-            assert {p.name for p in (folder / "CME_save").iterdir()} == {p.name for p in source.iterdir()} | {edited.name, from_save.name}
+            named = folder / "CME_save/_4_commonTriRaces.slot"
+            assert {p.name for p in (folder / "CME_save").iterdir()} == {p.name for p in source.iterdir()} | {edited.name, from_save.name, named.name}
+            original = (source / "_1_commonTriRaces.slot").read_bytes()
+            assert original.count(b"51, 0.00000") == 1
+            assert named.read_bytes() == original.replace(b"51, 0.00000", b"51, 0.01")
             verify_edited_ece_slot(source / "_1_commonTriRaces.slot", edited)
             verify_ece_slot_from_authored_save(from_save)
             copied = base / "Profiles" / copy["id"]

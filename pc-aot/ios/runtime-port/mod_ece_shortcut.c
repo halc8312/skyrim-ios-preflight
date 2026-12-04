@@ -5,22 +5,91 @@
 #include "mobile_core.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 
 enum Phase { IDLE, EXIT_JOURNAL, OPEN_CONSOLE, TYPE_COMMAND, REVIEW, SUBMIT, EXIT_CONSOLE };
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static enum Phase phase;
 static unsigned menus, frame, command_index;
+static char command[32];
+static unsigned scale_percent;
 static uint32_t blockers[16];
 static unsigned blocker_count;
 static bool overflow;
 static uint64_t generation, deadline;
 static atomic_uint held;
 static atomic_bool active;
+static atomic_bool hair_pending;
+static atomic_int hair_result;
+static uint64_t hair_generation, hair_deadline, hair_next_attempt;
+static uint32_t hair_rgb;
 
-/* No game or UIKit calls under lock. The only fixed command has an explicit
- * review step: a player's previous console line must never be submitted by a timer. */
+bool skyrim_ece_request_hair_rgb(uint64_t owner, uint32_t rgb) {
+    SkyrimEceView view = skyrim_ece_request_snapshot();
+    if (rgb > 0xffffff || !owner || !view.enabled || view.quarantined ||
+        view.scope.profile_generation != owner) return false;
+    pthread_mutex_lock(&lock);
+    bool accepted = !atomic_load(&hair_pending) && menus == CLASSIC_MENU_JOURNAL && !blocker_count && !overflow;
+    if (accepted) {
+        hair_rgb = rgb;
+        hair_generation = owner;
+        hair_deadline = skyrim_mobile_now() + UINT64_C(25000000000);
+        hair_next_attempt = 0;
+        atomic_store(&hair_result, 0);
+        atomic_store(&hair_pending, true);
+    }
+    pthread_mutex_unlock(&lock);
+    return accepted;
+}
+
+static bool hair_current(SkyrimEceView view, uint64_t now) {
+    if (!atomic_load(&hair_pending)) return false;
+    if (view.enabled && !view.quarantined && view.scope.profile_generation == hair_generation && now < hair_deadline)
+        return true;
+    atomic_store(&hair_result, -1);
+    atomic_store(&hair_pending, false);
+    return false;
+}
+
+bool skyrim_ece_next_hair_rgb(uint64_t *owner, uint32_t *rgb) {
+    if (!atomic_load(&hair_pending)) return false;
+    SkyrimEceView view = skyrim_ece_request_snapshot();
+    uint64_t now = skyrim_mobile_now();
+    pthread_mutex_lock(&lock);
+    bool ready = hair_current(view, now) && now >= hair_next_attempt;
+    if (ready) {
+        *owner = hair_generation;
+        *rgb = hair_rgb;
+        hair_next_attempt = now + UINT64_C(100000000);
+    }
+    pthread_mutex_unlock(&lock);
+    return ready;
+}
+
+void skyrim_ece_finish_hair_rgb(uint64_t owner, bool success) {
+    pthread_mutex_lock(&lock);
+    if (atomic_load(&hair_pending) && owner == hair_generation) {
+        atomic_store(&hair_result, success ? 1 : -1);
+        atomic_store(&hair_pending, false);
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+int skyrim_ece_hair_result(void) {
+    if (atomic_load(&hair_pending)) {
+        SkyrimEceView view = skyrim_ece_request_snapshot();
+        pthread_mutex_lock(&lock);
+        hair_current(view, skyrim_mobile_now());
+        pthread_mutex_unlock(&lock);
+    }
+    return atomic_exchange(&hair_result, 0);
+}
+
+/* No game or UIKit calls under lock. Fixed commands have an explicit review:
+ * a player's previous console line must never be submitted by a timer. */
 static void stop(void) {
     phase = IDLE;
+    scale_percent = 0;
     atomic_store(&held, 0);
     atomic_store(&active, false);
 }
@@ -43,7 +112,7 @@ void skyrim_ece_shortcut_event(unsigned menu, bool opening, unsigned open) {
         phase = TYPE_COMMAND;
         frame = command_index = 0;
         atomic_store(&held, 0);
-    } else if ((phase == SUBMIT || phase == EXIT_CONSOLE) &&
+    } else if (!scale_percent && (phase == SUBMIT || phase == EXIT_CONSOLE) &&
                menu == CLASSIC_MENU_CHARGEN && opening && (open & CLASSIC_MENU_CONSOLE)) {
         /* RaceSexMenu may open before the console is dismissed. */
     } else if (phase != IDLE) {
@@ -82,14 +151,21 @@ enum SkyrimEceEntry skyrim_ece_shortcut_entry(void) {
     return result;
 }
 
-bool skyrim_ece_shortcut_press(enum SkyrimEceEntry button) {
+static bool press(enum SkyrimEceEntry button, unsigned percent) {
     SkyrimEceView view = skyrim_ece_request_snapshot();
     pthread_mutex_lock(&lock);
     bool ok = view.enabled && !view.quarantined && entry() == button &&
         (button == SKYRIM_ECE_ENTRY_JOURNAL ||
          (button == SKYRIM_ECE_ENTRY_REVIEW && skyrim_mobile_now() < deadline &&
-          generation == view.scope.profile_generation));
+          generation == view.scope.profile_generation && percent == scale_percent));
     if (ok) {
+        if (button == SKYRIM_ECE_ENTRY_JOURNAL) {
+            scale_percent = percent;
+            if (percent)
+                snprintf(command, sizeof command, "player.setscale %u.%02u", percent / 100, percent % 100);
+            else
+                snprintf(command, sizeof command, "showracemenu");
+        }
         phase = button == SKYRIM_ECE_ENTRY_JOURNAL ? EXIT_JOURNAL : SUBMIT;
         generation = view.scope.profile_generation;
         deadline = skyrim_mobile_now() + UINT64_C(15000000000);
@@ -98,6 +174,25 @@ bool skyrim_ece_shortcut_press(enum SkyrimEceEntry button) {
     }
     pthread_mutex_unlock(&lock);
     return ok;
+}
+
+bool skyrim_ece_shortcut_press(enum SkyrimEceEntry button) {
+    return press(button, 0);
+}
+
+bool skyrim_ece_shortcut_height(unsigned percent) {
+    return percent >= 70 && percent <= 130 && press(SKYRIM_ECE_ENTRY_JOURNAL, percent);
+}
+
+unsigned skyrim_ece_shortcut_review_height(void) {
+    pthread_mutex_lock(&lock);
+    unsigned percent = entry() == SKYRIM_ECE_ENTRY_REVIEW ? scale_percent : 0;
+    pthread_mutex_unlock(&lock);
+    return percent;
+}
+
+bool skyrim_ece_shortcut_confirm_height(unsigned percent) {
+    return percent >= 70 && percent <= 130 && press(SKYRIM_ECE_ENTRY_REVIEW, percent);
 }
 
 unsigned skyrim_ece_shortcut_frame(void) {
@@ -115,11 +210,10 @@ unsigned skyrim_ece_shortcut_frame(void) {
             if (frame >= 2 && frame <= 4) key = phase == EXIT_JOURNAL ? 27u : '`';
             break;
         case TYPE_COMMAND: {
-            static const char command[] = "showracemenu";
             if (frame >= 2 && frame <= 4) key = (unsigned char)command[command_index];
             if (frame == 6) {
                 frame = 0;
-                if (++command_index == sizeof(command) - 1) {
+                if (command[++command_index] == '\0') {
                     phase = REVIEW;
                     deadline = now + UINT64_C(30000000000);
                 }

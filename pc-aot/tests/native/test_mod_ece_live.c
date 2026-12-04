@@ -2,9 +2,12 @@
 /* Real bridge, coordinator, editor, slot reader and preview. Only the
  * guest objects, resource sources, locks and setter below are authored. */
 #include "mod_ece_live.h"
+#include "classic_mod_layout.h"
 #include "mod_ece_menu.h"
 #include "mod_ece_slot.h"
 #include "mod_ece_tri_host.h"
+#include "mod_ece_quest.h"
+#include "mod_ece_named.h"
 #include "ece_geometry_lease.h"
 #include "ece_nose_edit.h"
 #include "ece_tri_lease_stock.h"
@@ -26,10 +29,11 @@ enum {
     TEB = 0x2C000, TLS = 0x2D000, SAVE = 0x2E000, CHANGES = 0x2F000, PART = 0x30000,
     SHAPE = 0x30100, DATA = 0x30200, ENTRY = 0x30300, TRI = 0x30400, FOD = 0x30500,
     ORDER = 0x30600, TABLE = 0x30700, RECORDS = 0x31000, PACKED = 0x34000, CPU_XYZ = 0x40000,
-    OUTPUT = 0x44000, FACE_PACKED = 0x50000, FACE_NAMES = 0xA0000, FACE_SLIDERS = 0xB0000, VERTICES = 996, COUNT = 124,
+    OUTPUT = 0x44000, FACE_PACKED = 0x50000, FACE_NAMES = 0xA0000, FACE_SLIDERS = 0xB0000,
     CHOSEN = 0x3F400000, LIMIT = 0x1C00000, STRIDE = 0x134
 };
 
+static unsigned VERTICES = 996, COUNT = 124;
 uint8_t *MEM;
 static CPU cpu = {.fs_base = TEB};
 static const uint8_t profile[16] = {17};
@@ -68,6 +72,8 @@ static void scene(void) {
     strcpy((char *)MEM + DOWN, "NoseDown"); strcpy((char *)MEM + UP, "NoseUp");
     strcpy((char *)MEM + SMILE, "Smile");
     strcpy((char *)MEM + PATH, "actors/character/character assets/femaleheadchargen.tri");
+    strcpy((char *)MEM + PATH + 128, "Actors\\Character\\Character Assets\\FemaleHead.nif");
+    put(PART + 0x20, PATH + 128);
     put(0x12593B4, 2); put(0x12593B8, DOWN); put(0x12593BC, UP);
     put(LIST, PART); put(PART + 0xC, 0x51623); MEM[PART + 0x12] = 0x0C;
     put(PART + 0x3C, 1); put(PART + 0x7C, PATH); put(SHAPE + 0xB0, DATA); put(DATA + 8, VERTICES);
@@ -115,6 +121,10 @@ static void face_scene(void) {
             const uint32_t deltas = FACE_PACKED + 0x2000 * (2 * i + j);
             put(pair + 4 * (j + 1), name);
             put(record, name); put(record + 8, deltas);
+            if (VERTICES == 898 && i == 4 && !j) {
+                strcpy((char *)MEM+FACE_NAMES+32*COUNT, "AbsentMaleOption");
+                put(record, FACE_NAMES+32*COUNT);
+            }
             put(record + 12, 3 * VERTICES); put(record + 16, 3 * VERTICES);
             put(record + 20, 0x3F800000); put(record + 24, VERTICES); put(record + 28, VERTICES);
             put(deltas, 1); /* Authored one-axis morph of magnitude 1. */
@@ -205,25 +215,26 @@ uint64_t skyrim_ece_tri_part_source(const CPU *c, uint32_t path, uint32_t entry,
 /* Invoke the test interpreter directly. Hash the bytes passed by the
  * bridge; never substitute the selection's recorded digest. */
 static bool hash_bytes(const void *bytes, size_t n, uint8_t digest[32]) {
-    char ascii[512] = {0};
-    assert(!locked && !held && n && n < sizeof ascii && !memchr(bytes, 0, n));
-    memcpy(ascii, bytes, n);
+    assert(!locked && !held && n);
+    FILE *source = tmpfile();
+    assert(source && fwrite(bytes, 1, n, source) == n && !fflush(source) && !fseek(source, 0, SEEK_SET));
     int fd[2], status;
     assert(pipe(fd) == 0);
     pid_t child = fork();
     assert(child >= 0);
     if (!child) {
         close(fd[0]);
-        if (dup2(fd[1], STDOUT_FILENO) < 0) _exit(1);
+        if (dup2(fd[1], STDOUT_FILENO) < 0 || dup2(fileno(source), STDIN_FILENO) < 0) _exit(1);
         close(fd[1]);
         execl(python, python, "-I", "-c", "import hashlib,sys; "
-              "sys.stdout.buffer.write(hashlib.sha256(sys.argv[1].encode('ascii')).digest())", ascii, (char *)NULL);
+              "sys.stdout.buffer.write(hashlib.sha256(sys.stdin.buffer.read()).digest())", (char *)NULL);
         _exit(1);
     }
     close(fd[1]);
     FILE *input = fdopen(fd[0], "rb");
     assert(input && fread(digest, 1, 32, input) == 32 && !fclose(input));
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    assert(!fclose(source));
     ++hashes;
     return true;
 }
@@ -367,6 +378,166 @@ static void after_dispatch(void) {
     assert(!skyrim_ece_request_snapshot().quarantined);
 }
 
+static bool apply_test_record(CPU *c, const SkyrimEceVertexTarget *t, float scale,
+                              const int16_t *offset, unsigned n, bool *consumed) {
+    assert(c == &cpu && held && active && tri_ref && !locked && n == VERTICES);
+    assert(t->actor == ACTOR && t->part == PART && t->face == FACE && t->tri == TRI &&
+           t->geometry == SHAPE && t->model_data == DATA && t->record == RECORDS + (COUNT-1) * 36);
+    if (strncmp(test,"world_named",11)) assert(offset[0] > 0 && scale > 0);
+    *consumed = true;
+    if (!testing("face_vertex_no_write"))
+        for (unsigned i=0; i<3*n; ++i) set_number(OUTPUT+4*i, (float)((double)number(OUTPUT+4*i)+(double)offset[i]*scale));
+    return true;
+}
+
+static const char *fixture_quest;
+static const char *forced_quest;
+static uint64_t clock_ns = UINT64_C(1000000000);
+static bool player_unavailable;
+uint64_t skyrim_mobile_now(void) { return clock_ns; }
+bool skse_ece_quest_player(CPU *c, uint32_t *race_id,unsigned *sex,bool *preset33) {
+    assert(c==&cpu);
+    if (player_unavailable) return false;
+    *race_id=get(RACE+0xc); *sex=MEM[BASE+0x24]&1; *preset33=true;
+    return true;
+}
+bool skse_ece_quest_read(CPU *c, uint32_t registry, char *result, size_t *length) {
+    assert(c==&cpu && registry==0xb2000);
+    const char *text=forced_quest?forced_quest:fixture_quest;
+    if (!text) return false;
+    *length=strlen(text);
+    memcpy(result,text,*length+1);
+    return true;
+}
+static bool play_quest(const char *message) {
+    enum {VM=0xB2000,SP=0xB2500,REF=0xB2800,MOVIE_NAME=0xB3000,RACE_NAME=0xB3800};
+    CPU saved=cpu;
+    cpu.r[4]=SP;
+    put(SP+4,VM); put(SP+8,42); put(SP+16,REF); put(REF,MOVIE_NAME);
+    strcpy((char *)MEM+RACE_NAME,"Nord localise");
+    put(RACE+0x18,RACE_NAME);
+    strcpy((char *)MEM+MOVIE_NAME,message);
+    bool intercepted=skyrim_ece_live_notify(&cpu,SkyrimEceCommitQuestRestore,0,NULL);
+    cpu=saved;
+    const char *comma=strchr(message,',');
+    fixture_quest=comma?comma+1:NULL;
+    (void)skyrim_ece_live_notify(&cpu, SkyrimEceCommitTaskQueue, 0, NULL);
+    return intercepted;
+}
+
+static unsigned quest_polls,quest_cancels;
+bool skyrim_ece_quest_edit_vertices(CPU *c,const EceSlotVertices *v) {
+    assert(c==&cpu && v->nonzero==1 && v->vertex_num==996 && v->offset[0].present &&
+           !held && !active && !tri_ref && !locked);
+    return ++quest_polls==2;
+}
+void skyrim_ece_quest_cancel_edit(void) {++quest_cancels;}
+
+bool skyrim_ece_quest_edit_named(CPU *c,unsigned id,int value) {
+    assert(c==&cpu && id==(VERTICES==996?92u:4601u) && value==-50 && !held && !active && !tri_ref && !locked);
+    SkyrimVmScope vm;
+    char wire[64];
+    snprintf(wire,sizeof wire,"version,2,%u,-0.50",id);
+    assert(skyrim_vm_scope_current(&vm));
+    return skyrim_ece_quest_accept_wire(&vm,get(RACE+0xc),MEM[BASE+0x24]&1,wire,strlen(wire));
+}
+
+static void try_named(void) {
+    enum {ROOT3=0xB4000};
+    put(ACTOR+0x44,0xB5000); put(0xB5020,ROOT3);
+    put(ACTOR+0x88,0xB6000); put(0xB6004,0xB7000); put(0xB70e0,FACE);
+    strcpy((char *)MEM+FACE_NAMES,"NoseType33");put(RECORDS+(COUNT-1)*36,FACE_NAMES);
+    SkyrimEceFodEvent birth={.shape=SHAPE,.model=DATA,.extra=FOD,.positions=OUTPUT};
+    SkyrimEceVertexCommit call={.anchor={.actor=ACTOR},.apply=apply_test_record};
+    skyrim_vm_epoch_registered(0xB2000);
+    assert(!notify(SkyrimEceCommitTickVertex));
+    unsigned field=VERTICES==996?92:4601;
+    char original[64];
+    snprintf(original,sizeof original,"Nord localise,version,2,%u,0.50",field);
+    assert(play_quest(original));
+    SkyrimEceNamedControls controls;
+    bool listed=skyrim_ece_named_list(get(RACE+0xc),MEM[BASE+0x24]&1,&controls);
+    if (testing("world_named_bad_source")) {assert(!listed);return;}
+    int i=ece_named_index(field);
+    assert(listed && i>=0 && controls.rows[i].id==field && controls.rows[i].editable && controls.rows[i].hundredths==50);
+    assert(!strcmp(controls.rows[i].label,VERTICES==996?"$CME_NoseHoleSlope":"$RANs_ForeheadBackForward"));
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodBuilt,0,&birth.anchor));
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
+    FILE *f=fopen("named-expected","rb");
+    float expected[3*996];
+    size_t bytes=3*VERTICES*sizeof(float);
+    assert(f && fread(expected,bytes,1,f)==1 && !memcmp(expected,MEM+OUTPUT,bytes));
+    assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
+    SkyrimEceView view=skyrim_ece_request_snapshot();
+    assert(!skyrim_ece_named_request(&view,field,101) && skyrim_ece_named_request(&view,field,-50));
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL) && skyrim_ece_named_status()==SKYRIM_ECE_NAMED_SAVED);
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor)); /* Remove positive. */
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor)); /* Apply negative. */
+    assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
+    assert(skyrim_ece_named_status()==SKYRIM_ECE_NAMED_APPLIED);
+    assert(fread(expected,bytes,1,f)==1 && !memcmp(expected,MEM+OUTPUT,bytes));
+    fclose(f);
+}
+
+static void try_world(void) {
+    enum { WORLDROOT=0xB4000, LOADED=0xB5000, PROCESS=0xB6000, MIDDLE=0xB7000 };
+    put(ACTOR+0x44,LOADED); put(LOADED+0x20,WORLDROOT);
+    put(ACTOR+0x88,PROCESS); put(PROCESS+4,MIDDLE); put(MIDDLE+0xe0,FACE);
+    strcpy((char *)MEM+FACE_NAMES,"NoseType33");put(RECORDS+(COUNT-1)*36,FACE_NAMES);
+    SkyrimEceFodEvent event={.shape=SHAPE,.model=DATA,.extra=FOD,.positions=OUTPUT};
+    SkyrimEceVertexCommit call={.anchor={.actor=ACTOR},.apply=apply_test_record};
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodBuilt,0,&event.anchor));
+    assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    skyrim_vm_epoch_registered(0xB2000);
+    assert(!play_quest("opening.bik") && !play_quest("Nord localise,ordinary.bik"));
+    assert(!play_quest("Other,version,2,-800,996,800,0,-10000,14876543"));
+    const unsigned big=(227u<<16)|(127u<<8)|127u, small=(177u<<16)|(127u<<8)|127u;
+    char movie[128];
+    snprintf(movie,sizeof movie,"Nord localise,version,2,-800,996,800,0,-10000,%u",big);
+    put(ACTOR+0x130,RACE+0x40);
+    assert(!play_quest(movie));
+    put(ACTOR+0x130,RACE);
+    forced_quest="version,2,-46,42";
+    assert(play_quest(movie));
+    assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    forced_quest=NULL;
+    player_unavailable=true;
+    assert(play_quest(movie));
+    assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    player_unavailable=false;
+    clock_ns+=UINT64_C(300000000);
+    (void)skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL);
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    for (unsigned i=0;i<91;++i) assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    assert(number(OUTPUT)>0.99f && number(OUTPUT)<=1.f && !held && !tri_ref && !active);
+    const float first=number(OUTPUT);
+    snprintf(movie,sizeof movie,"Nord localise,version,2,-800,996,800,0,-10000,%u",small);
+    assert(play_quest(movie));
+    for (unsigned i=0;i<31;++i) assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    assert(number(OUTPUT)==first); /* changed payload cannot compound existing geometry */
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodRetiring,0,&event.anchor));
+    assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    /* Same addresses after destruction, but a genuinely new FOD. */
+    set_number(OUTPUT,0.f);
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodBuilt,0,&event.anchor));
+    assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT+4,&call.anchor));
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    assert(number(OUTPUT)>0.49f && number(OUTPUT)<=0.5f);
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodBuilt,0,&event.anchor));
+    skyrim_vm_epoch_before_revert(SKYRIM_VM_REVERT_LOAD);
+    skyrim_ece_live_retire(NULL, 0);
+    skyrim_vm_epoch_after_load(1);
+    assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    /* After loading another save, the restored real quest may precede
+     * scene construction. The previous save's hash and receipt are gone. */
+    set_number(OUTPUT,0.0f);
+    assert(play_quest(movie));
+    assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodBuilt,0,&event.anchor));
+    assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,WORLDROOT,&call.anchor));
+    assert(number(OUTPUT)>0.49f && number(OUTPUT)<=0.5f);
+}
+
 static void try_face(const uint8_t digest[32]) {
     face_scene();
     SkyrimEceChoice choice = {.kind = SKYRIM_ECE_IMPORTED, .index = 1};
@@ -378,8 +549,17 @@ static void try_face(const uint8_t digest[32]) {
     assert(feof(file) && !fclose(file));
     assert(skyrim_ece_slot_face_preview(bytes, n, &choice.face) == SKYRIM_ECE_SLOT_OK);
     assert(skyrim_ece_live_notify(&cpu, SkyrimEceCommitSupportsFace, MENU, NULL));
-    assert(!notify(SkyrimEceCommitTickFace));
+    bool vertex = !strncmp(test,"face_vertex",11);
+    choice.preview_vertices = vertex;
+    choice.save_vertices = !strncmp(test,"face_vertex_save",16);
+    if (choice.save_vertices) skyrim_vm_epoch_registered(0xB2000);
+    enum SkyrimEceCommitEvent tick = vertex ? SkyrimEceCommitTickVertex : SkyrimEceCommitTickFace;
+    assert(!notify(tick));
     SkyrimEceView v = skyrim_ece_request_snapshot(), selected;
+    if (testing("face_race_wrong_plugin") || testing("face_race_wrong_winner")) {
+        assert(!v.menu_open && !marked() && !stock);
+        return;
+    }
     assert(v.stock_face && v.menu_open);
     if (testing("face_draft") || testing("face_tamper")) {
         choice.draft_fields = 1u;
@@ -388,6 +568,38 @@ static void try_face(const uint8_t digest[32]) {
     }
     assert(skyrim_ece_request_select(&v, SKYRIM_ECE_LIVE_MENU, &choice, &selected));
     assert(skyrim_ece_request_confirm(&selected));
+    if (vertex) {
+        assert(v.vertex_preview && notify(tick) && notify(SkyrimEceCommitVertexRequested));
+        if (!testing("face_vertex_wrong_record")) {
+            strcpy((char *)MEM+FACE_NAMES+0x3000,"NoseType33");
+            put(RECORDS+123*36,FACE_NAMES+0x3000);
+        }
+        SkyrimEceVertexCommit request={.anchor=op,.apply=apply_test_record};
+        assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitVertex,MENU,&request.anchor));
+        assert(!stock && !held && !active && !tri_ref && !locked && !marked());
+        SkyrimEceView seen=skyrim_ece_request_snapshot();
+        if (choice.save_vertices) {
+            assert(seen.status==SKYRIM_ECE_VERTEX_SAVING && !seen.vertex_preview);
+            assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL) && quest_polls==1);
+            if (testing("face_vertex_save_reset")) {
+                skyrim_ece_live_retire(NULL,0);
+                assert(!skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL));
+                assert(quest_polls==1 && quest_cancels==1);
+            } else if (testing("face_vertex_save_other_player")) {
+                put(0x1B2E8E4,0);
+                assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL));
+                assert(quest_polls==1 && quest_cancels==1 && skyrim_ece_request_snapshot().status==SKYRIM_ECE_VERTEX_PREVIEWED);
+            } else {
+                assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL) && quest_polls==2);
+                assert(!quest_cancels && skyrim_ece_request_snapshot().status==SKYRIM_ECE_VERTEX_SAVED);
+            }
+            return;
+        }
+        if (testing("face_vertex_wrong_record")) assert(seen.status==SKYRIM_ECE_REFUSED && seen.vertex_preview);
+        else if (testing("face_vertex_no_write")) assert(seen.status==SKYRIM_ECE_UNCONFIRMED && seen.quarantined);
+        else assert(seen.status==SKYRIM_ECE_VERTEX_PREVIEWED && !seen.vertex_preview && number(OUTPUT)>0);
+        return;
+    }
     if (testing("face_other_save")) {
         skyrim_ece_live_retire(NULL, v.scope.profile_generation);
         assert(!notify(SkyrimEceCommitTickFace) && !stock && !marked());
@@ -410,7 +622,7 @@ static void try_face(const uint8_t digest[32]) {
     assert(batch.fields == (unsigned)__builtin_popcount(choice.face.present));
     uint32_t before[SKYRIM_ECE_STOCK_FIELDS + 5];
     memcpy(before, MEM + MORPHS, sizeof before);
-    if (testing("face_tamper")) {
+    if (testing("face_tamper") || !strncmp(test,"face_race_wrong_",16)) {
         assert(!notify(SkyrimEceCommitDispatch) && !stock && !marked());
         assert(skyrim_ece_request_snapshot().status == SKYRIM_ECE_REFUSED);
         return;
@@ -441,7 +653,7 @@ static void try_face(const uint8_t digest[32]) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 5);
+    assert(argc == 7);
     python = argv[1]; test = argv[2];
     uint8_t digest[32];
     assert(strlen(argv[3]) == 64);
@@ -467,7 +679,33 @@ int main(int argc, char **argv) {
     assert(MEM);
     scene();
     menu_checks();
-    if (face_test()) {
+    if (strstr(test,"_male")) {
+        VERTICES = 898; COUNT = 134;
+        scene();
+        put(MENU+0xf4,0); put(MENU+0xc0,ROW); put(MENU+0xc8,1);
+        put(MENU+0xcc,0); put(MENU+0xd4,0); MEM[BASE+0x24] = 0;
+        strcpy((char *)MEM+PATH,"actors/character/character assets/maleheadcustomizations.tri");
+        strcpy((char *)MEM+PATH+128,"Actors/Character/Character Assets/MaleHead.nif");
+    }
+    if (!strncmp(test, "face_race_", 10) || !strncmp(test,"world_named",11)) {
+        put(RACE+0xc, (uint32_t)strtoul(argv[5], NULL, 10));
+        put(PART+0xc, (uint32_t)strtoul(argv[6], NULL, 10));
+        uint32_t index = get(RACE+0xc)>>24;
+        if (index && index<255) {
+            enum { HANDLER=0xc0000, FILE_ROW=0xc1000 };
+            put(CLASSIC_DATA_HANDLER,HANDLER); put(HANDLER+CLASSIC_LOADED_COUNT,index+1);
+            put(HANDLER+CLASSIC_LOADED_MODS+4*index,FILE_ROW);
+            MEM[FILE_ROW+CLASSIC_FILE_INDEX] = (uint8_t)index;
+            strcpy((char *)MEM+FILE_ROW+CLASSIC_FILE_NAME,testing("face_race_wrong_plugin")?"Other.esp":"EnhancedCharacterEdit.esp");
+            strcpy((char *)MEM+PATH+128,VERTICES==996?"Actors/Character/ygNord/femalehead.nif":"Actors/Character/ygNord/malehead.nif");
+        }
+        if (testing("face_race_wrong_path")) strcpy((char *)MEM+PATH+128, "actors/alternate.nif");
+    }
+    if (!strncmp(test,"world_named",11)) {
+        try_named();
+    } else if (testing("world")) {
+        try_world();
+    } else if (face_test()) {
         try_face(digest);
     } else if (testing("other_profile")) {
         const uint8_t other[16] = {1};

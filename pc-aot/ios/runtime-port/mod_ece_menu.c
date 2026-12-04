@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "mod_ece_menu.h"
+#include "mod_ece_race.h"
+#include "classic_mod_layout.h"
+#include <strings.h>
 #include <math.h>
 #include <string.h>
 
@@ -33,29 +36,49 @@ static bool finite_at(Map m, uint32_t a, unsigned off) {
     return get(m, a, off, &f, 4) && isfinite(f);
 }
 
+/* A custom form's low 24 bits alone cannot identify its plugin. Read the
+ * actual assigned slot at the retained menu and check the same active file
+ * still owns it after copying the filename. */
+bool skyrim_ece_menu_ygnord_source(SkyrimEceRead read, void *ctx, uint32_t race_id) {
+    if (!skyrim_ece_ygnord(race_id)) return false;
+    Map m = {read, ctx};
+    const unsigned index = race_id >> 24;
+    uint32_t handler,count,file;
+    static const char expected[] = "EnhancedCharacterEdit.esp";
+    char name[sizeof expected];
+    return word(m,CLASSIC_DATA_HANDLER,0,&handler) && word(m,handler,CLASSIC_LOADED_COUNT,&count) &&
+        count <= 255 && index < count && word(m,handler,CLASSIC_LOADED_MODS+4*index,&file) &&
+        flag(m,file,CLASSIC_FILE_INDEX,255,index) &&
+        get(m,file,CLASSIC_FILE_NAME,name,sizeof name) && !name[sizeof name-1] && !strcasecmp(name,expected) &&
+        eq(m,handler,CLASSIC_LOADED_MODS+4*index,file) && eq(m,CLASSIC_DATA_HANDLER,0,handler);
+}
+
 bool skyrim_ece_menu_owner(SkyrimEceRead read, void *ctx, uint32_t menu, uint32_t *actor, uint32_t *base) {
     Map m = {read, ctx};
-    uint32_t a, b, race;
+    uint32_t a, b, race, race_id, sex;
     if (!actor || !base || !eq(m, menu, 0, 0x10E7404) || !flag(m, menu, 0x10, 0x40, 0x40) ||
-        !eq(m, menu, 0xF4, 1) || !word(m, 0x1B2E8E4, 0, &a) || !eq(m, a, 0, 0x10D201C) ||
+        !word(m, menu, 0xF4, &sex) || sex>1 || !word(m, 0x1B2E8E4, 0, &a) || !eq(m, a, 0, 0x10D201C) ||
         !eq(m, 0x10D201C, 0x184, 0x731590) || !word(m, a, 0x24, &b) || !eq(m, b, 0, 0x10A5964) ||
-        !eq(m, b, 0xC, 7) || !flag(m,b,0x12,255,0x2B) || !flag(m,b,0x24,1,1) ||
+        !eq(m, b, 0xC, 7) || !flag(m,b,0x12,255,0x2B) || !flag(m,b,0x24,1,sex) ||
         !word(m,a,0x130,&race) || !eq(m,b,0xC4,race) || !flag(m,race,0x12,255,0x0E) ||
-        !eq(m,race,0xC,0x13746)) return false;
+        !word(m,race,0xC,&race_id) || !skyrim_ece_race_head(race_id,sex!=0) ||
+        (skyrim_ece_ygnord(race_id) && !skyrim_ece_menu_ygnord_source(read,ctx,race_id))) return false;
     *actor = a; *base = b;
     return true;
 }
 
 bool skyrim_ece_menu_descriptors(SkyrimEceRead read, void *ctx, uint32_t menu, SkyrimEceCommit *op) {
     Map m = {read, ctx};
-    uint32_t a,b,rows,nrows,idx,row,tab,n,race,label,movie,root;
+    uint32_t a,b,rows,nrows,idx,row,tab,n,race,label,movie,root,sex;
     if (!op || !skyrim_ece_menu_owner(read, ctx, menu, &a, &b) ||
         !word(m, menu, 8, &movie) || !word(m,movie,0x30,&root) || root < FIRST || root >= END ||
-        !word(m,menu,0xCC,&rows) || !word(m,menu,0xD4,&nrows) || !word(m,menu,0xE4,&idx) ||
+        !word(m,menu,0xf4,&sex) || sex>1 ||
+        !word(m,menu,skyrim_ece_race_rows(sex!=0),&rows) || !word(m,menu,skyrim_ece_race_rows(sex!=0)+8,&nrows) || !word(m,menu,0xE4,&idx) ||
         rows < FIRST || idx >= nrows || nrows > LIMIT || (uint64_t)rows + ROW*nrows > END ||
         !word(m,b,0xC4,&race) || !word(m,0x1B18B94,0,&label) || label < FIRST) return false;
     row = rows + ROW*idx;
-    if (!eq(m,row,0,race) || !flag(m,row,0x10,255,1) || !word(m,row,4,&tab) || !word(m,row,12,&n) ||
+    if (!eq(m,row,0,race) || !flag(m,row,0x10,255,1) ||
+        !word(m,row,4,&tab) || !word(m,row,12,&n) ||
         !n || n > LIMIT || tab < FIRST || (tab & 3) || (uint64_t)tab + n*STRIDE > END) return false;
     unsigned nose = n;
     for (unsigned i = 0; i < n; ++i) {

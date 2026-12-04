@@ -9,7 +9,7 @@ typedef struct { uint32_t npc; } CPU;
 static uint32_t memory[GUEST_VA_END / 4];
 #define M32(a) memory[(a) / 4]
 #define M8(a) (((uint8_t *)memory)[a])
-static uint32_t resolve_form(CPU *cpu, uint32_t handle) { return handle == HANDLE ? cpu->npc : 0; }
+static uint32_t classic_form_resolve(CPU *cpu, uint32_t handle, unsigned type) { assert(type==0x2b); return handle == HANDLE ? cpu->npc : 0; }
 #include "classic_skse_face_preset.h"
 #endif
 

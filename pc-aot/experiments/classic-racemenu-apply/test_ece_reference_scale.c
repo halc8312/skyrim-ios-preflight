@@ -24,6 +24,29 @@ static bool loaded_scene;
 static unsigned refreshes;
 static uint8_t wire[sizeof(float)];
 static size_t written, read;
+static bool parsed_scale;
+static unsigned dispatched_scales;
+
+/* At the normal console dispatch boundary, the 'player.' prefix has already
+ * been resolved by the parser. Exercise the real callback with this reference. */
+void f_514830(CPU *c) {
+    const uint32_t sp = c->r[4];
+    assert(M32(sp + 16) == ORIGINAL);
+    const uint32_t output = M32(sp + 32);
+    assert(output == STACK - 4);
+    if (parsed_scale) MF32(output) = 1.25f;
+    c->r[0] = parsed_scale;
+    c->r[4] += 4;
+}
+
+void f_6A2CD0(CPU *c) {
+    const uint32_t sp = c->r[4];
+    assert(parsed_scale && !dispatched_scales);
+    assert(M32(sp + 4) == M32(0x1B38308) && M32(sp + 8) == 0x113C);
+    assert(M32(sp + 12) == ORIGINAL && MF64(sp + 16) == 1.25);
+    dispatched_scales++;
+    c->r[4] += 4;
+}
 
 /* Authored instance dispatch. The stock routine chooses the change mask
  * and independently resolves the two roots. */
@@ -167,6 +190,18 @@ static void refresh_scene(float input, unsigned percent) {
     loaded_scene = false;
 }
 
+static void console_scale(bool valid) {
+    CPU c = run_context(ORIGINAL);
+    c.r[6] = RELOADED;  /* unrelated caller register must not be used as the target */
+    M32(0x1B38308) = 0x2160;
+    M32(STACK + 12) = ORIGINAL;
+    parsed_scale = valid;
+    dispatched_scales = 0;
+    f_51CBD0(&c);
+    assert(c.r[4] == STACK + 4 && c.r[6] == RELOADED && !c.top);
+    assert((uint8_t)c.r[0] == valid && dispatched_scales == (unsigned)valid);
+}
+
 int main(void) {
     MEM = calloc(1, 0x1BC046Cu);
     assert(MEM);
@@ -178,6 +213,8 @@ int main(void) {
     M32(VTABLE + 0x1bc) = BIPED_ROOT;
     MF32(PERCENT_FLOAT) = 100.f;
     MF32(HALF_FLOAT) = 0.5f;
+    console_scale(false);
+    console_scale(true);
     round_trip(0.7f, 70);
     round_trip(1.125f, 113);
     round_trip(1.3f, 130);

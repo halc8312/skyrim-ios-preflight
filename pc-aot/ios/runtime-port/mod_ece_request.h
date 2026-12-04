@@ -23,6 +23,8 @@ typedef struct {
     uint8_t digest[32]; /* SHA-256 of the exact validated slot bytes */
     float nose_height; /* Legacy mode when face.present is zero */
     SkyrimEceStockFace face;
+    bool preview_vertices; /* Explicit temporary preview of the hashed source. */
+    bool save_vertices; /* Also transfer the verified offsets to ECE's save quest. */
     uint32_t draft_fields; /* Explicit editor changes to fields present in the hashed source. */
 } SkyrimEceChoice;
 
@@ -32,7 +34,8 @@ typedef enum {
     SKYRIM_ECE_DISPATCHED, SKYRIM_ECE_GEOMETRY_VERIFIED,
     SKYRIM_ECE_APPLIED, SKYRIM_ECE_UNCHANGED, SKYRIM_ECE_REFUSED, SKYRIM_ECE_CANCELLED,
     SKYRIM_ECE_EXPIRED, SKYRIM_ECE_COLLISION, SKYRIM_ECE_DROPPED,
-    SKYRIM_ECE_UNCONFIRMED, SKYRIM_ECE_CLEANUP_FAILED
+    SKYRIM_ECE_UNCONFIRMED, SKYRIM_ECE_CLEANUP_FAILED, SKYRIM_ECE_VERTEX_PREVIEWED,
+    SKYRIM_ECE_VERTEX_SAVING, SKYRIM_ECE_VERTEX_SAVED
 } SkyrimEceStatus;
 
 typedef struct {
@@ -41,7 +44,8 @@ typedef struct {
     SkyrimEceChoice choice;
     SkyrimEceWhen when;
     SkyrimEceStatus status;
-    bool enabled, menu_open, quarantined, stock_face;
+    uint32_t player_race;
+    bool enabled, menu_open, quarantined, stock_face, vertex_preview, player_female;
 } SkyrimEceView;
 
 /* Host calls bind on launch, profile replacement and every load, even for
@@ -73,11 +77,15 @@ typedef struct {
 bool skyrim_ece_request_open(const SkyrimEceScope *scope, const struct CPU *cpu,
                              uint32_t menu, uint32_t actor, uint32_t base, bool stock_face,
                              SkyrimEceOwner *owner);
+bool skyrim_ece_request_open_race(const SkyrimEceScope *, const struct CPU *, uint32_t menu,
+                                  uint32_t actor, uint32_t base, bool stock_face,
+                                  uint32_t player_race, bool female, SkyrimEceOwner *);
 bool skyrim_ece_request_close(const SkyrimEceOwner *owner);
 /* Trusted lifecycle boundary including teardown or race/sex change.
  * May run on another thread. Invalidates even a closed preselection
  * and preserves profile binding. Never grants authority to open. */
 void skyrim_ece_request_reset_menu(void);
+void skyrim_ece_request_vertex_available(const SkyrimEceOwner *, bool);
 bool skyrim_ece_request_claim(const SkyrimEceOwner *owner, SkyrimEceView *claimed);
 bool skyrim_ece_request_current(const SkyrimEceOwner *owner, uint64_t serial);
 
@@ -94,11 +102,13 @@ typedef enum {
     SKYRIM_ECE_REPORT_REFUSED, SKYRIM_ECE_REPORT_UNCHANGED,
     SKYRIM_ECE_REPORT_GEOMETRY, SKYRIM_ECE_REPORT_UI_REFRESH,
     SKYRIM_ECE_REPORT_MARK_ACCEPTED, SKYRIM_ECE_REPORT_ACTOR_REFRESH,
-    SKYRIM_ECE_REPORT_UNCONFIRMED, SKYRIM_ECE_REPORT_CLEANUP_FAILED
+    SKYRIM_ECE_REPORT_UNCONFIRMED, SKYRIM_ECE_REPORT_CLEANUP_FAILED, SKYRIM_ECE_REPORT_VERTEX
 } SkyrimEceReport;
 
 /* Report verified events in order from this exact synchronous operation. */
 bool skyrim_ece_request_report(const SkyrimEceOwner *owner, uint64_t serial, SkyrimEceReport event);
+/* The scene and save quest callbacks can arrive on different game threads. */
+bool skyrim_ece_request_vertex_readback(const SkyrimEceScope *scope, uint64_t serial, bool stored);
 
 /* Only at actual operation end. After geometry, slider publication,
  * accepted face-change mark and actor refresh, call finalize once to

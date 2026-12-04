@@ -52,7 +52,7 @@ static EceVertexStatus parse_slot(const char *slot, size_t size, EceSlotVertices
     EceSlotVertices v = {0};
     uint8_t positive[VERTEX_ID_BASE / 8] = {0};
     bool header = false, pairs = false, version = false, rows = false;
-    bool picker = false, cheek = false;
+    bool picker = false, cheek = false, hair = false;
     const char *end = slot + size;
     if (size >= 3 && !memcmp(slot, "\xef\xbb\xbf", 3)) slot += 3;
     while (slot < end) {
@@ -90,7 +90,7 @@ static EceVertexStatus parse_slot(const char *slot, size_t size, EceSlotVertices
         while (p != e && space(*p)) ++p;
         if (p == e || *p++ != ',') return ECE_VERTEX_MALFORMED;
         while (p != e && space(*p)) ++p;
-        bool packed = id == 800 || (negative && (id == 19 || id >= VERTEX_ID_BASE));
+        bool packed = id == 800 || (negative && (id == 19 || id == 46 || id >= VERTEX_ID_BASE));
         if (!number(p, e, packed, &value)) return ECE_VERTEX_MALFORMED;
         if (packed && !version) return ECE_VERTEX_UNSUPPORTED;
 
@@ -100,6 +100,7 @@ static EceVertexStatus parse_slot(const char *slot, size_t size, EceSlotVertices
             if (positive[id / 8] & bit) return ECE_VERTEX_MALFORMED;
             positive[id / 8] |= bit;
             if (id == 19) cheek = number(p, e, true, &value);
+            if (id == 46) hair = number(p, e, true, &value);
             if (id == 800) {
                 if (value >= ECE_VERTEX_IDS) return ECE_VERTEX_MALFORMED;
                 picker = true;
@@ -108,6 +109,10 @@ static EceVertexStatus parse_slot(const char *slot, size_t size, EceSlotVertices
         } else if (id == 19) {
             if (!value || v.cheek_argb) return ECE_VERTEX_MALFORMED;
             v.cheek_argb = value;
+        } else if (id == 46) {
+            if (v.has_hair_color) return ECE_VERTEX_MALFORMED;
+            v.has_hair_color = true;
+            v.hair_color = value;
         } else if (id == 800) {
             if (!value || v.vertex_num) return ECE_VERTEX_MALFORMED;
             if (value != 898 && value != 996) return ECE_VERTEX_UNSUPPORTED;
@@ -127,7 +132,7 @@ static EceVertexStatus parse_slot(const char *slot, size_t size, EceSlotVertices
             v.nonzero += !!(x || y || z);
         } else return ECE_VERTEX_UNSUPPORTED;
     }
-    if (!pairs || !rows || (v.cheek_argb && !cheek) || picker != !!v.vertex_num ||
+    if (!pairs || !rows || (v.cheek_argb && !cheek) || (v.has_hair_color && !hair) || picker != !!v.vertex_num ||
         (v.records && !picker)) return ECE_VERTEX_MALFORMED;
     /* The released 996-vertex main model exposes only IDs 0..887. */
     if (v.vertex_num == 996) {

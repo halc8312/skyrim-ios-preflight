@@ -191,6 +191,11 @@ class VertexSlotTests(unittest.TestCase):
         self.assertEqual(self.female_projection(before, slot, edits), (0, 2))
 
     def test_invalid_or_ambiguous_input_preserves_output(self):
+        for color in (0, 0x123456, 0xffeeddcc):
+            source = V + META + f"46,2\n-46,{color}.000000\n".encode()
+            self.assertEqual(self.decode(source), expected(996))
+        for extra in (b"-46,1", b"46,2\n-46,1\n-46,2", b"46,2\n-46,0.5", b"46,2\n-46,4294967296"):
+            self.assertEqual(self.decode(V + META + extra), BAD)
         malformed = (b"", HEADER, b"12,1", V + b"800,2", V + b"-800,996", V + b"-10000,0",
                      V + b"800,888\n-800,996", V + b"800,898\n-800,898", V + b"800,0.1\n-800,898",
                      V + b"-19,42", V + b"19,0\n-19,0", V + b"19,0.5\n-19,2",

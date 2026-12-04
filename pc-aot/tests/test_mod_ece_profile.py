@@ -1,11 +1,16 @@
 """Check exact ECE 1.59 winners in a hosted copy of the deployed Data view."""
 import os
+import mmap
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
+
+from test_mod_ece_face_preview import IDS
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = ROOT / "ios/runtime-port"
@@ -44,8 +49,153 @@ class EceProfileTests(unittest.TestCase):
         flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", PORT]
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
-        subprocess.run([cc, *flags, ROOT / "tests/native/test_mod_ece_profile.c",
-                        PORT / "mod_ece_profile.c", "-o", cls.binary], check=True, timeout=60)
+        geometry = ROOT / "experiments/classic-racemenu-apply"
+        subprocess.run([cc, *flags, "-I", geometry, ROOT / "tests/native/test_mod_ece_profile.c",
+                        PORT / "mod_ece_profile.c", PORT / "mod_ece_slot.c", geometry / "ece_stock_part_preview.c",
+                        geometry / "ece_tri_file.c", "-lm", "-o", cls.binary], check=True, timeout=60)
+
+    def test_reference_selection(self):
+        for text, count, expected in (
+            ("# SkyrimIOS race: BretonRace\n# SkyrimIOS sex: 0", 0, (1,898,0)),
+            ("# SkyrimIOS race: OrcRace\r\n# SkyrimIOS sex: 1", 996, (3,996,0)),
+            ("# character race: YgNord\n1, 0.000000", 898, (1,898,0)),
+            ("# character race: Nord\n1, 1", 0, (1,996,1)),
+            ("# character race: Dark Elf\n1, 0", 0, (2,898,0)),
+            ("12, 0.5", 0, (1,996,1)), ("# SkyrimIOS race: NordRace", 0, (0,0,0)),
+            ("1, 1\n-800, 996", 996, (1,996,0)),
+            ("# SkyrimIOS race: ArgonianRace\n# SkyrimIOS sex: 0", 0, (0,0,0)),
+            ("# SkyrimIOS race: unknown\n# SkyrimIOS sex: 0", 898, (0,0,0)),
+            ("# character race: Nord", 0, (1,996,1)),
+            ("# SkyrimIOS race: ImperialRaceVampire\n# SkyrimIOS sex: 1", 996, (1,996,0)),
+            ("# character race: Nord\n1, 1\n-800, 999", 0, (0,0,0)),
+            ("# SkyrimIOS race: YgNordRace\n# SkyrimIOS sex: 0", 0, (1,898,0)),
+            ("# character race: Nord\n# SkyrimIOS race: BretonRace\n1, 1", 0, (0,0,0)),
+            ("# character race: YgNord\n1, 1", 898, (0,0,0)),
+            ("# SkyrimIOS race: NordRace\n# SkyrimIOS sex: 1\n1, 0", 996, (0,0,0)),
+        ):
+            with self.subTest(text=text, count=count):
+                raw = subprocess.check_output([self.binary, "select", text, str(count)])
+                self.assertEqual(tuple(map(int, raw.split())), expected)
+
+    def test_owned_reference_for_both_sexes_and_supported_race_groups(self):
+        data = os.getenv("SKYRIM_TEST_ECE_DEFAULT_DATA")
+        if not data:
+            self.skipTest("owner's default ECE 1.59 Data files required")
+        # Non-human live application uses the same 18 signed morphs as
+        # the authenticated human table. Other slider IDs can differ.
+        tables = []
+        for group in ("Human", "Elf", "Orc"):
+            ini = self.release_file(Path(data), COMMON / f"{group}Races_Slider.ini")
+            table = {}
+            for row in ini.read_text(encoding="utf-8-sig").splitlines():
+                cols = [s.strip() for s in row.split("#")[0].split(";")[0].split(",")]
+                if len(cols) == 5 and cols[1] in map(str, IDS):
+                    key = int(cols[1])
+                    self.assertEqual(cols[2], "200")
+                    self.assertEqual(table.setdefault(key, cols[3:]), cols[3:])
+            self.assertEqual(set(table), set(IDS))
+            tables.append(table)
+        self.assertEqual(tables[0], tables[1])
+        self.assertEqual(tables[0], tables[2])
+        for race in ("Nord", "Breton", "Imperial", "Redguard", "YgNord", "Dark Elf", "High Elf", "Wood Elf", "Orc"):
+            for sex, vertices in ((0,898), (1,996)):
+                with self.subTest(race=race, sex=sex):
+                    subprocess.run([self.binary, data, "reference", sys.executable,
+                                    f"# character race: {race}\n1, {sex}", str(vertices)], check=True)
+
+    def race_parts(self, path):
+        records = {}
+        with open(path, "rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            p = 0
+            while p < len(data):
+                kind, size = struct.unpack_from("<4sI", data, p)
+                if kind != b"GRUP":
+                    p += 24 + size
+                    continue
+                end = p + size
+                self.assertTrue(p + 24 <= end <= len(data))
+                if data[p+8:p+12] not in (b"RACE", b"HDPT"):
+                    p = end
+                    continue
+                p += 24
+                while p < end:
+                    kind, length, flags, form = struct.unpack_from("<4sIII", data, p)
+                    block = data[p+24:p+24+length]
+                    p += 24 + length
+                    if flags & 0x40000:
+                        block = zlib.decompress(block[4:])
+                    sub = 0
+                    rows = []
+                    while sub < len(block):
+                        tag, n = struct.unpack_from("<4sH", block, sub)
+                        sub += 6
+                        rows.append((tag, block[sub:sub+n]))
+                        sub += n
+                    self.assertEqual(sub, len(block))
+                    records[form] = kind, rows
+                self.assertEqual(p, end)
+        return records
+
+    def test_owned_matching_race_head_parts(self):
+        path = os.getenv("SKYRIM_TEST_SKYRIM_ESM")
+        if not path:
+            self.skipTest("owner's Skyrim LE master required")
+        records = self.race_parts(path)
+        verified = 0
+        for form, (kind, rows) in records.items():
+            if kind != b"RACE":
+                continue
+            for sex, head_nif, tri in ((0, b"malehead", b"MaleHeadCustomizations.tri"),
+                                      (1, b"femalehead", b"FemaleHeadCharGen.tri")):
+                selected = int(subprocess.check_output([self.binary, "head", str(form), str(sex)]))
+                if not selected:
+                    continue
+                self.assertEqual(records[selected][0], b"HDPT")
+                side = None
+                heads = []
+                for tag, value in rows:
+                    if tag in (b"MNAM", b"FNAM"):
+                        side = tag
+                    if tag == b"HEAD" and side == (b"FNAM" if sex else b"MNAM"):
+                        part = int.from_bytes(value, "little")
+                        if dict(records[part][1]).get(b"PNAM") == struct.pack("<I", 1):
+                            heads.append(part)
+                self.assertEqual(heads, [selected])
+                head = records[selected][1]
+                prefix = b"actors\\character\\character assets\\"
+                self.assertEqual(dict(head)[b"MODL"].lower(), prefix + head_nif + b".nif\0")
+                tri_paths = [head[j+1][1].lower() for j, item in enumerate(head)
+                             if item == (b"NAM0", struct.pack("<I", 2)) and head[j+1][0] == b"NAM1"]
+                self.assertEqual(tri_paths, [prefix + tri.lower() + b"\0"])
+                verified += 1
+        self.assertEqual(verified, 32)
+
+    def test_owned_optional_ygnord_head_and_paths(self):
+        source = os.getenv("SKYRIM_TEST_ECE_YGNORD_ESP")
+        if not source:
+            self.skipTest("owner's ECE 1.59 optional ygNord ESP required")
+        records = self.race_parts(source)
+        for race in (0x04002894, 0x040038bb):
+            kind, rows = records[race]
+            self.assertEqual(kind, b"RACE")
+            for sex, side, model, tri in ((0,b"MNAM",b"malehead",b"maleheadcustomizations"),
+                                          (1,b"FNAM",b"femalehead",b"femaleheadchargen")):
+                active = False
+                found = []
+                selected = int(subprocess.check_output([self.binary, "head", str(race), str(sex)]))
+                for tag, value in rows:
+                    if tag in (b"MNAM", b"FNAM"):
+                        active = tag == side
+                    if active and tag == b"HEAD":
+                        found.append(int.from_bytes(value, "little"))
+                self.assertIn(selected, found)
+                part = records[selected][1]
+                self.assertEqual(dict(part)[b"PNAM"], struct.pack("<I",1))
+                self.assertEqual(dict(part)[b"MODL"].replace(b"\\",b"/").lower(),
+                                 b"actors/character/ygnord/"+model+b".nif\0")
+                self.assertEqual([part[j+1][1].replace(b"\\",b"/").lower() for j,e in enumerate(part)
+                                  if e==(b"NAM0",struct.pack("<I",2))],
+                                 [b"actors/character/character assets/"+tri+b".tri\0"])
 
     def setUp(self):
         view = tempfile.TemporaryDirectory()

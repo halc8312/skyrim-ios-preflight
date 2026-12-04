@@ -5,7 +5,7 @@
 
 enum {
     FIRST = 0x10000, OPTIONS = 0x12593A8, SIGNED = 2, ROWS = 256,
-    FIELDS = SKYRIM_ECE_COMMIT_FIELDS, RECORD_BYTES = 36, MAX_RECORDS = 124,
+    FIELDS = SKYRIM_ECE_COMMIT_FIELDS, RECORD_BYTES = 36, MAX_RECORDS = 175,
     RECORD_NAME_BYTES = 256
 };
 
@@ -96,21 +96,43 @@ bool ece_stock_pairs_read(EceNoseRead read, void *context, const SkyrimEceCommit
 
 typedef struct { uint16_t vertices, records; uint32_t signs[2]; } Coverage;
 
-/* Computed independently from every ordinary file record of the six pinned
- * ECE 1.59 source winners in test_ece_face_displacement.py. The source
- * verifier supplies its own authenticated receipt; these counts alone do
- * not establish its identity. Bit i is the stock face field, not a row. */
-static const Coverage coverage[] = {
-    {996, 124, {0x3ffff, 0x3ffff}}, {176, 38, {0x20380, 0x20180}},
-    {141, 27, {0x13000, 0x13000}},  {102, 89, {0x2dfeb, 0x3bfff}},
-    {150, 124, {0x3ffff, 0x3ffff}}, {151, 124, {0x3ffff, 0x3ffff}}
+/* The host independently authenticates each full TRI before creating the
+ * lease. Some beards have identical counts and different available signs. */
+static const struct { Coverage value; const char *path; } coverage[] = {
+    {{996,124,{0x3ffff,0x3ffff}}, "femaleheadchargen.tri"},
+    {{176,38,{0x20380,0x20180}}, "eyesfemalechargen.tri"},
+    {{141,27,{0x13000,0x13000}}, "mouth/mouthhumanfchargen.tri"},
+    {{102,89,{0x2dfeb,0x3bfff}}, "faceparts/femaleheadbrowschargen.tri"},
+    {{150,124,{0x3ffff,0x3ffff}}, "faceparts/femaleheadmaskleftsidechargen.tri"},
+    {{151,124,{0x3ffff,0x3ffff}}, "faceparts/femaleheadmaskrightsidechargen.tri"},
+#define ECE_EXTRA_PART(key, dir, file, path, size, sha, n, records, up, down, minus, plus) {{n,records,{minus,plus}},path},
+#include "../../ios/runtime-port/ece_part_identities.h"
+#undef ECE_EXTRA_PART
 };
 
-static const Coverage *source_coverage(const EceTriLease *lease) {
+static const Coverage *source_coverage(Map m, const EceTriLease *lease) {
     if (!lease->source.generation || lease->part.vertices != lease->source.vertices) return NULL;
-    for (unsigned i = 0; i < sizeof coverage / sizeof coverage[0]; ++i)
-        if (coverage[i].vertices == lease->source.vertices && coverage[i].records == lease->source.records)
-            return &coverage[i];
+    const Coverage *first = NULL;
+    bool ambiguous = false;
+    for (unsigned i = 0; i < sizeof coverage / sizeof *coverage; ++i) {
+        const Coverage *c = &coverage[i].value;
+        if (c->vertices != lease->source.vertices || c->records != lease->source.records) continue;
+        if (!first) first = c;
+        else if (first->signs[0] != c->signs[0] || first->signs[1] != c->signs[1]) ambiguous = true;
+    }
+    if (!ambiguous) return first;
+    char path[160];
+    if (!name_at(m, lease->part.tri_path, path, sizeof path)) return NULL;
+    for (char *p = path; *p; ++p) *p = *p == '\\' ? '/' : fold(*p);
+    const char *s = !strncmp(path, "meshes/", 7) ? path+7 : path;
+    static const char prefix[] = "actors/character/character assets/";
+    if (strncmp(s, prefix, sizeof prefix-1)) return NULL;
+    s += sizeof prefix-1;
+    for (unsigned i = 0; i < sizeof coverage / sizeof *coverage; ++i) {
+        const Coverage *c = &coverage[i].value;
+        if (c->vertices == lease->source.vertices && c->records == lease->source.records &&
+            !strcmp(s, coverage[i].path)) return c;
+    }
     return NULL;
 }
 
@@ -135,9 +157,9 @@ bool ece_stock_part_records(EceNoseRead read, void *context, const EceTriLease *
                             const EceStockPair *pairs, unsigned count, EceSignedRecord (*out)[2]) {
     if (!read || !lease || !pairs || !out || !count || count > FIELDS || !distinct_pairs(pairs, count))
         return false;
-    const Coverage *wanted = source_coverage(lease);
-    if (!wanted) return false;
     Map m = {read, context};
+    const Coverage *wanted = source_coverage(m, lease);
+    if (!wanted) return false;
     uint32_t tri, table, records, total, ordinary, extended, flags, order;
     if (!word(m, lease->entry, 0x2c, &tri) || tri != lease->tri ||
         !word(m, tri, 0x48, &total) || total != wanted->records || total > MAX_RECORDS ||

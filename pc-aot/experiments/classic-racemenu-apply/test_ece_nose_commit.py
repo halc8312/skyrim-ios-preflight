@@ -25,6 +25,11 @@ REAL = {
 
 def fixture(staged, gen):
     dispatch = staged["exe_262.c"]
+    # This menu-only fixture binds a host without the new vertex capability.
+    # Exercise the full compiled visitor separately with the owned head TRI.
+    start = commit.position(dispatch,b"#define ECE_HAS_VERTEX_VISITOR 1")
+    end = commit.position(dispatch,commit.HELPER.read_bytes())
+    dispatch = dispatch[:start] + dispatch[end:]
     parts = [dispatch[:commit.position(dispatch, b"\nvoid f_A5AD60(CPU *c)")],
              commit.body(dispatch, "A5CD90")]
     # Exercise the exact staged lifecycle sites with authored registers.
@@ -77,6 +82,17 @@ class CommitTests(unittest.TestCase):
 
         basic = hooks.stage_ece_nose_observe(root, hooks.stage_ece_tri_observe(root))
         staged = commit.stage(root, basic)
+        # No host geometry/sculpt work under the scene-update lock. The
+        # stock caller releases 1B398D4 after both of its ordinary updates.
+        world = commit.body(staged["exe_138.c"], "75CFB0")
+        self.assertLess(world.index(b"const uint32_t ece_player = ecx;"), world.index(b"f_734F50(c);"))
+        self.assertLess(world.index(b"f_7226A0(c);"), world.index(b"0x75CFFCu;"))
+        self.assertLess(world.index(b"0x75CFFCu;"), world.index(b"skyrim_ece_player_scene(c,ece_player);"))
+        ctor = commit.body(staged["exe_68.c"], "5A7650")
+        dtor = commit.body(staged["exe_68.c"], "5A7820")
+        self.assertLess(ctor.index(b"0x5A77DDu;"), ctor.index(b"skyrim_ece_fod_changed(c,ece_shape,esi,true);"))
+        self.assertLess(ctor.index(b"skyrim_ece_fod_changed(c,ece_shape,esi,true);"), ctor.index(b"L_5A77F7:"))
+        self.assertLess(dtor.index(b"skyrim_ece_fod_changed(c,0,ecx,false);"), dtor.index(b"TS32("))
         with self.assertRaises(ValueError):
             commit.stage(root, {**basic, "exe_185.c": basic["exe_185.c"] + b"\n"})
         earlier = {**hooks.stage_chargen_slider(root), **hooks.stage_chargen_precache(root),

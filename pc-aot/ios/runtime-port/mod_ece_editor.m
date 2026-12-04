@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #import "mod_ece_editor.h"
 #import "mod_ece_preview.h"
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#import "mod_ece_named_editor.h"
+#endif
 #import "ui_language.h"
 #include "ece_slot_vertices.h"
 #include <errno.h>
@@ -32,6 +35,8 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
 @property(nonatomic, copy) SKEcePublish publish;
 @property(nonatomic, copy) SKEceApply apply;
 @property(nonatomic) SkyrimEceStockFace initial;
+@property(nonatomic) SkyrimEceReference reference;
+@property(nonatomic) unsigned editableVertices;
 @property(nonatomic, copy) NSArray<NSString *> *axisNames;
 @property(nonatomic) NSInteger selectedVertex;
 @property(nonatomic, copy) NSArray<NSString *> *names, *partNames;
@@ -43,7 +48,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
 @property(nonatomic) UISegmentedControl *compare;
 @property(nonatomic) UITableView *table;
 @property(nonatomic) UIButton *choosePart, *undoButton, *swapButton, *applyButton;
-@property(nonatomic) UIBarButtonItem *saveButton;
+@property(nonatomic) UIBarButtonItem *saveButton, *detailsButton;
 @property(nonatomic) NSLayoutConstraint *previewWidth, *previewHeight;
 @property(nonatomic) uint32_t changed;
 @property(nonatomic) unsigned changedVertices;
@@ -86,13 +91,15 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     _draft.face = self.initial;
     self.selectedVertex = -1;
-    self.vertexPreset = ece_slot_vertices(self.source.bytes, self.source.length, &_initialVertices) == ECE_VERTEX_OK &&
-        _initialVertices.version_two &&
-        (!_initialVertices.vertex_num || _initialVertices.vertex_num == ECE_VERTEX_MODEL_FEMALE);
+    BOOL parsed = ece_slot_vertices(self.source.bytes, self.source.length, &_initialVertices) == ECE_VERTEX_OK;
+    self.reference = skyrim_ece_reference(self.source.bytes, self.source.length, parsed ? _initialVertices.vertex_num : 0);
+    self.editableVertices = self.reference.vertices == ECE_VERTEX_MODEL_MALE ? ECE_VERTEX_IDS :
+        self.reference.vertices == ECE_VERTEX_MODEL_FEMALE ? ECE_VERTEX_FEMALE_EDITABLE : 0;
+    self.vertexPreset = parsed && _initialVertices.version_two && self.editableVertices;
     if (self.vertexPreset) {
         _draft.vertices = _initialVertices;
-        _draft.vertices.vertex_num = ECE_VERTEX_MODEL_FEMALE;
-        _initialVertices.vertex_num = ECE_VERTEX_MODEL_FEMALE;
+        _draft.vertices.vertex_num = (uint16_t)self.reference.vertices;
+        _initialVertices.vertex_num = (uint16_t)self.reference.vertices;
     }
     self.history = [NSMutableArray array];
     self.partNames = @[T(@"Nose", @"鼻"), T(@"Eyes", @"目"), T(@"Brows", @"眉"),
@@ -100,7 +107,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
                        T(@"Vertex editing", @"頂点編集")];
     self.axisNames = @[T(@"X (left and right)", @"X（左右）"), T(@"Y (front and back)", @"Y（前後）"),
                        T(@"Z (up and down)", @"Z（上下）")];
-    self.preview = [[SKEceInlinePreview alloc] initWithDataPath:self.dataPath face:_draft.face];
+    self.preview = [[SKEceInlinePreview alloc] initWithDataPath:self.dataPath face:_draft.face reference:self.reference];
     __weak SKEceEditor *weak = self;
     self.preview.partSelected = ^(SKEceFacePart part) { [weak selectPart:part]; };
     self.preview.vertexAvailabilityChanged = ^(BOOL available) {
@@ -153,6 +160,15 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
         style:UIBarButtonItemStylePlain target:self action:@selector(saveCopy)];
     self.saveButton.accessibilityIdentifier = @"ece-save-copy";
     self.navigationItem.rightBarButtonItem = self.saveButton;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    if (self.publish) {
+        self.detailsButton = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"slider.horizontal.3"]
+            style:UIBarButtonItemStylePlain target:self action:@selector(openNamedPreset)];
+        self.detailsButton.accessibilityLabel = T(@"ECE face details", @"ECEの顔の微調整");
+        self.detailsButton.accessibilityIdentifier = @"ece-offline-details";
+        self.navigationItem.rightBarButtonItems = @[self.saveButton, self.detailsButton];
+    }
+#endif
     self.panes = [[UIStackView alloc] init];
     // The preference refers to a physical hand. Content inside both panes still follows the app language.
     self.panes.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
@@ -237,7 +253,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     [self updatePreview];
 }
 - (void)selectVertex:(NSUInteger)vertex {
-    if (self.part != VertexPart || vertex >= ECE_VERTEX_FEMALE_EDITABLE || self.working || self.dragging) return;
+    if (self.part != VertexPart || vertex >= self.editableVertices || self.working || self.dragging) return;
     self.selectedVertex = (NSInteger)vertex;
     self.compare.selectedSegmentIndex = 1;
     [self selectPart:VertexPart];
@@ -249,8 +265,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     return MAX((NSInteger)self.fields.count, 1);
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    if (self.part == VertexPart) return T(@"Edits use the standard female Nord reference head. Save a preset copy to keep the offsets.",
-                                         @"標準ノルド女性の頭部を使って編集します。調整を残すにはプリセットのコピーを保存してください。");
+    if (self.part == VertexPart) return T(@"Save a preset copy to keep your vertex edits.", @"頂点の調整を残すにはプリセットのコピーを保存してください。");
     if (!self.initial.other_rows) return nil;
     return [NSString stringWithFormat:T(@"Other preset entries: %u", @"その他のプリセット項目数：%u"), self.initial.other_rows];
 }
@@ -389,7 +404,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     for (unsigned field = 0; field < SKYRIM_ECE_STOCK_FIELDS; ++field)
         if (_draft.face.value[field] != self.initial.value[field]) self.changed |= 1u << field;
     unsigned changedVertices = 0;
-    for (unsigned i = 0; i < ECE_VERTEX_FEMALE_EDITABLE; ++i)
+    for (unsigned i = 0; i < self.editableVertices; ++i)
         changedVertices += DifferentOffset(_draft.vertices.offset[i], _initialVertices.offset[i]);
     self.changedVertices = changedVertices;
     self.compare.selectedSegmentIndex = 1;
@@ -410,13 +425,20 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     BOOL showingDraft = self.compare.selectedSegmentIndex == 1;
     BOOL changed = self.changed || self.changedVertices;
     self.saveButton.enabled = showingDraft && !self.working && !self.dragging && changed && self.publish != nil;
+    self.detailsButton.enabled = !self.working && !self.dragging && !changed;
     self.undoButton.enabled = self.history.count && !self.working && !self.dragging;
     self.compare.enabled = changed;
-    self.applyButton.hidden = !self.apply || self.part == VertexPart || self.changedVertices != 0;
+    self.applyButton.hidden = !self.apply || !self.reference.stock_head || self.part == VertexPart || self.changedVertices != 0;
     self.applyButton.enabled = !self.applyButton.hidden && showingDraft && self.initial.present &&
                                !self.working && !self.dragging;
     self.view.userInteractionEnabled = !self.working;
 }
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+- (void)openNamedPreset {
+    if (!self.detailsButton.enabled || !self.publish) return;
+    [self.navigationController pushViewController:skyrim_ece_named_preset_editor(self.source, self.publish) animated:YES];
+}
+#endif
 - (void)applyDraft { [self finishEdit:YES]; }
 - (void)saveCopy { [self finishEdit:NO]; }
 - (void)finishEdit:(BOOL)apply {
@@ -427,6 +449,8 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     NSData *source = self.source;
     SkyrimEceStockFace draft = _draft.face;
     uint32_t changed = self.changed;
+    EceVertexModel model = (EceVertexModel)self.reference.vertices;
+    unsigned editable = self.editableVertices;
     NSData *originalVertices = self.changedVertices ? VertexBytes(&_initialVertices) : nil;
     NSData *draftVertices = self.changedVertices ? VertexBytes(&_draft.vertices) : nil;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -441,16 +465,16 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
         if (output && draftVertices) {
             const EceSlotVertices *before = originalVertices.bytes, *after = draftVertices.bytes;
             EceVertexOffset updates[ECE_VERTEX_IDS] = {0};
-            for (unsigned i = 0; i < ECE_VERTEX_FEMALE_EDITABLE; ++i) {
+            for (unsigned i = 0; i < editable; ++i) {
                 if (!DifferentOffset(before->offset[i], after->offset[i])) continue;
                 updates[i] = after->offset[i];
                 updates[i].present = true;
             }
             size_t length = 0;
-            EceVertexStatus status = ece_slot_vertices_edit(output.bytes, output.length, ECE_VERTEX_MODEL_FEMALE, updates,
+            EceVertexStatus status = ece_slot_vertices_edit(output.bytes, output.length, model, updates,
                                                             NULL, 0, &length);
             NSMutableData *edited = status == ECE_VERTEX_OK ? [NSMutableData dataWithLength:length] : nil;
-            if (edited) status = ece_slot_vertices_edit(output.bytes, output.length, ECE_VERTEX_MODEL_FEMALE, updates,
+            if (edited) status = ece_slot_vertices_edit(output.bytes, output.length, model, updates,
                                                         edited.mutableBytes, edited.length, &length);
             output = status == ECE_VERTEX_OK ? edited : nil;
         }

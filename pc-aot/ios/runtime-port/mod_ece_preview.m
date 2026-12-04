@@ -32,6 +32,8 @@ _Static_assert(SKEceFacePartJaw + 1 == ECE_PICK_PARTS, "Face groups and picking 
 
 @interface SKEcePreviewSource : NSObject
 @property(nonatomic, strong) NSData *ini, *tri, *neutral, *indices, *influences;
+@property(nonatomic) SkyrimEcePartInfo headInfo;
+@property(nonatomic) BOOL vertexTableMatches;
 @end
 @implementation SKEcePreviewSource
 @end
@@ -39,7 +41,8 @@ _Static_assert(SKEceFacePartJaw + 1 == ECE_PICK_PARTS, "Face groups and picking 
 static NSData *Positions(SKEcePreviewSource *source, SkyrimEceStockFace face, NSMutableData *indices) {
     NSMutableData *xyz = [NSMutableData dataWithLength:3 * ECE_STOCK_MAX_VERTICES * sizeof(float)];
     EceStockPartSummary summary = {0};
-    if (ece_stock_part_preview(&skyrim_ece_profile_head_info, source.ini.bytes, source.ini.length,
+    SkyrimEcePartInfo info = source.headInfo;
+    if (ece_stock_part_preview(&info, source.ini.bytes, source.ini.length,
         source.tri.bytes, source.tri.length, &face, xyz.mutableBytes, xyz.length / sizeof(float),
         indices.mutableBytes, indices.length / sizeof(uint16_t), &summary) != ECE_STOCK_PREVIEW_OK) return nil;
     xyz.length = 3 * summary.vertices * sizeof(float);
@@ -77,8 +80,8 @@ static NSData *BuildInfluences(SKEcePreviewSource *source, uint32_t available) {
     return data;
 }
 
-static SKEcePreviewSource *LoadSource(NSString *path) {
-    if (!path.length) return nil;
+static SKEcePreviewSource *LoadSource(NSString *path, SkyrimEceReference reference) {
+    if (!path.length || !reference.vertices) return nil;
     int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
 #ifdef O_NOFOLLOW_ANY
     flags |= O_NOFOLLOW_ANY;
@@ -86,10 +89,13 @@ static SKEcePreviewSource *LoadSource(NSString *path) {
     int fd = open(path.fileSystemRepresentation, flags);
     if (fd < 0) return nil;
     SkyrimEcePreviewAssets assets = {0};
-    SkyrimEceProfileStatus status = skyrim_ece_profile_preview_assets(fd, SnapshotDigest, &assets);
+    SkyrimEceProfileStatus status = skyrim_ece_profile_reference_assets(fd, reference, SnapshotDigest, &assets);
+    BOOL hasMap = status == SKYRIM_ECE_PROFILE_MATCH && skyrim_ece_profile_vertex_table_matches(fd, SnapshotDigest);
     close(fd);
     if (status != SKYRIM_ECE_PROFILE_MATCH) return nil;
     SKEcePreviewSource *source = [SKEcePreviewSource new];
+    source.headInfo = skyrim_ece_reference_head_info(reference);
+    source.vertexTableMatches = hasMap;
     source.ini = [NSData dataWithBytesNoCopy:assets.ini length:assets.ini_size freeWhenDone:YES];
     source.tri = [NSData dataWithBytesNoCopy:assets.tri length:assets.tri_size freeWhenDone:YES];
     NSMutableData *indices = [NSMutableData dataWithLength:3 * ECE_STOCK_MAX_TRIANGLES * sizeof(uint16_t)];
@@ -136,7 +142,7 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
         NSMutableData *adjusted = [NSMutableData dataWithLength:positions.length];
         size_t components = positions.length / sizeof(float);
         uint16_t moved;
-        if (ece_slot_vertices_project(&edits, ECE_VERTEX_MODEL_FEMALE, positions.bytes, components,
+        if (!source.vertexTableMatches || ece_slot_vertices_project(&edits, (EceVertexModel)source.headInfo.vertices, positions.bytes, components,
                 adjusted.mutableBytes, components, &moved) != ECE_VERTEX_OK) return nil;
         positions = adjusted;
     }
@@ -213,6 +219,7 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
 @property(nonatomic, strong) SKEceRenderedHead *rendered, *originalRender;
 @property(nonatomic, copy) NSData *offsets;
 @property(nonatomic) SkyrimEceStockFace draft, original;
+@property(nonatomic) SkyrimEceReference reference;
 @property(nonatomic) BOOL busy, dirty, preparingPicking;
 @property(nonatomic) CGSize requestedSize;
 @property(nonatomic) CGFloat requestedScale;
@@ -222,14 +229,18 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
 @synthesize vertexEditing = _vertexEditing, selectedVertex = _selectedVertex;
 
 - (instancetype)initWithDataPath:(NSString *)path face:(SkyrimEceStockFace)face {
+    return [self initWithDataPath:path face:face reference:(SkyrimEceReference){SKYRIM_ECE_REFERENCE_HUMAN,996,true,0x51623}];
+}
+- (instancetype)initWithDataPath:(NSString *)path face:(SkyrimEceStockFace)face reference:(SkyrimEceReference)reference {
     self = [super initWithFrame:CGRectZero];
     if (!self) return nil;
     _draft = face; _original = face;
+    _reference = reference;
     _selectedVertex = -1;
     _mesh = [[UIImageView alloc] init];
     _mesh.backgroundColor = UIColor.secondarySystemBackgroundColor;
     _mesh.isAccessibilityElement = YES;
-    _mesh.accessibilityLabel = T(@"Standard female Nord head", @"標準ノルド女性の頭部");
+    _mesh.accessibilityLabel = [self referenceLabel];
     _mesh.accessibilityIdentifier = @"ece-preview-model";
     _mesh.userInteractionEnabled = YES;
     [_mesh addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(pick:)]];
@@ -273,7 +284,7 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
     ]];
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        SKEcePreviewSource *source = LoadSource(path);
+        SKEcePreviewSource *source = LoadSource(path, reference);
         dispatch_async(dispatch_get_main_queue(), ^{
             SKEceInlinePreview *view = weakSelf;
             view.source = source;
@@ -291,8 +302,9 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
     [_spinner stopAnimating];
     _mesh.hidden = YES; _angles.hidden = YES;
     _caption.accessibilityIdentifier = @"ece-preview-unavailable";
-    _caption.text = T(@"This preview needs the default ECE 1.59 female head and slider files in the active profile.",
-                      @"プレビューには、起動中のプロファイルにあるECE 1.59標準の女性用頭部とスライダー設定が必要です。");
+    _caption.text = _reference.vertices
+        ? T(@"The matching ECE 1.59 head or slider file is unavailable in this profile.", @"このプロファイルに対応するECE 1.59の頭部またはスライダー設定がありません。")
+        : T(@"This preset has an unknown or conflicting head model.", @"このプリセットの頭部モデルを特定できません。");
 }
 - (void)setFace:(SkyrimEceStockFace)face {
     [self setFace:face vertices:_offsets];
@@ -304,8 +316,7 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
     [self requestRender];
 }
 - (BOOL)vertexEditingAvailable {
-    // LoadSource authenticates the exact shipped standard female TRI.
-    return _source.neutral.length == 3u * ECE_VERTEX_MODEL_FEMALE * sizeof(float);
+    return _source.vertexTableMatches && _source.neutral.length == 3u * _reference.vertices * sizeof(float);
 }
 - (void)setVertexEditing:(BOOL)editing {
     _vertexEditing = editing && self.vertexEditingAvailable;
@@ -321,7 +332,8 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
                          MAX(1, self.traitCollection.displayScale), _angles.selectedSegmentIndex == 1);
 }
 - (void)updateVertexMarker {
-    if (!_vertexEditing || _selectedVertex < 0 || _selectedVertex >= ECE_VERTEX_FEMALE_EDITABLE ||
+    NSUInteger limit = _reference.vertices == ECE_VERTEX_MODEL_MALE ? ECE_VERTEX_IDS : ECE_VERTEX_FEMALE_EDITABLE;
+    if (!_vertexEditing || _selectedVertex < 0 || (NSUInteger)_selectedVertex >= limit ||
         ![self hasCurrentRender] || _mesh.hidden) {
         _vertexMarker.hidden = YES;
         return;
@@ -330,12 +342,17 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
     _vertexMarker.center = CGPointMake(points[_selectedVertex].x, points[_selectedVertex].y);
     _vertexMarker.hidden = NO;
 }
+- (NSString *)referenceLabel {
+    if (_reference.group == SKYRIM_ECE_REFERENCE_UNKNOWN)
+        return T(@"This preset has an unknown or conflicting head model.", @"このプリセットの頭部モデルを特定できません。");
+    if (_reference.stock_nord_female) return T(@"Standard female Nord head", @"標準ノルド女性の頭部");
+    return _reference.vertices == ECE_VERTEX_MODEL_MALE
+        ? T(@"ECE male reference head", @"ECE男性用の参照頭部")
+        : T(@"ECE female reference head", @"ECE女性用の参照頭部");
+}
 - (void)updateCaption {
     _caption.accessibilityIdentifier = @"ece-preview-caption";
-    _caption.text = _vertexEditing || _offsets
-        ? T(@"Standard female Nord head", @"標準ノルド女性の頭部")
-        : T(@"Standard female Nord head using the preset’s standard sliders.",
-            @"プリセットの標準項目を反映したノルド女性の頭部です。");
+    _caption.text = [self referenceLabel];
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -420,7 +437,7 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
         if (!self.vertexSelected) return;
         int vertex = ece_preview_pick_vertex((EcePreviewPoint){point.x,point.y}, _rendered.points.bytes,
             _rendered.order.bytes, _rendered.order.length / sizeof(EceFaceOrder), _source.indices.bytes,
-            ECE_VERTEX_FEMALE_EDITABLE);
+            _reference.vertices == ECE_VERTEX_MODEL_MALE ? ECE_VERTEX_IDS : ECE_VERTEX_FEMALE_EDITABLE);
         if (vertex >= 0) self.vertexSelected((NSUInteger)vertex);
         return;
     }

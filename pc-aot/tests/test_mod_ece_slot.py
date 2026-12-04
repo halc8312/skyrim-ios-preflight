@@ -80,6 +80,40 @@ class EceSlotTests(unittest.TestCase):
             path.write_bytes(data)
             return self.read_path(path, stock=stock)
 
+    def tokens(self, data):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.slot"
+            path.write_bytes(data)
+            words = subprocess.check_output([self.binary, path, "tokens"], text=True).split()
+        rows = [(int(words[i]), int(words[i + 1]), float(words[i + 2]), bool(int(words[i + 3])))
+                for i in range(1, len(words), 4)]
+        return int(words[0]), rows
+
+    def test_named_token_spans_and_ambiguous_versions(self):
+        for header in (HEADER, HEADER + V2, HEADER.replace(b"# '", V2 + b"# '")):
+            data = (header + b"  51 ,\t -0.750000   \n52,0\n52,1\n-53,1\n54,7").replace(b"\n", b"\r\n")
+            result, rows = self.tokens(data)
+            self.assertEqual(result, OK)
+            off, length, value, editable = rows[0]
+            self.assertEqual((data[off:off+length], value, editable), (b"-0.750000", -0.75, True))
+            self.assertEqual([row[-1] for row in rows], [True, False, False, False])
+            changed = data[:off] + b"0.23" + data[off+length:]
+            self.assertAlmostEqual(self.tokens(changed)[1][0][2], .23)
+        for header in (HEADER + b"51,1\n" + V2, HEADER + V2 + V2):
+            self.assertEqual(self.tokens(header + b"52,1")[0], UNSUPPORTED_VERSION)
+
+    def test_owned_bundled_named_rows_are_editable(self):
+        root = os.environ.get("SKYRIM_TEST_ECE_DEFAULT_DATA")
+        if not root:
+            self.skipTest("Owner ECE package is not configured")
+        data = (Path(root) / "meshes/CharacterMakingExtender/Presets/Nordpreset1.slot").read_bytes()
+        result, rows = self.tokens(data)
+        self.assertEqual(result, OK)
+        self.assertTrue(all(r[-1] for r in rows))
+        self.assertAlmostEqual(rows[2][2], -0.133333)
+        off, length = rows[2][:2]
+        self.assertEqual(data[off:off+length], b"-0.133333")
+
     def test_stock_nose_height_uses_id_not_row_position(self):
         entries = b"# character race: Nord\n112, 0.5\n-12, 42\n 12 ,\t-0.625 \n200, 5"
         self.assertEqual(self.read(HEADER + entries), (OK, -0.625))

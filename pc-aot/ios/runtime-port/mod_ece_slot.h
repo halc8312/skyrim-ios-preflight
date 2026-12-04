@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #pragma once
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -30,6 +31,16 @@ typedef struct {
 } SkyrimEceStockFace;
 unsigned skyrim_ece_slot_field_id(unsigned index);
 SkyrimEceSlotStatus skyrim_ece_slot_face_preview(const char *slot, size_t length, SkyrimEceStockFace *out);
+
+/* Byte ranges belong to the immutable input. Both released formats expose the raw number recorded in the file.
+ * Unique numeric tokens in [-1,1] can be edited without rescaling the original field. */
+typedef struct {
+    size_t offset, length;
+    float value;
+    bool editable;
+} SkyrimEceSlotToken;
+SkyrimEceSlotStatus skyrim_ece_slot_tokens(const char *slot, size_t length, int (*index_for_id)(unsigned),
+                                          SkyrimEceSlotToken *tokens, unsigned count);
 
 /* Make a separate preset from a validated source. changed is a mask of field
  * indices present in both the source and values; unselected values are ignored.

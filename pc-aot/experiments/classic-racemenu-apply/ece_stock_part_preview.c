@@ -81,9 +81,15 @@ static EceStockPreviewStatus read_sliders(const uint8_t *text, size_t n, Slider 
         if (i == FIELDS) continue;
         const char *type = column(&row), *minus = column(&row), *plus = column(&row);
         uint32_t bit = UINT32_C(1) << i;
-        if (found & bit) return ECE_STOCK_PREVIEW_MISMATCH;
         if (!label[0] || !type || strcmp(type, "200") || !symbol(minus) || !symbol(plus) || row)
             return ECE_STOCK_PREVIEW_UNSUPPORTED;
+        if (found & bit) {
+            /* ECE's Elf INI repeats the same two mouth mappings. A field
+             * with conflicting signed names is ambiguous for this part. */
+            if (strcmp(minus, sliders[i].name[0]) || strcmp(plus, sliders[i].name[1]))
+                return ECE_STOCK_PREVIEW_MISMATCH;
+            continue;
+        }
         if (same_name(minus, plus)) return ECE_STOCK_PREVIEW_MISMATCH;
         for (unsigned j = 0; j < FIELDS; ++j) {
             if (!(found & (UINT32_C(1) << j))) continue;

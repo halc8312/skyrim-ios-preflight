@@ -285,11 +285,82 @@ def adapt_face_presets(name, text):
         return replace_once(text, end, rows + end, name)
     if name == "skse_system.c":
         include = '#include "classic_skse_control.h"'
-        text = replace_once(text, include, include + '\n#include "classic_skse_face_preset.h"', name)
+        text = replace_once(text, include, include + '\n#include "classic_skse_form_receiver.h"\n#include "classic_skse_face_preset.h"', name)
         dispatch = "    if (op >= S_MODEVENT_CREATE && op <= S_MODEVENT_RELEASE)"
         return replace_once(text, dispatch,
                             "    if (op == S_FACE_PRESET_GET || op == S_FACE_PRESET_SET)\n"
                             "        return skse_classic_face_preset(c, base, op, args, result);\n" + dispatch, name)
+    return text
+
+
+def adapt_color_forms(name, text):
+    if name == "skse_compat.c":
+        run = "static void run_native(CPU *c) {"
+        text = replace_once(text, run, '#ifdef SKYRIM_IOS_MOD_HOOKS\n'
+                            '#include "classic_skse_color_parameter.h"\n#endif\n' + run, name)
+        read = "            if(M32(value)==0 &&"
+        text = replace_once(text, read,
+                            "#ifdef SKYRIM_IOS_MOD_HOOKS\n"
+                            "            if (fn->operation == (S_METHOD | S_PLAYER_HAIR_COLOR_SET)) {\n"
+                            "                const uint32_t types = M32(self + 0x18);\n"
+                            "                if (!types || M32(value) != M32(types + 4)) RET(0,5);\n"
+                            "                args[i] = value; continue;\n"
+                            "            }\n#endif\n" + read, name)
+        alloc = "        uint32_t allocargs[]={0x30,0,0};"
+        text = replace_once(text, alloc,
+                            "#ifdef SKYRIM_IOS_MOD_HOOKS\n"
+                            "        uint32_t color_type = 0;\n"
+                            "        if (fn->operation == (S_METHOD | S_PLAYER_HAIR_COLOR_SET)) {\n"
+                            "            color_type = classic_color_parameter_type(c, registry);\n"
+                            "            if (!color_type) continue;\n"
+                            "        }\n#endif\n" + alloc, name)
+        register = "        skse_virtual(c,registry,REGISTER_SLOT,1,&object);"
+        text = replace_once(text, register,
+                            "#ifdef SKYRIM_IOS_MOD_HOOKS\n"
+                            "        if (color_type) M32(params + 4) = color_type;\n"
+                            "#endif\n" + register, name)
+        arguments = "        uint32_t args[]={name,cls,!(fn->operation&S_METHOD),fn->argc};"
+        return replace_once(text, arguments,
+                            "#ifdef SKYRIM_IOS_MOD_HOOKS\n"
+                            "        if (fn->operation == (S_METHOD | S_COLOR_FORM_GET)) {\n"
+                            "            const uint32_t form_args[] = {0x85, cls};\n"
+                            "            skse_virtual(c, registry, 8, 2, form_args); // RegisterForm(ColorForm)\n"
+                            "        }\n#endif\n" + arguments, name)
+    if name == "skse_compat.h":
+        return replace_once(text, " S_METHOD=0x8000",
+                            " S_COLOR_FORM_GET=1360,S_COLOR_FORM_SET,S_PLAYER_HAIR_COLOR_SET,S_PLAYER_HAIR_UPDATE,\n S_METHOD=0x8000", name)
+    if name == "skse_compat_values.c":
+        end = "\n#endif\n};\n#undef F"
+        rows = ('\n    F("ColorForm","GetColor",3,0,0,0,0,0,S_METHOD|S_COLOR_FORM_GET),'
+                '\n    F("ColorForm","SetColor",0,1,3,0,0,0,S_METHOD|S_COLOR_FORM_SET),'
+                '\n    F("ActorBase","SetHairColor",0,1,0,0,0,0,S_METHOD|S_PLAYER_HAIR_COLOR_SET),'
+                '\n    F("Game","UpdateHairColor",0,0,0,0,0,0,S_PLAYER_HAIR_UPDATE),')
+        return replace_once(text, end, rows + end, name)
+    if name == "skse_system.c":
+        include = '#include "classic_skse_face_preset.h"'
+        text = replace_once(text, include, include + '\n#include "classic_skse_color_form.h"', name)
+        dispatch = "    if (op == S_FACE_PRESET_GET || op == S_FACE_PRESET_SET)"
+        return replace_once(text, dispatch,
+                            "    if (op >= S_COLOR_FORM_GET && op <= S_PLAYER_HAIR_UPDATE)\n"
+                            "        return skse_classic_color_form(c, base, op, args, result);\n" + dispatch, name)
+    return text
+
+
+def adapt_form_name(name, text):
+    if name == "skse_compat.h":
+        return replace_once(text, " S_METHOD=0x8000", " S_FORM_NAME=1370,\n S_METHOD=0x8000", name)
+    if name == "skse_compat_values.c":
+        end = "\n#endif\n};\n#undef F"
+        return replace_once(text, end, '\n    F("Form","GetName",2,0,0,0,0,0,S_METHOD|S_FORM_NAME),' + end, name)
+    if name == "skse_compat.c":
+        # LE SKSE registers GetName without setting its NoWait flag.
+        flags = "        skse_virtual(c,registry,FLAGS_SLOT,3,flagsargs);"
+        return replace_once(text, flags, "        if (fn->operation != (S_METHOD | S_FORM_NAME))\n    " + flags, name)
+    if name == "skse_system.c":
+        include = '#include "classic_skse_color_form.h"'
+        text = replace_once(text, include, include + '\n#include "classic_skse_form_name.h"\n#include "classic_ece_quest_vm.h"', name)
+        dispatch = "    if (op == S_FACE_PRESET_GET || op == S_FACE_PRESET_SET)"
+        return replace_once(text, dispatch, "    if (op == S_FORM_NAME) return classic_skse_form_name(c, base, result);\n" + dispatch, name)
     return text
 
 
@@ -333,14 +404,16 @@ def prepare(source, runtime, save_observe=False, load_observe=False):
         controls = adapt_controls(name, events)
         density = adapt_skyui_density(name, controls)
         old_overlay = adapt_dll_only(density) if name == "skse_compat.c" else density
-        new = adapt_face_presets(name, old_overlay)
+        face_presets = adapt_face_presets(name, old_overlay)
+        colors = adapt_color_forms(name, face_presets)
+        new = adapt_form_name(name, colors)
         target = runtime / name
         if target.is_symlink() or target.samefile(source / name):
             raise ValueError(f"{name}: expected an independent staged copy")
         old = target.read_text(encoding="utf-8")
         if old != new:
             stages = [original, previous, adapted, before_input_queries, input_queries, release_logged, int0, values,
-                      epoch, events, controls, density, old_overlay]
+                      epoch, events, controls, density, old_overlay, face_presets, colors]
             if name == "skse_compat.c":
                 # Earlier stages that already carry the VM generation call.
                 for stage in stages[2:7]:

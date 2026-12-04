@@ -40,6 +40,9 @@ typedef enum {
     SKYRIM_ECE_PART_BROWS,
     SKYRIM_ECE_PART_MASK_LEFT,
     SKYRIM_ECE_PART_MASK_RIGHT,
+#define ECE_EXTRA_PART(key, ...) SKYRIM_ECE_PART_##key,
+#include "ece_part_identities.h"
+#undef ECE_EXTRA_PART
     SKYRIM_ECE_PART_COUNT
 } SkyrimEcePart;
 enum { SKYRIM_ECE_PART_PATH_LIMIT = 128, SKYRIM_ECE_MORPH_UNKNOWN = -2, SKYRIM_ECE_MORPH_ABSENT = -1 };
@@ -71,6 +74,38 @@ typedef struct {
     uint8_t *ini, *tri;
     size_t ini_size, tri_size;
 } SkyrimEcePreviewAssets;
+
+typedef enum {
+    SKYRIM_ECE_REFERENCE_UNKNOWN, SKYRIM_ECE_REFERENCE_HUMAN,
+    SKYRIM_ECE_REFERENCE_ELF, SKYRIM_ECE_REFERENCE_ORC
+} SkyrimEceReferenceGroup;
+typedef struct {
+    SkyrimEceReferenceGroup group;
+    unsigned vertices; /* ECE 1.59 reference topology, not an active actor ID. */
+    bool stock_nord_female;
+    uint32_t stock_head; /* Preset head identity. An ff prefix denotes the optional ygNord ESP. */
+} SkyrimEceReference;
+
+/* Resolve ECE's race comment, sex slider and vertex count along with optional
+ * save-origin metadata. Unknown or conflicting explicit evidence has no model. */
+SkyrimEceReference skyrim_ece_reference(const char *slot, size_t size, unsigned vertex_count);
+SkyrimEceProfileStatus skyrim_ece_profile_reference_assets(int data_fd, SkyrimEceReference reference,
+    bool (*digest)(const void *, size_t, uint8_t[32]), SkyrimEcePreviewAssets *out);
+SkyrimEcePartInfo skyrim_ece_reference_head_info(SkyrimEceReference reference);
+bool skyrim_ece_profile_slider_matches(int data_fd, SkyrimEceReferenceGroup group,
+    bool (*digest)(const void *, size_t, uint8_t[32]));
+bool skyrim_ece_profile_ygnord(int data_fd, bool (*digest)(const void *, size_t, uint8_t[32]));
+bool skyrim_ece_profile_vertex_table_matches(int data_fd, bool (*digest)(const void *, size_t, uint8_t[32]));
+/* HumanRaces INI, head CharGen and the five extensions, in that order. */
+enum { SKYRIM_ECE_NAMED_ASSETS=7 };
+typedef struct { uint8_t *data[SKYRIM_ECE_NAMED_ASSETS]; size_t size[SKYRIM_ECE_NAMED_ASSETS]; } SkyrimEceNamedAssets;
+SkyrimEceProfileStatus skyrim_ece_profile_named_assets(int data_fd,SkyrimEceReferenceGroup group,bool female,bool (*digest)(const void *,size_t,uint8_t[32]),
+                                                       SkyrimEceNamedAssets *out);
+/* Verify race assignment and optional overrides before using the standard
+ * skeleton expressions for a particular configured race group. */
+int skyrim_ece_profile_text_fd(int data,const char *language);
+bool skyrim_ece_profile_more_body(int data,SkyrimEceReferenceGroup group, bool (*digest)(const void *,size_t,uint8_t[32]),uint8_t **out,size_t *length);
+bool skyrim_ece_profile_body_assignment(int data_fd, bool (*digest)(const void *, size_t, uint8_t[32]));
 
 /* Read the two files used by the standard female Nord model. The hash is
  * calculated on the same private bytes the preview will consume. Free both

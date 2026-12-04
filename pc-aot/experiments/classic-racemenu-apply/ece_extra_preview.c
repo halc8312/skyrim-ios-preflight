@@ -65,11 +65,16 @@ static const SourceRule rules[] = {
     [ECE_HUMAN_ECE_CME] = {"$CME_",  "ece_",  "CME_",  {ECE_EXTRA_ECE,  ECE_EXTRA_CME}},
 };
 
-static EceExtraStatus settings(EceExtraBytes ini, unsigned id, EceHumanGroup group, EceExtraInfo *out) {
-    static const char *const files[ECE_EXTRA_SOURCES] = {
+static EceExtraStatus settings(EceExtraBytes ini, unsigned id, EceHumanGroup group, bool female, EceExtraInfo *out) {
+    static const char *const female_files[ECE_EXTRA_SOURCES] = {
         "Data/Meshes/actors/character/character assets/femaleheadchargen.tri",
         "baseHeadFemale.tri", "CME_HeadFemale.tri", "ECEHeadFemale.tri", "RANs_HeadFemale.tri", "femalehead.tri"
     };
+    static const char *const male_files[ECE_EXTRA_SOURCES]={
+        "Data/Meshes/actors/character/character assets/maleheadcustomizations.tri",
+        "baseHeadMale.tri","CME_HeadMale.tri","ECE_HeadMale.tri","RANs_HeadMale.tri","malehead.tri"
+    };
+    const char *const *files=female ? female_files:male_files;
     if (memchr(ini.bytes, 0, ini.length)) return ECE_EXTRA_MALFORMED;
     bool head = false, slider = false;
     EceExtraStatus result = ECE_EXTRA_OK;
@@ -87,7 +92,7 @@ static EceExtraStatus settings(EceExtraBytes ini, unsigned id, EceHumanGroup gro
         if (!*line || *line == '#' || *line == ';' || *line == '[') continue;
         /* Untranslated expression labels also occupy numeric IDs. */
         if (*line != '-' && *line != '$' && (strchr(line, '=') || !strchr(line, ','))) {
-            if (!equal(field(&line, '='), "Files")) continue;
+            if (!equal(field(&line, '='), female?"Files":"mFiles")) continue;
             char *target = field(&line, ',');
             if (!target || !*target) return ECE_EXTRA_MALFORMED;
             for (char *c = target; *c; ++c) if (*c == '\\') *c = '/';
@@ -230,7 +235,7 @@ static EceExtraStatus resolve(const EceExtraInput *input, Pair *pairs, size_t co
     if (!input->ini.bytes || !input->ini.length) return ECE_EXTRA_NO_SOURCE;
     if (input->ini.length > ECE_EXTRA_INI_LIMIT) return ECE_EXTRA_LIMIT;
     for (size_t k = 0; k < count; ++k) {
-        EceExtraStatus status = settings(input->ini, pairs[k].id, pairs[k].group, &pairs[k].def);
+        EceExtraStatus status = settings(input->ini, pairs[k].id, pairs[k].group, true, &pairs[k].def);
         if (status) return status;
         for (size_t j = 0; j < k; ++j)
             if (equal(pairs[k].def.label, pairs[j].def.label)) return ECE_EXTRA_AMBIGUOUS;
@@ -268,6 +273,65 @@ static EceExtraStatus check_outputs(const EceExtraInput *input, double *xyz, siz
             return ECE_EXTRA_INVALID;
     }
     return ECE_EXTRA_OK;
+}
+
+/* Read every configured source, including the expression mesh. A shared
+ * record name is ambiguous even when the other source uses a different
+ * topology. Only the actual source of a selected displacement must share
+ * the observed head's full, ordered triangle index stream. */
+EceExtraStatus ece_extra_named_bank(const EceExtraInput *input,unsigned vertices,EceNamedPair out[ECE_HUMAN_PAIRS]) {
+    if (!input || !out || (vertices!=996 && vertices!=898) || !input->ini.bytes ||
+        !input->ini.length || input->ini.length>ECE_EXTRA_INI_LIMIT) return ECE_EXTRA_INVALID;
+    Pair pairs[ECE_HUMAN_PAIRS]={0};
+    unsigned count=0;
+    bool admitted[ECE_HUMAN_PAIRS]={0};
+    for (unsigned id=0;id<=4633;++id) {
+        EceHumanGroup group=ece_extra_human_group((int)id);
+        if (group>=ECE_HUMAN_STOCK) continue;
+        if (count==ECE_HUMAN_PAIRS) return ECE_EXTRA_LIMIT;
+        Pair *p=&pairs[count];
+        p->id=id; p->group=group;
+        admitted[count++]=settings(input->ini,id,group,vertices==996,&p->def)==ECE_EXTRA_OK;
+    }
+    if (count!=ECE_HUMAN_PAIRS) return ECE_EXTRA_NO_PAIR;
+    EceTriFile head={0};
+    for (unsigned source=0;source<ECE_EXTRA_SOURCES;++source) {
+        EceExtraBytes file=input->head[source];
+        EceTriFile tri;
+        if (!file.bytes || file.length>ECE_EXTRA_TRI_LIMIT ||
+            ece_tri_open(file.bytes,file.length,&tri)!=ECE_TRI_OK) return ECE_EXTRA_MALFORMED;
+        if (!source) head=tri;
+        bool topology=tri.vertices==vertices && head.vertices==vertices && tri.faces==head.faces &&
+            !memcmp(tri.triangles,head.triangles,12u*tri.faces);
+        for (unsigned j=0;j<tri.records;++j) {
+            EceTriRecord record;
+            if (ece_tri_next(&tri,&record)!=ECE_TRI_OK) return ECE_EXTRA_MALFORMED;
+            for (unsigned i=0;i<count;++i) {
+                if (!admitted[i]) continue;
+                Pair *p=&pairs[i];
+                int side=equal(record.name,p->def.left)?0:equal(record.name,p->def.right)?1:-1;
+                if (side<0) continue;
+                if (!topology || p->side[side].triples) {
+                    admitted[i]=false;
+                    continue;
+                }
+                p->side[side]=(Side){record.triples,record.scale,source,j};
+            }
+        }
+    }
+    unsigned available=0;
+    for (unsigned i=0;i<count;++i) {
+        Pair *p=&pairs[i];
+        out[i]=(EceNamedPair){.id=p->id};
+        memcpy(out[i].label,p->def.label,sizeof out[i].label);
+        if (!admitted[i] || !p->side[0].triples || !p->side[1].triples) continue;
+        for (unsigned j=0;j<2;++j) {
+            out[i].triples[j]=p->side[j].triples;
+            out[i].scale[j]=p->side[j].scale;
+        }
+        ++available;
+    }
+    return available ? ECE_EXTRA_OK:ECE_EXTRA_NO_PAIR;
 }
 
 static EceExtraStatus compose(Shape head, const Pair *pairs, size_t count, double *xyz, uint16_t *moved_count) {

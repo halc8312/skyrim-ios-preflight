@@ -5,6 +5,7 @@
 #include "ece_stock_pairs.h"
 #include "ece_tri_lease_stock.h"
 #include "mod_ece_slot.h"
+#include "mod_ece_race.h"
 #include "mod_ece_tri_host.h"
 #include "rt.h"
 
@@ -15,7 +16,7 @@
 
 enum {
     PLAYER = 0x1B2E8E4, PLAYER_TABLE = 0x10D201C, GET_FACE = 0x731590,
-    MENU_TABLE = 0x10E7404, NORD = 0x13746, HEAD = 0x51623,
+    MENU_TABLE = 0x10E7404,
     NAME = 0x1B18B94, SET_SLIDER = 0x87F6E0, GET_BASE = 0x44D240,
     NPC_TABLE = 0x10A5964, MARK_NPC = 0x55B970, SAVE_SERVICE = 0x1B2E38C, TLS_INDEX = 0x1BBEB54,
     HAS_OVERRIDE = 0x5681C0, OVERRIDE_LIST = 0x568280, OVERRIDE_COUNT = 0x5682F0,
@@ -114,21 +115,23 @@ static bool describe_fields(const Edit *e, EceNoseRequest *r, bool partial) {
 static bool describe(const Edit *e, EceNoseRequest *r, bool partial) {
     const EceNoseTarget *t = &r->target;
     const SkyrimRaceMenuScope *s = &t->scope;
-    uint32_t row, rows, n, table, label;
+    uint32_t row, rows, n, table, label, race_id;
     if (!r->fields || r->fields > SKYRIM_ECE_COMMIT_FIELDS ||
         !s->profile_generation || !s->menu_generation || !t->face || !t->count ||
         t->count > ECE_HEAD_PART_LIMIT || !t->up || !t->down || t->up == t->down ||
         !equals(e, PLAYER, 0, s->actor) || !equals(e, s->actor, 0, PLAYER_TABLE) ||
         !equals(e, PLAYER_TABLE, 0x184, GET_FACE) || !equals(e, s->actor, 0x24, s->base) ||
         !equals(e, s->base, 0xC, 7) || !byte(e, s->base, 0x12, 255, 0x2B) ||
-        !byte(e, s->base, 0x24, 1, 1) || !word(e, s->actor, 0x130, &r->race) ||
+        !word(e, s->menu, 0xF4, &r->sex) || r->sex>1 || !byte(e, s->base, 0x24, 1, r->sex) || !word(e, s->actor, 0x130, &r->race) ||
         !equals(e, s->base, 0xC4, r->race) || !byte(e, r->race, 0x12, 255, 0x0E) ||
-        !equals(e, r->race, 0xC, NORD) || !equals(e, s->menu, 0, MENU_TABLE) ||
-        !byte(e, s->menu, 0x10, 0x40, 0x40) || !equals(e, s->menu, 0xF4, 1) ||
-        !word(e, s->menu, 0xCC, &rows) || !word(e, s->menu, 0xD4, &n) ||
+        !word(e, r->race, 0xC, &race_id) || !skyrim_ece_race_head(race_id,r->sex!=0) ||
+        !equals(e, s->menu, 0, MENU_TABLE) ||
+        !byte(e, s->menu, 0x10, 0x40, 0x40) ||
+        !word(e, s->menu, skyrim_ece_race_rows(r->sex!=0), &rows) ||
+        !word(e, s->menu, skyrim_ece_race_rows(r->sex!=0)+8, &n) ||
         !word(e, s->menu, 0xE4, &row) || row >= n ||
         (uint64_t)rows + (uint64_t)row * ROW_STRIDE + ROW_STRIDE > GUEST_VA_END ||
-        !equals(e, rows, row * ROW_STRIDE, r->race) ||
+        !equals(e, rows, row * ROW_STRIDE, r->race) || !byte(e, rows, row * ROW_STRIDE + 0x10, 255, 1) ||
         !word(e, rows, row * ROW_STRIDE + 0xC, &n) || n > MAX_SLIDERS || t->index >= n ||
         !word(e, rows, row * ROW_STRIDE + 4, &table) || table < 0x10000 ||
         (uint64_t)table + (uint64_t)n * SLIDER_STRIDE > GUEST_VA_END)
@@ -157,7 +160,7 @@ static bool matches(const Edit *e, const float *expected, bool locked) {
            a->scope.menu_generation == b->scope.menu_generation && a->scope.menu == b->scope.menu &&
            a->scope.actor == b->scope.actor && a->scope.base == b->scope.base &&
            a->face == b->face && a->list == b->list && a->count == b->count && a->index == b->index &&
-           a->down == b->down && a->up == b->up && describe(e, &now, !expected) && old->race == now.race &&
+           a->down == b->down && a->up == b->up && describe(e, &now, !expected) && old->race == now.race && old->sex == now.sex &&
            old->row == now.row && old->sliders == now.sliders && old->slider_count == now.slider_count &&
            old->morphs == now.morphs &&
            old->save_service == now.save_service && old->change_map == now.change_map &&
@@ -361,6 +364,11 @@ static bool plan(Edit *e, const EceTriLeaseSet *set, Plan *p) {
     if (!track(p, r->sliders, table_size, r->face ? 0 : value, r->face ? table_size : 4)) return false;
     EceStockPair pairs[SKYRIM_ECE_COMMIT_FIELDS];
     if (r->face && !ece_stock_pairs_read(read_held, e, r->edit, r->fields, pairs)) return false;
+    uint32_t race_id;
+    if (!word(e, r->race, 0xC, &race_id)) return false;
+    const uint32_t head_id = skyrim_ece_race_head(race_id,r->sex!=0);
+    if (!head_id) return false;
+    const unsigned head_vertices = r->sex ? 996u : 898u;
     unsigned total = 0;
     p->head = set->count;
     for (unsigned i = 0; i < set->count; ++i) {
@@ -373,9 +381,9 @@ static bool plan(Edit *e, const EceTriLeaseSet *set, Plan *p) {
             m->linked_tri != l->tri || n > MAX_TOTAL_VERTICES - total ||
             !track(p, m->positions, n * 12, 0, 0)) return false;
         total += n;
-        if (form == HEAD || kind == 1 || n == ECE_NOSE_MAX_VERTICES) {
-            if (p->head != set->count || form != HEAD || kind != 1 || n != ECE_NOSE_MAX_VERTICES ||
-                l->source.without_nose || l->source.records != 124 ||
+        if (form == head_id || kind == 1 || n == head_vertices) {
+            if (p->head != set->count || form != head_id || kind != 1 || n != head_vertices ||
+                l->source.without_nose || l->source.records != (r->sex ? 124u : 134u) ||
                 l->source.down_index != 12 || l->source.up_index != 13) return false;
             p->head = i;
         }
@@ -389,7 +397,7 @@ static bool plan(Edit *e, const EceTriLeaseSet *set, Plan *p) {
         }
         bool moves = false;
         for (unsigned j = 0; j < r->fields; ++j) {
-            if (i == p->head && (!signs[j][0].address || !signs[j][1].address)) return false;
+            if (i == p->head && (!signs[j][0].address && !signs[j][1].address)) return false;
             if (r->chosen[j] == r->previous[j]) continue;
             for (unsigned k = 0; k < 2; ++k) {
                 if (!signs[j][k].address) continue;

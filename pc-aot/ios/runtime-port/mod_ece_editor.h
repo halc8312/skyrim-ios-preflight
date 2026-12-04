@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+#pragma once
 #import <UIKit/UIKit.h>
 #include "mod_ece_slot.h"
 

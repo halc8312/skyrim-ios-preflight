@@ -17,6 +17,11 @@
 #include "mod_loading_menu_host.h"
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 #include "mod_ece_shortcut.h"
+#include "mod_ece_request.h"
+#ifdef SKYRIM_IOS_MOD_HOOKS
+#include "mod_ece_body.h"
+#include "ece_quest_face.h"
+#endif
 #endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 #include "mod_menu_focus_host.h"
@@ -1901,15 +1906,216 @@ static int customDimensionText(NSString *text) {
 }
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 - (void)updateAppearanceEntry {
+    int colorResult=skyrim_ece_hair_result();
+    if (colorResult>0) [self message:L(@"Hair color applied. Save in a new slot.", @"髪色を反映しました。新しいスロットに保存してください。")];
+    if (colorResult<0) [self message:L(@"Could not confirm the hair color in the current ECE quest.", @"現在のECEクエストで髪色を確認できませんでした。")];
+#ifdef SKYRIM_IOS_MOD_HOOKS
+    int bodyResult=skyrim_ece_body_result();
+    if (bodyResult>0) [self message:L(@"Body proportions applied. Save in a new slot.",@"体型を反映しました。新しいスロットに保存してください。")];
+    if (bodyResult<0) [self message:L(@"Could not confirm the change on this character.",@"現在のキャラクターへの反映を確認できませんでした。")];
+#endif
     enum SkyrimEceEntry entry = self.editing || skyrim_benchmark_active() ? SKYRIM_ECE_ENTRY_NONE : skyrim_ece_shortcut_entry();
     if (entry && !skyrim_mod_ece_shortcut_available()) entry=SKYRIM_ECE_ENTRY_NONE;
     self.appearanceButton.hidden = entry==SKYRIM_ECE_ENTRY_NONE;
     if (entry==self.appearanceEntry) return;
     self.appearanceEntry=entry;
     NSString *label=entry==SKYRIM_ECE_ENTRY_REVIEW ? L(@"Run showracemenu", @"showracemenu を実行") : L(@"Edit appearance", @"外見を編集");
+    if (entry==SKYRIM_ECE_ENTRY_REVIEW && skyrim_ece_shortcut_review_height())
+        label=L(@"Confirm player height", @"身長の変更を確認");
+    if (entry==SKYRIM_ECE_ENTRY_JOURNAL) {
+        __weak typeof(self) weakSelf=self;
+        UIAction *face=[UIAction actionWithTitle:L(@"Open character creation", @"キャラクター作成を開く")
+            image:[UIImage systemImageNamed:@"person.crop.circle"] identifier:nil handler:^(__unused UIAction *action) {
+                if (skyrim_ece_shortcut_entry()==SKYRIM_ECE_ENTRY_JOURNAL) [weakSelf openAppearance];
+            }];
+        UIAction *height=[UIAction actionWithTitle:L(@"Player height", @"プレイヤーの身長")
+            image:[UIImage systemImageNamed:@"ruler"] identifier:nil handler:^(__unused UIAction *action) {
+                [weakSelf editPlayerHeight];
+            }];
+        UIAction *hair=[UIAction actionWithTitle:L(@"Custom hair color", @"髪色を自由に選ぶ")
+            image:[UIImage systemImageNamed:@"eyedropper"] identifier:nil handler:^(__unused UIAction *action) {
+                [weakSelf editPlayerHairColor];
+            }];
+        NSMutableArray<UIMenuElement *> *actions=[@[face,hair,height] mutableCopy];
+#ifdef SKYRIM_IOS_MOD_HOOKS
+        SkyrimEceBodyView body=skyrim_ece_body_view();
+        NSArray *labels=@[L(@"Head size",@"頭の大きさ"),L(@"Head position",@"頭の上下位置"),L(@"Leg length",@"脚の長さ"),
+            L(@"Hand size",@"手の大きさ"),@"",@"",L(@"Shoulder width",@"肩幅"),L(@"Bow and quiver",@"弓と矢筒"),@"",
+            L(@"Chest size",@"胸の大きさ"),L(@"Hip size",@"ヒップの大きさ"),@"",L(@"Waist size",@"ウエスト"),L(@"Weapon size",@"武器の大きさ")];
+        NSMutableArray<UIAction *> *joints=[NSMutableArray array];
+        for (unsigned i=0;i<labels.count;++i) {
+            if (!(body.supported & (1u<<i))) continue;
+            NSString *label=labels[i];
+            UIAction *joint=[UIAction actionWithTitle:label image:nil identifier:nil handler:^(__unused UIAction *action) {
+                [weakSelf editBodyProportion:902+i title:label view:body];
+            }];
+            [joints addObject:joint];
+        }
+        for(unsigned i=0;i<SKYRIM_ECE_BODY_OPTION_CAPACITY;++i) {
+            unsigned id;const char *key;int current;
+            if(!skyrim_ece_body_option(body,i,&id,&key,&current)) continue;
+            NSString *label=(id>=902 && id<=915) ? labels[id-902] : [self eceBodyLabel:@(key)];
+            UIAction *item=[UIAction actionWithTitle:label image:nil identifier:nil handler:^(__unused UIAction *action) {
+                [weakSelf editBodyProportion:id title:label view:body];
+            }];
+            [joints addObject:item];
+        }
+        if (joints.count) [actions addObject:[UIMenu menuWithTitle:L(@"Body proportions",@"体型の調整") children:joints]];
+#endif
+        self.appearanceButton.menu=[UIMenu menuWithTitle:@"" children:actions];
+    } else {
+        self.appearanceButton.menu=nil;
+    }
+    self.appearanceButton.showsMenuAsPrimaryAction=entry==SKYRIM_ECE_ENTRY_JOURNAL;
     self.appearanceButton.accessibilityLabel=label;
     [self.appearanceButton setTitle:label forState:UIControlStateNormal];
     [self setNeedsLayout];
+}
+#ifdef SKYRIM_IOS_MOD_HOOKS
+- (NSString *)eceBodyLabel:(NSString *)key {
+    static SKUILanguage selected;
+    static NSDictionary<NSString *,NSString *> *strings;
+    SKUILanguage language=SKCurrentUILanguage();
+    if (!strings || selected!=language) {
+        NSArray *names=@[@"english",@"japanese",@"arabic",@"spanish",@"french"];
+        NSString *local=names[(NSUInteger)language<names.count?(NSUInteger)language:0];
+        NSMutableDictionary *map=[NSMutableDictionary dictionary];
+        for (NSString *name in [local isEqual:@"english"] ? @[@"english"] : @[@"english",local]) {
+            int fd=skyrim_ece_body_text_fd(name.UTF8String);
+            if(fd<0) continue;
+            NSFileHandle *file=[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+            NSData *data=[file readDataUpToLength:512*1024 error:nil];
+            if (!data.length) continue;
+            const unsigned char *bytes=data.bytes;
+            NSStringEncoding encoding=data.length>=2 && bytes[0]==0xff && bytes[1]==0xfe ?
+                NSUTF16LittleEndianStringEncoding:NSUTF8StringEncoding;
+            NSString *text=[[NSString alloc] initWithData:data encoding:encoding];
+            [text enumerateLinesUsingBlock:^(NSString *line, __unused BOOL *stop) {
+                NSRange tab=[line rangeOfString:@"\t"];
+                if(tab.location!=NSNotFound && tab.location>0 && NSMaxRange(tab)<line.length)
+                    map[[line substringToIndex:tab.location]]=[line substringFromIndex:NSMaxRange(tab)];
+            }];
+        }
+        selected=language;strings=[map copy];
+    }
+    NSString *display=strings[key];
+    if(display.length) return display;
+    NSRange prefix=[key rangeOfString:@"_"];
+    return prefix.location==NSNotFound ? key : [key substringFromIndex:NSMaxRange(prefix)];
+}
+- (void)editBodyProportion:(unsigned)part title:(NSString *)title view:(SkyrimEceBodyView)seen {
+    UIViewController *root=self.window.rootViewController;
+    int limit=ece_body_limit(part);
+    if (!root || root.presentedViewController || !limit || skyrim_ece_shortcut_entry()!=SKYRIM_ECE_ENTRY_JOURNAL) return;
+    NSString *hint=[NSString stringWithFormat:L(@"Adjustment from −%d to +%d. Enter 0 for the neutral position.",
+        @"−%d〜+%dの範囲で調整します。標準位置は0です。"),limit,limit];
+    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:title message:hint preferredStyle:UIAlertControllerStyleAlert];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        int current=0;
+        (void)skyrim_ece_body_value(seen,part,&current);
+        field.text=[NSString stringWithFormat:@"%d",current];
+        field.accessibilityLabel=title;
+        field.keyboardType=UIKeyboardTypeNumbersAndPunctuation;
+    }];
+    __weak UIAlertController *weakDialog=dialog;
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Apply",@"適用") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSScanner *scanner=[NSScanner scannerWithString:weakDialog.textFields.firstObject.text ?: @""];
+        NSInteger amount=0;
+        if (![scanner scanInteger:&amount] || !scanner.isAtEnd || amount < -limit || amount > limit) {
+            [self message:hint];
+        } else if (skyrim_ece_body_request(seen,part,(int)amount)) {
+            [self message:L(@"Close the journal to apply the change.",@"ジャーナルを閉じると反映します。")];
+        } else {
+            [self message:L(@"Could not confirm the change on this character.",@"現在のキャラクターへの反映を確認できませんでした。")];
+        }
+    }]];
+    [root presentViewController:dialog animated:YES completion:nil];
+}
+#endif
+- (void)editPlayerHairColor {
+    UIViewController *root=self.window.rootViewController;
+    if (!root || root.presentedViewController || !skyrim_mod_ece_shortcut_available() ||
+        skyrim_ece_shortcut_entry()!=SKYRIM_ECE_ENTRY_JOURNAL || self.editing || skyrim_benchmark_active()) return;
+    uint64_t owner=skyrim_ece_request_snapshot().scope.profile_generation;
+    [self clearInput];
+    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:L(@"Custom hair color", @"髪色を自由に選ぶ")
+        message:L(@"Tap the color well or enter six hexadecimal digits. After applying, close the journal and wait for confirmation.",
+                  @"色見本をタップするか、6桁の16進数で指定します。適用したらジャーナルを閉じ、確認表示を待ってください。")
+        preferredStyle:UIAlertControllerStyleAlert];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder=@"#RRGGBB";
+        field.keyboardType=UIKeyboardTypeASCIICapable;
+        field.autocorrectionType=UITextAutocorrectionTypeNo;
+        field.autocapitalizationType=UITextAutocapitalizationTypeAllCharacters;
+        field.accessibilityIdentifier=@"ece-hair-hex";
+        UIColorWell *well=[[UIColorWell alloc] initWithFrame:CGRectMake(0,0,44,44)];
+        well.supportsAlpha=NO;
+        well.accessibilityLabel=L(@"Custom hair color", @"髪色を自由に選ぶ");
+        __weak UITextField *weakField=field;
+        __weak UIColorWell *weakWell=well;
+        [well addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+            UIColor *color=weakWell.selectedColor;
+            if (!color) return;
+            CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGColorRef converted=CGColorCreateCopyByMatchingToColorSpace(space,kCGRenderingIntentDefault,color.CGColor,NULL);
+            CGColorSpaceRelease(space);
+            if (!converted) return;
+            const CGFloat *rgb=CGColorGetComponents(converted);
+            if (CGColorGetNumberOfComponents(converted)>=3)
+                weakField.text=[NSString stringWithFormat:@"#%02X%02X%02X",
+                    (unsigned)lround(clamp(rgb[0],0,1)*255),(unsigned)lround(clamp(rgb[1],0,1)*255),
+                    (unsigned)lround(clamp(rgb[2],0,1)*255)];
+            CGColorRelease(converted);
+        }] forControlEvents:UIControlEventValueChanged];
+        field.rightView=well;
+        field.rightViewMode=UITextFieldViewModeAlways;
+    }];
+    __weak UIAlertController *weakDialog=dialog;
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Apply", @"適用") style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            NSString *input=[weakDialog.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if ([input hasPrefix:@"#"]) input=[input substringFromIndex:1];
+            unsigned rgb=0;
+            NSCharacterSet *invalid=[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet];
+            if (input.length!=6 || [input rangeOfCharacterFromSet:invalid].location!=NSNotFound ||
+                ![[NSScanner scannerWithString:input] scanHexInt:&rgb]) {
+                [self message:L(@"Enter a six-digit color, such as #804020.", @"#804020 のように6桁の色を入力してください。")];
+            } else if (skyrim_mod_ece_shortcut_available() && skyrim_ece_request_hair_rgb(owner,rgb)) {
+                [self message:L(@"Close the journal to apply the hair color.", @"ジャーナルを閉じると髪色を反映します。")];
+            } else {
+                [self message:L(@"Could not confirm the hair color in the current ECE quest.", @"現在のECEクエストで髪色を確認できませんでした。")];
+            }
+        }]];
+    [root presentViewController:dialog animated:YES completion:nil];
+}
+- (void)editPlayerHeight {
+    UIViewController *root=self.window.rootViewController;
+    if (!root || root.presentedViewController || !skyrim_mod_ece_shortcut_available() ||
+        skyrim_ece_shortcut_entry()!=SKYRIM_ECE_ENTRY_JOURNAL || self.editing || skyrim_benchmark_active()) return;
+    [self clearInput];
+    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:L(@"Player height", @"プレイヤーの身長")
+        message:L(@"Enter 70 to 130. A value of 100 restores normal player scale. Save in a new slot after checking the change.",
+                  @"70〜130で指定します。100で元の身長に戻ります。変化を確認したら新しいセーブに保存してください。")
+        preferredStyle:UIAlertControllerStyleAlert];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.keyboardType=UIKeyboardTypeNumberPad;
+        field.placeholder=@"70–130";
+        field.accessibilityIdentifier=@"ece-player-height-percent";
+    }];
+    __weak UIAlertController *weakDialog=dialog;
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Continue", @"続ける") style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            unsigned percent=(unsigned)customDimensionText(weakDialog.textFields.firstObject.text);
+            if (percent<70 || percent>130) {
+                [self message:L(@"Enter a whole number from 70 to 130.", @"70〜130の整数を入力してください。")];
+            } else if (skyrim_mod_ece_shortcut_available()) {
+                skyrim_ece_shortcut_height(percent);
+            }
+        }]];
+    [root presentViewController:dialog animated:YES completion:nil];
 }
 - (void)closeAppearance {
     UIViewController *root = self.window.rootViewController;
@@ -1939,14 +2145,24 @@ static int customDimensionText(NSString *text) {
     } else if (entry==SKYRIM_ECE_ENTRY_JOURNAL) {
         skyrim_ece_shortcut_press(entry);
     } else if (entry==SKYRIM_ECE_ENTRY_REVIEW) {
-        UIAlertController *review=[UIAlertController alertControllerWithTitle:L(@"Run showracemenu", @"showracemenu を実行")
-            message:L(@"Continue only if the console input reads exactly showracemenu.", @"コンソールの入力欄が showracemenu だけになっていることを確認してください。")
+        unsigned percent=skyrim_ece_shortcut_review_height();
+        NSString *title=L(@"Run showracemenu", @"showracemenu を実行");
+        NSString *prompt=L(@"Continue only if the console input reads exactly showracemenu.", @"コンソールの入力欄が showracemenu だけになっていることを確認してください。");
+        if (percent) {
+            title=L(@"Confirm player height", @"身長の変更を確認");
+            NSString *command=[NSString stringWithFormat:@"player.setscale %u.%02u",percent/100,percent%100];
+            prompt=[NSString stringWithFormat:L(@"Continue only if the console input reads exactly %@.", @"コンソールの入力欄が %@ だけになっていることを確認してください。"),command];
+        }
+        UIAlertController *review=[UIAlertController alertControllerWithTitle:title
+            message:prompt
             preferredStyle:UIAlertControllerStyleAlert];
         [review addAction:[UIAlertAction actionWithTitle:L(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel
             handler:^(__unused UIAlertAction *action){ skyrim_ece_shortcut_cancel(); }]];
-        [review addAction:[UIAlertAction actionWithTitle:L(@"Run showracemenu", @"showracemenu を実行") style:UIAlertActionStyleDefault
+        [review addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *action){
-                if (skyrim_mod_ece_shortcut_available()) skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_REVIEW);
+                if (!skyrim_mod_ece_shortcut_available()) return;
+                if (percent) skyrim_ece_shortcut_confirm_height(percent);
+                else skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_REVIEW);
             }]];
         [root presentViewController:review animated:YES completion:nil];
     }

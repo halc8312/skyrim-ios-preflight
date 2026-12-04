@@ -8,11 +8,22 @@ enum SkyrimEceEntry {
 };
 enum SkyrimEceEntry skyrim_ece_shortcut_entry(void);
 bool skyrim_ece_shortcut_press(enum SkyrimEceEntry button);
+/* Percent of the stock player reference scale. Commands are constructed
+ * internally; a review can only submit the value it displayed. */
+bool skyrim_ece_shortcut_height(unsigned percent);
+unsigned skyrim_ece_shortcut_review_height(void);
+bool skyrim_ece_shortcut_confirm_height(unsigned percent);
+/* UIKit requests are scoped to the profile/load generation captured when
+ * opening the editor. The game thread acknowledges only a durable edit. */
+bool skyrim_ece_request_hair_rgb(uint64_t profile_generation, uint32_t rgb);
+bool skyrim_ece_next_hair_rgb(uint64_t *profile_generation, uint32_t *rgb);
+void skyrim_ece_finish_hair_rgb(uint64_t profile_generation, bool success);
+int skyrim_ece_hair_result(void);
 void skyrim_ece_shortcut_cancel(void);
 /* Verified menu event and a snapshot of the known currently open menus. */
 void skyrim_ece_shortcut_event(unsigned menu, bool opening, unsigned open);
 void skyrim_ece_shortcut_other(uint32_t name, bool opening);
-/* Called once per guest input frame. ASCII letter, backtick, Return, Escape or zero. */
+/* Called once per guest input frame. ASCII command key or zero. */
 unsigned skyrim_ece_shortcut_frame(void);
 /* A close/cancel between input frames must release the synthetic key. */
 unsigned skyrim_ece_shortcut_held(void);

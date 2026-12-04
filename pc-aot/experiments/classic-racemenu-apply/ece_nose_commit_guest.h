@@ -11,7 +11,7 @@
 enum { ECE_ROW_BYTES = 0x134, ECE_MAX_ROWS = 256 };
 typedef struct {
     CPU *owner;
-    uint32_t menu, rows, row, view;
+    uint32_t menu, rows, row, view, sex, rows_offset;
     SkyrimEceCommit op;
     uint32_t fields;
     SkyrimEceCommitField edit[SKYRIM_ECE_COMMIT_FIELDS];
@@ -47,11 +47,11 @@ static bool ece_same(const EceDispatch *d) {
     const SkyrimEceCommit *op = &d->op;
     const uint32_t m = d->menu;
     if (ece_interrupted() || TL32(m) != 0x10E7404 || !(TL8(m + 0x10) & 0x40) ||
-        TL8(m + 0xFF) || TL8(m + 0x100) || TL32(m + 0xF4) != 1 ||
+        TL8(m + 0xFF) || TL8(m + 0x100) || TL32(m + 0xF4) != d->sex || (TL8(op->base + 0x24) & 1u) != d->sex ||
         TL32(m + 8) != op->movie || TL32(op->movie + 0x30) != d->view || !d->view ||
         TL32(0x1B2E8E4) != op->actor || TL32(op->actor + 0x24) != op->base ||
         TL32(op->base) != 0x10A5964 || TL32(0x10A598C) != 0x55B970 ||
-        TL32(m + 0xCC) != d->rows || TL32(m + 0xE4) != d->row || TL32(m + 0xD4) <= d->row)
+        TL32(m + d->rows_offset) != d->rows || TL32(m + 0xE4) != d->row || TL32(m + d->rows_offset + 8) <= d->row)
         return false;
     uint32_t race_row = d->rows + 20 * d->row;
     return TL8(race_row + 0x10) == 1 && TL32(race_row + 4) == op->table &&
@@ -109,10 +109,13 @@ static bool ece_begin(EceDispatch *d) {
         sp < GUEST_STACK_BASE + GUEST_STACK_SIZE * slot + 0x10000 ||
         sp > GUEST_STACK_BASE + GUEST_STACK_SIZE * (slot + 1) ||
         !op->count || op->count > ECE_MAX_ROWS || op->index >= op->count ||
-        !ece_range(op->actor, 0x28) || !ece_range(op->base, 4) || !ece_range(op->movie, 0x34) ||
+        !ece_range(op->actor, 0x28) || !ece_range(op->base, 0x25) || !ece_range(op->movie, 0x34) ||
         !ece_range(op->table, op->count * ECE_ROW_BYTES) || TL32(0x10E395C) != 0x844270)
         return false;
-    d->rows = TL32(menu + 0xCC);
+    d->sex = TL32(menu + 0xF4);
+    if (d->sex > 1) return false;
+    d->rows_offset = 0xc0 + 12*d->sex;
+    d->rows = TL32(menu + d->rows_offset);
     d->row = TL32(menu + 0xE4);
     if (!ece_range(d->rows, 20) || (uint64_t)d->rows + 20ull * d->row + 20 > GUEST_VA_END)
         return false;
@@ -169,7 +172,12 @@ static void ece_retained(CPU *c, uint32_t menu) {
     EceDispatch d = {.owner = c, .menu = menu};
     SkyrimEceFaceCommit face = {0};
     const bool extended = skyrim_ece_nose_commit_notify(c, SkyrimEceCommitSupportsFace, menu, NULL);
-    if (!skyrim_ece_nose_commit_notify(c, extended ? SkyrimEceCommitTickFace : SkyrimEceCommitTick,
+    enum SkyrimEceCommitEvent tick = extended ? SkyrimEceCommitTickFace : SkyrimEceCommitTick;
+#ifdef ECE_HAS_VERTEX_VISITOR
+    if (extended && skyrim_ece_nose_commit_notify(c, SkyrimEceCommitSupportsVertex, menu, NULL))
+        tick = SkyrimEceCommitTickVertex;
+#endif
+    if (!skyrim_ece_nose_commit_notify(c, tick,
                                        menu, idle ? &face.anchor : NULL) || !idle)
         goto out;
     d.op = face.anchor;
@@ -189,6 +197,13 @@ static void ece_retained(CPU *c, uint32_t menu) {
     (memmove)(c, &saved, sizeof saved);
     if (!ready || !ece_same(&d)) goto fail;
 
+#ifdef ECE_HAS_VERTEX_VISITOR
+    if (tick == SkyrimEceCommitTickVertex && ece_event(&d, SkyrimEceCommitVertexRequested)) {
+        SkyrimEceVertexCommit preview = {.anchor = d.op, .apply = ece_vertex_scratch_apply};
+        if (!skyrim_ece_nose_commit_notify(c, SkyrimEceCommitVertex, menu, &preview.anchor)) goto fail;
+        goto out;
+    }
+#endif
     if (!ece_event(&d, SkyrimEceCommitDispatch))
         goto out; /* The editor already reported its terminal result. */
     for (unsigned i = 0; i < d.fields; ++i)

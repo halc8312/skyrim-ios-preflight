@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -160,6 +161,29 @@ class FaceDisplacementTests(unittest.TestCase):
         pairs = [names[i] for i in IDS]
         self.assertEqual(len({k.lower() for pair in pairs for k in pair}), 36)
         return root, pairs
+
+    def test_all_additional_ece_parts_and_signed_slider_coverage(self):
+        root, pairs = self.inputs()
+        rows = (PORT / "ece_part_identities.h").read_text(encoding="ascii").splitlines()
+        checked = set()
+        for line in rows:
+            if not line.startswith("ECE_EXTRA_PART("):
+                continue
+            row = re.fullmatch(r'ECE_EXTRA_PART\((\w+), (?:NULL|"[^"]+"), "[^"]+", "([^"]+)", '
+                               r'(\d+), "([a-f0-9]{64})", (\d+), (\d+), (-?\d+), (-?\d+), '
+                               r'(0x[0-9a-f]+), (0x[0-9a-f]+)\)', line)
+            self.assertIsNotNone(row,line)
+            key,name,size,sha,n,c,up,down,minus,plus = row.groups()
+            self.assertNotIn(name, checked)
+            checked.add(name)
+            with self.subTest(part=key):
+                blob = pinned(root, ASSETS / name, int(size), sha)
+                _, records = scan(blob, int(n), int(c))
+                self.assertEqual(tuple(records.get(k, (None,-1))[1] for k in (b"noseup",b"nosedown")),
+                                 (int(up),int(down)))
+                self.assertEqual(masks([[lookup(records,k) for k in pair] for pair in pairs]),
+                                 (int(minus,16),int(plus,16)))
+        self.assertEqual(len(checked), 68)
 
     def parts(self, root, pairs):
         for part, (name, size, digest, (n, count, _, _)) in PARTS.items():

@@ -26,9 +26,8 @@ typedef struct {
 
 /* Reconstruct one part on a copy of its neutral FRTRI003 base in stock
  * FaceMorphs order. Input files must be the independently authenticated
- * default ECE 1.59 human slider INI and female Nord loose CharGen part.
- * expected is from the same successful skyrim_ece_profile_open_part call
- * (or skyrim_ece_profile_head_info for the authenticated standard head).
+ * default ECE 1.59 race-group slider INI and the selected CharGen part.
+ * expected describes that same authenticated part or reference head.
  * This is a dense-file preview, not a render or a saved character's head.
  *
  * Capacities are numbers of float/uint16_t elements, at most 3 per vertex

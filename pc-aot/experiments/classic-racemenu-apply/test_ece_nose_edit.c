@@ -106,7 +106,7 @@ static void setup(float old, bool alternate) {
     put(RACE + 0xC, 0x13746); MEM[RACE + 0x12] = 0x0E;
     put(MENU, 0x10E7404); MEM[MENU + 0x10] = 0x40; put(MENU + 0xF4, 1);
     put(MENU + 0xCC, ROWS); put(MENU + 0xD4, 2); put(MENU + 0xE4, 1);
-    put(ROW, RACE); put(ROW + 4, SLIDERS); put(ROW + 0xC, INDEX + 1);
+    MEM[ROW + 0x10] = 1; put(ROW, RACE); put(ROW + 4, SLIDERS); put(ROW + 0xC, INDEX + 1);
     memcpy(MEM + HEIGHT, "Nose Height", 12);
     put(LABEL, HEIGHT); put(DESC + 0x14, 2); put(DESC + 0x18, HEIGHT); put(DESC + 0x120, 1);
     scalar(DESC, -1); scalar(DESC + 4, 1);

@@ -5,40 +5,27 @@
 #include "test_ece_nose_vertices.c"
 #undef main
 #include "ece_vertex_record.h"
+#include "ece_vertex_visit.h"
+#include "PcGuestEceEdit.h"
+#include "rt.h"
+bool skyrim_ece_nose_commit_notify(CPU *c, enum SkyrimEceCommitEvent event, uint32_t menu, SkyrimEceCommit *op) {
+    (void)c;(void)event;(void)menu;(void)op;abort(); /* owning world dispatcher tested separately */
+}
+bool test_vertex_scratch(CPU *,const SkyrimEceVertexTarget *,float,const int16_t *,unsigned,bool *);
 
 enum { TYPE33 = 0x2D500, USER_RECORD = 0x33800, USER_DELTAS = 0x48000 };
 enum { QUALIFIED, NO_LEASE, WRONG_ACTOR, WRONG_FACE, WRONG_GEOMETRY, WRONG_NAME, WRONG_RECORD,
-       REPEATED };
+       WRONG_PART, WRONG_TRI, WRONG_MODEL, WRONG_CPU, WRONG_COUNT, ALIASED, REPEATED, ORDINARY };
 
-static struct {
-    uint32_t actor, face, geometry, record;
-    bool live, consumed;
-} lease;
-static unsigned substitutions;
+static EceVertexVisit lease;
 static Morph shared, edited;
-
-uint32_t ece_vertex_scope_record(CPU *c, uint32_t tri, uint32_t geometry, uint32_t name,
-                                  uint32_t original, uint32_t site, uint32_t live) {
-    if (!lease.live || lease.consumed || c != &cpu || lease.actor != ACTOR || M32(PLAYER) != ACTOR ||
-        lease.face != FACE || geometry != lease.geometry || geometry != GEOM ||
-        site != 0x5A5C79 || live != 1 || lock_count != 1 ||
-        name != SCRATCH || M32(name) != TYPE33 || tri != TRI ||
-        original != shared.record || original != lease.record || M32(original) != TYPE33 ||
-        M32(geometry + 0xB0) != MESH || M16(MESH + 8) != vertices ||
-        M32(USER_RECORD + 0x1C) != vertices) return original;
-    assert(M32(TRI + 8) == TABLE && M32(TABLE) == RECORDS);
-    assert(M32(ENTRY) > 1 && M32(GEOM + 4) > 1 && M32(MESH + 4) > 1);
-    lease.consumed = true;
-    ++substitutions;
-    return USER_RECORD;
-}
 
 static void prepare_edited_record(void) {
     EceSlotVertices slot = {.vertex_num = vertices, .version_two = true};
     slot.offset[0] = (EceVertexOffset){true, 127, -51, 0};
     slot.offset[887] = (EceVertexOffset){true, 0, -127, 25};
     EceVertexRecord result;
-    assert(ece_vertex_record_encode(&slot, ECE_VERTEX_MODEL_FEMALE, &result) == ECE_VERTEX_OK);
+    assert(ece_vertex_record_encode(&slot, vertices==996?ECE_VERTEX_MODEL_FEMALE:ECE_VERTEX_MODEL_MALE, &result) == ECE_VERTEX_OK);
     edited.record = USER_RECORD;
     edited.scale = result.scale;
     memcpy(edited.raw, result.delta, sizeof edited.raw);
@@ -52,21 +39,25 @@ static void prepare_edited_record(void) {
 }
 
 static void begin_call(unsigned test) {
-    lease.live = test != NO_LEASE;
-    lease.consumed = false;
-    lease.actor = test == WRONG_ACTOR ? ACTOR + 4 : ACTOR;
-    lease.face = test == WRONG_FACE ? FACE + 4 : FACE;
-    lease.geometry = test == WRONG_GEOMETRY ? GEOM + 4 : GEOM;
-    lease.record = test == WRONG_RECORD ? down.record : shared.record;
+    lease = (EceVertexVisit){.cpu = test == WRONG_CPU ? NULL : &cpu,
+        .actor = test == WRONG_ACTOR ? ACTOR + 4 : ACTOR, .face = test == WRONG_FACE ? FACE + 4 : FACE,
+        .part = test == WRONG_PART ? PART + 4 : PART, .geometry = test == WRONG_GEOMETRY ? GEOM + 4 : GEOM,
+        .model_data = test == WRONG_MODEL ? MESH + 4 : MESH, .tri = test == WRONG_TRI ? TRI + 4 : TRI,
+        .name = TYPE33, .record = test == WRONG_RECORD ? down.record : shared.record,
+        .replacement = test == ALIASED ? shared.record : USER_RECORD,
+        .vertices = test == WRONG_COUNT ? vertices - 1 : vertices};
 }
 
-static void run_call(bool qualifies, uint32_t name) {
-    up = qualifies ? edited : shared;
+static void run_call(unsigned test, bool qualifies, uint32_t name) {
+    const Morph saved_down = down;
+    up = test == ORDINARY ? shared : qualifies ? edited : (Morph){0};
+    if (test == WRONG_NAME) down.record = 0;  /* expect clean selector failure */
+    const bool consumed_before = lease.consumed;
     memcpy(expected, initial, size());
     memcpy(MEM + POSITIONS, initial, size());
     memcpy(MEM + MESH_POSITIONS, initial, size());
     steps[0] = (Step){name, 1.0f};
-    calls = substitutions = 0;
+    calls = 0;
     cpu = (CPU){0};
     cpu.r[1] = MANAGER;
     cpu.r[4] = STACK;
@@ -75,9 +66,11 @@ static void run_call(bool qualifies, uint32_t name) {
     M32(STACK + 8) = PART;
     M32(STACK + 12) = SCRATCH;
     MF32(STACK + 16) = 1.0f;
-    f_5A4070(&cpu);
+    if (test == ORDINARY) f_5A4070(&cpu);
+    else ece_vertex_visit_part(&cpu, test == NO_LEASE ? NULL : &lease);
+    down = saved_down;
     assert(cpu.r[4] == STACK + 20 && !cpu.top && !lock_count && calls == 1);
-    assert(substitutions == (unsigned)qualifies);
+    assert(lease.consumed == (qualifies || consumed_before));
     assert(M32(MODEL + 4) == 1 && M32(GEOM + 4) == 1 && M32(ENTRY) == 1 && M32(MESH + 4) == 1);
     assert(!memcmp(MEM + POSITIONS, expected, size()));
     assert(!memcmp(MEM + MESH_POSITIONS, initial, size()));
@@ -91,19 +84,19 @@ static void run_call(bool qualifies, uint32_t name) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 3);
+    assert(argc == 4);
 #ifdef _WIN32
     assert(_setmode(_fileno(stdin), _O_BINARY) != -1);
 #endif
-    vertices = 996;
-    num_records = (unsigned)atoi(argv[1]);
-    assert(num_records > 123 && num_records < 176);
-    compressed = atoi(argv[2]) != 0;
-    MEM = calloc(1, EXTENT);
+    vertices = (unsigned)atoi(argv[1]);
+    num_records = (unsigned)atoi(argv[2]);
+    assert((vertices==996 && num_records==124) || (vertices==898 && num_records==134));
+    compressed = atoi(argv[3]) != 0;
+    MEM = calloc(1, GUEST_TEB_BASE + 0x4000u);
     assert(MEM);
     setup();
     shared = up;
-    assert(shared.record == RECORDS + 36 * 123);
+    assert(shared.record == RECORDS + 36 * (num_records-1));
     memcpy(MEM + TYPE33, "NoseType33", sizeof "NoseType33");
     M32(shared.record) = TYPE33;
     memcpy(initial, original_tri, size());
@@ -114,17 +107,47 @@ int main(int argc, char **argv) {
     uint8_t resources[USER_RECORD - MODEL], deltas[USER_DELTAS - DELTAS];
     memcpy(resources, MEM + MODEL, sizeof resources);
     memcpy(deltas, MEM + DELTAS, sizeof deltas);
-    for (unsigned test = QUALIFIED; test <= WRONG_RECORD; ++test) {
+    for (unsigned test = QUALIFIED; test <= ALIASED; ++test) {
         begin_call(test);
-        run_call(test == QUALIFIED, test == WRONG_NAME ? DOWN : TYPE33);
+        run_call(test, test == QUALIFIED, test == WRONG_NAME ? DOWN : TYPE33);
         assert(!memcmp(resources, MEM + MODEL, sizeof resources));
         assert(!memcmp(deltas, MEM + DELTAS, sizeof deltas));
     }
     begin_call(REPEATED);
-    run_call(true, TYPE33);
-    run_call(false, TYPE33);
+    run_call(REPEATED, true, TYPE33);
+    run_call(REPEATED, false, TYPE33);
+    run_call(ORDINARY, false, TYPE33);
     assert(!memcmp(resources, MEM + MODEL, sizeof resources));
     assert(!memcmp(deltas, MEM + DELTAS, sizeof deltas));
+    /* Run the actual app scratch adapter and verify CPU/stack restoration. */
+    uint32_t sp = GUEST_STACK_BASE + GUEST_STACK_SIZE - 64;
+    cpu.fs_base = GUEST_TEB_BASE;
+    cpu.r[4] = sp;
+    M32(GUEST_TEB_BASE+8) = GUEST_STACK_BASE;
+    M32(GUEST_TEB_BASE+4) = GUEST_STACK_BASE+GUEST_STACK_SIZE;
+    SkyrimEceVertexTarget t = {ACTOR, FACE, PART, GEOM, MESH, TRI, shared.record, TYPE33};
+    memset(MEM+sp,0xCC,32);
+    up = edited;
+    memcpy(expected,initial,size());
+    memcpy(MEM+POSITIONS,initial,size());
+    calls=0;
+    const CPU before=cpu;
+    bool consumed=false;
+    assert(test_vertex_scratch(&cpu,&t,edited.scale,edited.raw,vertices,&consumed) && consumed && calls==1);
+    assert(!memcmp(&cpu,&before,sizeof cpu));
+    for (unsigned i=0;i<32;++i) assert(M8(sp+i)==0xCC);
+    for (unsigned i=1;i<=vertices*6+56;++i) assert(!M8(sp-i));
+    assert(!memcmp(resources,MEM+MODEL,sizeof resources) && !memcmp(deltas,MEM+DELTAS,sizeof deltas));
+    /* The stock implementation rounds record.scale * caller weight to
+     * binary32 before applying triples. A signed record scale removes a
+     * named slider without negating INT16_MIN from the source TRI. */
+    up.scale=-edited.scale;
+    memcpy(expected,MEM+POSITIONS,size());
+    calls=0;
+    assert(test_vertex_scratch(&cpu,&t,-edited.scale,edited.raw,vertices,&consumed) && consumed && calls==1);
+    assert(!memcmp(&cpu,&before,sizeof cpu) && !memcmp(expected,MEM+POSITIONS,size()));
+    M32(GUEST_TEB_BASE+4) = sp - 4;
+    assert(!test_vertex_scratch(&cpu,&t,edited.scale,edited.raw,vertices,&consumed) && !consumed && calls==1);
     free(MEM);
     return 0;
 }

@@ -34,7 +34,7 @@ typedef struct {
 typedef struct {
     EceNoseTarget target;
     const struct CPU *owner;
-    uint32_t race, morphs, parts[ECE_HEAD_PART_LIMIT];
+    uint32_t race, sex, morphs, parts[ECE_HEAD_PART_LIMIT];
     uint32_t row, sliders, slider_count;
     uint32_t save_service, change_map, teb, thread_data;
     unsigned fields;

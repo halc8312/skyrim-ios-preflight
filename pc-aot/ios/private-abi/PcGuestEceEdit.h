@@ -23,12 +23,39 @@ typedef struct {
     SkyrimEceCommitField edit[SKYRIM_ECE_COMMIT_FIELDS];
 } SkyrimEceFaceCommit;
 
+/* Synchronous private ABI for one stock part visit. The host retains the
+ * authenticated objects and checks the resulting coordinates independently. */
+typedef struct {
+    uint32_t actor, face, part, geometry, model_data, tri, record, name;
+} SkyrimEceVertexTarget;
+typedef bool (*PcGuestVertexApply)(struct CPU *, const SkyrimEceVertexTarget *, float,
+                                   const int16_t *, unsigned, bool *consumed);
+typedef struct {
+    SkyrimEceCommit anchor;
+    PcGuestVertexApply apply;
+} SkyrimEceVertexCommit;
+
+typedef struct {
+    SkyrimEceCommit anchor;
+    uint32_t shape, extra, positions, model;
+} SkyrimEceFodEvent;
+
+typedef struct {
+    SkyrimEceCommit anchor;
+    float xyz[3], scale;
+} SkyrimEceLocalTransform;
+
 enum SkyrimEceCommitEvent {
-    SkyrimEceCommitReset, SkyrimEceCommitTick, SkyrimEceCommitDispatch, SkyrimEceCommitCurrent,
+    SkyrimEceCommitTaskQueue = 32,
+    SkyrimEceBodyBegin, SkyrimEceBodyLocal, SkyrimEceBodyEnd,
+    SkyrimEceCommitReset = 0, SkyrimEceCommitTick, SkyrimEceCommitDispatch, SkyrimEceCommitCurrent,
     SkyrimEceCommitUI, SkyrimEceCommitMark, SkyrimEceCommitActor, SkyrimEceCommitEnd, SkyrimEceCommitFailed,
     /* Query the newer host with a NULL commit. An older host returns false.
      * TickFace takes &SkyrimEceFaceCommit.anchor or NULL when not idle. */
-    SkyrimEceCommitSupportsFace, SkyrimEceCommitTickFace
+    SkyrimEceCommitSupportsFace, SkyrimEceCommitTickFace,
+    SkyrimEceCommitSupportsVertex, SkyrimEceCommitTickVertex, SkyrimEceCommitVertexRequested, SkyrimEceCommitVertex,
+    SkyrimEceFodBuilt, SkyrimEceFodRetiring, SkyrimEcePlayerScene,
+    SkyrimEceCommitQuestRestore = 64
 };
 typedef bool (*PcGuestEceCommitFn)(struct CPU *, enum SkyrimEceCommitEvent, uint32_t, SkyrimEceCommit *);
 extern bool skyrim_ece_nose_commit_selected;

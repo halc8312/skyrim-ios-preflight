@@ -4,6 +4,7 @@
 #include "loading_menu.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 static uint64_t now = 1000;
@@ -15,8 +16,7 @@ static void journal(void) {
     skyrim_ece_shortcut_event(CLASSIC_MENU_JOURNAL,true,CLASSIC_MENU_JOURNAL);
     assert(skyrim_ece_shortcut_entry() == SKYRIM_ECE_ENTRY_JOURNAL);
 }
-static void open_console(void) {
-    assert(skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_JOURNAL));
+static void open_selected_console(void) {
     assert(skyrim_ece_shortcut_frame() == 0);
     assert(skyrim_ece_shortcut_frame() == 27);
     skyrim_ece_shortcut_event(CLASSIC_MENU_JOURNAL,false,0);
@@ -25,7 +25,11 @@ static void open_console(void) {
     assert(skyrim_ece_shortcut_frame() == '`');
     skyrim_ece_shortcut_event(CLASSIC_MENU_CONSOLE,true,CLASSIC_MENU_CONSOLE);
 }
-static void type_command(void) {
+static void open_console(void) {
+    assert(skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_JOURNAL));
+    open_selected_console();
+}
+static void expect_command(const char *expected) {
     char seen[32] = {0};
     unsigned previous = 0, length = 0;
     for (unsigned i = 0; i < 160; ++i) {
@@ -34,14 +38,69 @@ static void type_command(void) {
         assert(skyrim_ece_shortcut_held()==key);
         previous = key;
     }
-    assert(!strcmp(seen,"showracemenu"));
+    assert(!strcmp(seen,expected));
     assert(skyrim_ece_shortcut_entry() == SKYRIM_ECE_ENTRY_REVIEW);
+}
+static void type_command(void) { expect_command("showracemenu"); }
+
+static void height_choices(void) {
+    journal();
+    assert(!skyrim_ece_shortcut_height(69) && !skyrim_ece_shortcut_height(131));
+    for (unsigned value=70; value<=130; ++value) {
+        char expected[32];
+        snprintf(expected,sizeof expected,"player.setscale %u.%02u",value/100,value%100);
+        assert(skyrim_ece_shortcut_height(value));
+        open_selected_console();
+        expect_command(expected);
+        assert(skyrim_ece_shortcut_review_height()==value);
+        assert(!skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_REVIEW));
+        assert(!skyrim_ece_shortcut_confirm_height(value==130?70:value+1));
+        assert(skyrim_ece_shortcut_confirm_height(value));
+        bool enter=false, close=false;
+        for (unsigned i=0;i<16;++i) {
+            unsigned key=skyrim_ece_shortcut_frame();
+            enter |= key=='\r';
+            close |= key=='`';
+        }
+        assert(enter && close);
+        skyrim_ece_shortcut_event(CLASSIC_MENU_CONSOLE,false,0);
+        assert(!skyrim_ece_shortcut_held() && !skyrim_ece_shortcut_review_height());
+        journal();
+    }
+    assert(skyrim_ece_shortcut_height(90));
+    open_selected_console(); expect_command("player.setscale 0.90");
+    ++view.scope.profile_generation;
+    assert(!skyrim_ece_shortcut_confirm_height(90));
+    assert(!skyrim_ece_shortcut_frame());
+    assert(!skyrim_ece_shortcut_review_height());
+    journal();
 }
 
 int main(void) {
     journal();
     assert(!skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_JOURNAL));
     view.enabled = true;
+    height_choices();
+    uint64_t owner = view.scope.profile_generation, pending = 0;
+    uint32_t rgb = 0;
+    assert(owner && !skyrim_ece_request_hair_rgb(owner, 0x1000000));
+    assert(skyrim_ece_request_hair_rgb(owner, 0x804020));
+    assert(!skyrim_ece_request_hair_rgb(owner, 0xabcdef));
+    assert(skyrim_ece_next_hair_rgb(&pending, &rgb) && pending == owner && rgb == 0x804020);
+    assert(!skyrim_ece_next_hair_rgb(&pending, &rgb));
+    now += UINT64_C(100000000);
+    assert(skyrim_ece_next_hair_rgb(&pending, &rgb));
+    skyrim_ece_finish_hair_rgb(owner + 1, true);
+    assert(!skyrim_ece_hair_result());
+    skyrim_ece_finish_hair_rgb(owner, true);
+    assert(skyrim_ece_hair_result() == 1 && !skyrim_ece_hair_result());
+    assert(skyrim_ece_request_hair_rgb(owner, 0));
+    ++view.scope.profile_generation;
+    assert(!skyrim_ece_next_hair_rgb(&pending, &rgb) && skyrim_ece_hair_result() == -1);
+    assert(!skyrim_ece_request_hair_rgb(owner, 0));
+    assert(skyrim_ece_request_hair_rgb(owner + 1, 0xffffff));
+    now += UINT64_C(26000000000);
+    assert(skyrim_ece_hair_result() == -1 && !skyrim_ece_next_hair_rgb(&pending, &rgb));
     skyrim_ece_shortcut_other(42,true);
     skyrim_ece_shortcut_other(42,true);
     skyrim_ece_shortcut_other(63,false);

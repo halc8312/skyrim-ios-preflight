@@ -57,14 +57,16 @@ static bool service(void) {
     return same(SERVICE_SLOT, 0, SERVICE) && same(SERVICE, 0, SERVICE_TABLE);
 }
 
-/* These are the only released ordinary female CharGen inputs covered by
- * the hosted file checks. Recognition is never proof of actual provenance. */
+/* Only the released ordinary CharGen files. Path recognition does not
+ * establish provenance; the host authenticates the loaded resource. */
 static bool reviewed_path(uint32_t address, uint16_t vertices) {
     static const struct { const char *name; uint16_t vertices; } files[] = {
         {"femaleheadchargen.tri", 996}, {"eyesfemalechargen.tri", 176},
-        {"faceparts/eyesfemaleleftchargen.tri", 88}, {"faceparts/eyesfemalerightchargen.tri", 88},
         {"mouth/mouthhumanfchargen.tri", 141}, {"faceparts/femaleheadbrowschargen.tri", 102},
-        {"faceparts/femaleheadmaskleftsidechargen.tri", 150}, {"faceparts/femaleheadmaskrightsidechargen.tri", 151}
+        {"faceparts/femaleheadmaskleftsidechargen.tri", 150}, {"faceparts/femaleheadmaskrightsidechargen.tri", 151},
+#define ECE_EXTRA_PART(key, dir, file, path, size, sha, n, records, up, down, minus, plus) {path, n},
+#include "../../ios/runtime-port/ece_part_identities.h"
+#undef ECE_EXTRA_PART
     };
     static const char prefix[] = "actors/character/character assets/";
     char text[128];

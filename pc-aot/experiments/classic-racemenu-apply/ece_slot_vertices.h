@@ -24,6 +24,10 @@ typedef struct {
     bool version_two;
     /* Positive extendColor only, for cheek slider 19. Zero means absent. */
     uint32_t cheek_argb;
+    /* Packed extended color for slider 46 in a .slot. RGB is in the low
+     * 24 bits. A black hair override is distinct from a missing row. */
+    bool has_hair_color;
+    uint32_t hair_color;
     EceVertexOffset offset[ECE_VERTEX_IDS]; /* Indexed by main model vertex ID. */
 } EceSlotVertices;
 
