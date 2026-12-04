@@ -15,6 +15,11 @@
 #include "PcGuestModHooksABI.h"
 #include "ece_nose_edit.h"
 #include "mod_ece_request.h"
+#include "mod_ece_camera.h"
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+#include "mod_ece_head_export.h"
+#endif
+#include "mod_ece_editor.h"
 #include "mod_ece_shortcut.h"
 #include "loading_menu.h"
 #include "mod_ece_trial.h"
@@ -47,6 +52,7 @@ SkyrimTouchMenu skyrim_loading_menu_touch_state(void) {
 @property(nonatomic, readonly) UITouch *lookFinger;
 - (void)updateControllerOverlay;
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+@property(nonatomic, readonly) UIButton *appearanceButton;
 - (void)updateAppearanceEntry;
 #endif
 @end
@@ -175,6 +181,39 @@ static void copyFixture(NSURL *source, NSURL *destination) {
 /* No paired guest. The first launch advertises the older preview-only
  * capability. Later launches use the real coordinator and an opaque
  * owner token. Nothing claims or dispatches a confirmed request here. */
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+static NSURL *headFixture, *headDestination;
+static BOOL headRequested;
+static bool headOwner(const SkyrimEceView *v) {
+    SkyrimEceView active=skyrim_ece_request_snapshot();
+    return v && headDestination && active.enabled && active.menu_open &&
+        active.scope.menu_generation==v->scope.menu_generation &&
+        active.scope.profile_generation==v->scope.profile_generation &&
+        !memcmp(active.scope.profile,v->scope.profile,sizeof active.scope.profile);
+}
+int skyrim_ece_head_export_request(const SkyrimEceView *v) {
+    if(!headOwner(v)) return EINVAL;
+    copyFixture(headFixture,headDestination);
+    headRequested=YES;
+    return 0;
+}
+int skyrim_ece_head_export_result(const SkyrimEceView *v,char leaf[SKYRIM_ECE_HEAD_NAME_CAP]) {
+    if(!headOwner(v) || !headRequested) return ENOENT;
+    if(![[NSData dataWithContentsOfURL:headDestination] isEqual:[NSData dataWithContentsOfURL:headFixture]]) return EIO;
+    memcpy(leaf,"Authored Head.nif",sizeof "Authored Head.nif");
+    return 0;
+}
+#endif
+static __weak SKOverlay *cameraPad;
+int skyrim_ece_camera_result(void) { return 0; }
+bool skyrim_ece_camera_request(SkyrimEceView owner, SkyrimEceCameraControl kind, int value) {
+    SkyrimEceView current=skyrim_ece_request_snapshot();
+    if(!owner.enabled || !owner.menu_open || !current.menu_open ||
+       owner.scope.menu_generation!=current.scope.menu_generation ||
+       owner.scope.profile_generation!=current.scope.profile_generation) return false;
+    cameraPad.appearanceButton.accessibilityValue=[NSString stringWithFormat:@"camera-%d-%d",(int)kind,value];
+    return true;
+}
 static BOOL eceStage(NSString *argument) {
     return [NSProcessInfo.processInfo.arguments containsObject:argument];
 }
@@ -270,6 +309,30 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
 }
 #endif
 
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+// Exercise the shipping brush row without requiring licensed head assets in CI.
+@interface UIViewController (SculptControlFixture)
+- (UITableViewCell *)brushCell;
+- (void)setTable:(UITableView *)table;
+@end
+@interface SKSculptControlsFixture : UITableViewController
+@property(nonatomic, strong) UIViewController *editor;
+@end
+@implementation SKSculptControlsFixture
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.editor=skyrim_ece_editor(@"",nil,(SkyrimEceStockFace){0},nil,nil);
+    [self.editor setTable:self.tableView];
+    self.tableView.rowHeight=UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight=170;
+}
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return 1; }
+- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
+    return [self.editor brushCell];
+}
+@end
+#endif
+
 @interface SKFixtureScene : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @end
@@ -277,6 +340,14 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
 @implementation SKFixtureScene
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     (void)session; (void)options;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    if (eceStage(@"-TestECESculptControls")) {
+        self.window=[[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+        self.window.rootViewController=[[SKSculptControlsFixture alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        [self.window makeKeyAndVisible];
+        return;
+    }
+#endif
     if ([NSProcessInfo.processInfo.arguments containsObject:@"-TestNativeMenuOverlay"]) {
         fixtureListMenu = YES;
         skyrim_benchmark_render_size(600, 500);
@@ -417,11 +488,19 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
     if (bundledEce) {
         eceFixture(self.window, fixtures, active, view);
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+        if (eceStage(@"-ECETrialFace")) {
+            headFixture=[fixtures URLByAppendingPathComponent:@"Authored Head.nif"];
+            NSURL *destination=[[NSURL fileURLWithPath:active] URLByAppendingPathComponent:@SKYRIM_ECE_HEAD_FOLDER];
+            headDestination=[destination URLByAppendingPathComponent:@"Authored Head.nif"];
+        }
+#endif
         if (eceStage(@"-ECETrialFace")) {
             /* Authored observation in place of the game; exercise the actual overlay entry. */
             skyrim_ece_shortcut_event(CLASSIC_MENU_CHARGEN,true,CLASSIC_MENU_CHARGEN);
             UIView *root=self.window.rootViewController.view;
             SKOverlay *pad=[[SKOverlay alloc] initWithFrame:root.bounds];
+            cameraPad=pad;
             [NSNotificationCenter.defaultCenter removeObserver:pad];
             [root addSubview:pad];
             [pad updateAppearanceEntry];

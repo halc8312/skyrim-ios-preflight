@@ -154,6 +154,16 @@ def fixtures(directory):
             finally:
                 sys.path.pop(0)
             (directory / "Authored Face.ess").write_bytes(classic_save([entry(face(-0.375), compressed=True)]))
+            sys.path.insert(0, str(HERE.parent))
+            try:
+                from test_mesh_opt import build_nif, shape_block, shape_data
+            finally:
+                sys.path.pop(0)
+            # The UI hands a real local NIF URL to the system share sheet.
+            # The fixture provides this authored triangle at the game boundary.
+            head = build_nif([("NiTriShape", shape_block(1, -1, -1, -1)),
+                              ("NiTriShapeData", shape_data(3, [(0, 1, 2)]))])
+            (directory / "Authored Head.nif").write_bytes(head)
         slots = directory / "FacePresets"
         slots.mkdir()
         header = b"# CharacterMakingExtender face data\n# 'uniqueID, value' pair\n"
@@ -290,7 +300,7 @@ def project(work, sdl_prefix, archive_prefix):
     if classic_enabled:
         app_sources.extend(("mod_requirements.c", "mod_features.c", "mod_ece_slot.c", "mod_ece_profile.c", "mod_ece_save_slot.c",
                             "mod_ece_editor.m", "mod_ece_preview.m"))
-        app_sources.extend(ECE_SOURCE / name for name in ("ece_stock_part_preview.c", "ece_tri_file.c", "ece_slot_vertices.c"))
+        app_sources.extend(ECE_SOURCE / name for name in ("ece_stock_part_preview.c", "ece_tri_file.c", "ece_slot_vertices.c", "ece_sculpt.c"))
     # UIKit-only capability. The app uses the real menu request and
     # trial code, without a game framework or runtime hook selection.
     ece_enabled = os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1"
@@ -299,6 +309,7 @@ def project(work, sdl_prefix, archive_prefix):
             raise SystemExit("SKYRIM_TEST_ECE_TRIAL_UI requires the Classic ece-presets fixture")
         app_sources.extend((ECE_SOURCE / "ece_quest_face.c", ECE_SOURCE / "ece_extra_preview.c","mod_ece_named_parts.c"))
         app_sources.extend(("mod_ece_request.c", "mod_ece_trial.c", "mod_ece_shortcut.c", "mod_ece_named_editor.m"))
+        app_sources.append("mod_ece_head_file.c")
         # PcGuestModHooksABI.h uses pointer types. No generated guest
         # headers, executable, layout or function table belongs here.
         opaque = work / "UIBoundary"
@@ -344,7 +355,7 @@ def project(work, sdl_prefix, archive_prefix):
     frameworks = ["Foundation","UIKit","QuartzCore","UniformTypeIdentifiers","WebKit","SwiftUI","Translation"]
     classic_defines = ["SKYRIM_IOS_CLASSIC_SKSE=1"] if classic_enabled else []
     if ece_enabled:
-        classic_defines.append("SKYRIM_IOS_ECE_PRESET_EDIT=1")
+        classic_defines.extend(("SKYRIM_IOS_ECE_PRESET_EDIT=1", "SKYRIM_IOS_ECE_HEAD_EXPORT=1"))
     dll_defines = ["SKYRIM_IOS_SKSE_DLL_PROBE=1"] if dll_enabled else []
     enb_defines = ["SKYRIM_IOS_ENB=1"] if enb_enabled else []
     app_configs = configs(APP, {
@@ -620,6 +631,8 @@ if __name__ == "__main__":
             verify_ece_slot_from_authored_save(from_save)
             copied = base / "Profiles" / copy["id"]
             assert (copied / ".ece-edit-pending").is_file()
+            assert (copied / "ECE Exports/Authored Head.nif").read_bytes() == (opts.assets / "Authored Head.nif").read_bytes()
+            assert not (base / "Profiles" / trial["id"] / "ECE Exports").exists()
             assert not any(copied.rglob("*.slot")) and not any(copied.rglob("*.ess")) and not any(copied.rglob("*.skse"))
             print("Verified edited and save-derived slots, original bytes, profile isolation, trial selection and interruption fallback.")
         else:

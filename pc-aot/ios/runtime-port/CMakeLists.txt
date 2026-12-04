@@ -157,7 +157,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_slot.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_profile.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_save_slot.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_editor.m" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_preview.m"
-        "${ece_sources}/ece_stock_part_preview.c" "${ece_sources}/ece_tri_file.c" "${ece_sources}/ece_slot_vertices.c"
+        "${ece_sources}/ece_stock_part_preview.c" "${ece_sources}/ece_tri_file.c" "${ece_sources}/ece_slot_vertices.c" "${ece_sources}/ece_sculpt.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/enb_ini.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_fx.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_preset.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_fuz.c"
         "${skse_vm_source}/classic_pex.c")
     target_include_directories(skyrim_ios_runtime PRIVATE "${skse_vm_source}" "${ece_sources}")
@@ -197,6 +197,8 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
             "${ece_sources}/ece_nose_witness.c" "${ece_sources}/ece_head_geometry.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_request.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_menu.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_named_editor.m" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_named_parts.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_head_file.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_head_asset.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_head_mesh.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_live.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_trial.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_quest.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_quest_edit.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_quest_replay.c" "${ece_sources}/ece_quest_face.c"
             "${ece_sources}/ece_extra_preview.c"
@@ -209,7 +211,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
             "${SKYRIM_IOS_ROOT}/experiments/classic-control-events" "${camera_sources}" "${loading_menu_sources}"
             "${SKYRIM_IOS_SAVE_WITNESS}" "${save_publication}" "${ece_sources}" "${highheel_sources}" "${skyui_density_source}")
         target_include_directories(skyrim_ios_runtime PRIVATE "${SKYRIM_IOS_MOD_HOOK_SEAMS}")
-        target_compile_definitions(skyrim_ios_runtime PRIVATE SKYRIM_IOS_MOD_HOOKS=1 SKYRIM_IOS_ECE_PRESET_EDIT=1 SKYRIM_CLASSIC_CAMERA_CULL_TRIAL=1
+        target_compile_definitions(skyrim_ios_runtime PRIVATE SKYRIM_IOS_MOD_HOOKS=1 SKYRIM_IOS_ECE_HEAD_EXPORT=1 SKYRIM_IOS_ECE_PRESET_EDIT=1 SKYRIM_CLASSIC_CAMERA_CULL_TRIAL=1
             SKYRIM_IOS_SKYUI_DENSITY=1)
         if(NOT SKYRIM_IOS_SKSE_DLL_PROBE)
             target_sources(skyrim_ios_runtime PRIVATE "${skse_vm_source}/probe_asset_file.c")

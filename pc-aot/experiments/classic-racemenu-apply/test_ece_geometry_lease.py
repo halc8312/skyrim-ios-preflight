@@ -75,7 +75,8 @@ class EceGeometryLeaseTests(unittest.TestCase):
                 flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
                 if sys.platform.startswith("linux"):
                     flags += ["-fno-pie", "-no-pie"]
-            subprocess.run([compiler, *flags, "-isystem", folder, "-isystem", gen, "-isystem", runtime,
+            subprocess.run([compiler, *flags, "-DSKYRIM_IOS_ECE_HEAD_EXPORT", "-I", ROOT / "ios/runtime-port",
+                            "-isystem", folder, "-isystem", gen, "-isystem", runtime,
                             src, HERE / "test_ece_geometry_lease.c", HERE / "ece_geometry_lease.c",
                             HERE / "ece_head_geometry.c", "-o", binary], check=True, timeout=90)
             subprocess.run([binary], check=True, timeout=20)

@@ -51,7 +51,7 @@ static void make_quest_thunks(void) {
 
 /* Match a specific loaded file, QUST and subscriber. Never broadcast an
  * editor write to arbitrary mods that also subscribe to the event name. */
-static bool quest_recipient(CPU *cpu, uint32_t registry, bool writing, Registration *out) {
+static bool quest_recipient_for(CPU *cpu,uint32_t registry,const char *event,const char *callback,Registration *out) {
     static const char file_name[] = "CharacterMakingExtender.esp";
     uint32_t handler = M32(CLASSIC_DATA_HANDLER);
     if (!classic_color_address(handler, CLASSIC_LOADED_MODS + 255 * 4)) return false;
@@ -73,7 +73,7 @@ static bool quest_recipient(CPU *cpu, uint32_t registry, bool writing, Registrat
     const uint64_t h = (UINT64_C(0xffff) << 32) | quest_id;
     uint32_t args[] = {0x4d, quest_id, 0xffff};
     if (skse_virtual(cpu, policy, 8, 3, args) != q) return false;
-    if (!writing) {
+    if (!event) {
         handle_ref(cpu, h, 1);
         *out = (Registration){.registry = registry, .handle = h};
         return true;
@@ -82,8 +82,7 @@ static bool quest_recipient(CPU *cpu, uint32_t registry, bool writing, Registrat
     pthread_mutex_lock(&event_lock);
     for (const Registration *r = registrations; r; r = r->next) {
         if (r->registry == registry && r->kind == 2 && r->handle == h && r->name && r->callback &&
-            !strcmp(r->name, "ExCharGen_SetSliderPos") &&
-            !strcmp(r->callback, "OnExCharGen_SetSliderPos")) ++matches;
+            !strcmp(r->name,event) && !strcmp(r->callback,callback)) ++matches;
     }
     if (matches == 1) handle_ref(cpu, h, 1);
     pthread_mutex_unlock(&event_lock);
@@ -92,6 +91,17 @@ static bool quest_recipient(CPU *cpu, uint32_t registry, bool writing, Registrat
     return true;
 }
 
+static bool quest_recipient(CPU *cpu,uint32_t registry,bool writing,Registration *out) {
+    return quest_recipient_for(cpu,registry,writing?"ExCharGen_SetSliderPos":NULL,"OnExCharGen_SetSliderPos",out);
+}
+bool skse_ece_light_registered(CPU *cpu) {
+    SkyrimVmScope vm;
+    Registration r;
+    if(!skyrim_vm_scope_current(&vm) ||
+       !quest_recipient_for(cpu,vm.registry,"ExCharGen_SetLight","OnExCharGen_SetLight",&r)) return false;
+    handle_ref(cpu,r.handle,0);
+    return true;
+}
 static bool quest_copy_string(uint32_t value, char *output, size_t *size, bool *end) {
     if (M32(value) != 2) return false;
     uint32_t ptr = M32(value + 4);

@@ -59,6 +59,11 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     EceSlotVertices _initialVertices;
     EceDraft _draft;
     float _dragStartValue;
+    EceSlotVertices _strokeBase;
+    EceSculptStroke _stroke;
+    EceSculptFalloff _falloff;
+    unsigned _area;
+    BOOL _mirror,_strokeReady;
     BOOL _refreshPartsAfterDrag;
 }
 - (UIButton *)icon:(NSString *)symbol label:(NSString *)label identifier:(NSString *)identifier action:(SEL)action {
@@ -262,14 +267,77 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     return [NSString stringWithFormat:SKCurrentUILanguage() == SKUIArabic ? @"\u200e%.6f" : @"%.6f", (double)value];
 }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    return MAX((NSInteger)self.fields.count, 1);
+    return MAX((NSInteger)self.fields.count, 1) + (self.part==VertexPart);
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     if (self.part == VertexPart) return T(@"Save a preset copy to keep your vertex edits.", @"頂点の調整を残すにはプリセットのコピーを保存してください。");
     if (!self.initial.other_rows) return nil;
     return [NSString stringWithFormat:T(@"Other preset entries: %u", @"その他のプリセット項目数：%u"), self.initial.other_rows];
 }
+- (UITableViewCell *)brushCell {
+    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    NSArray<NSString *> *names=@[T(@"Cubic falloff",@"滑らかな補間"),T(@"Linear falloff",@"線形補間"),
+                                 T(@"Flat falloff",@"均一な補間")];
+    UIButton *mode=[UIButton buttonWithType:UIButtonTypeSystem];
+    mode.accessibilityIdentifier=@"ece-sculpt-mode";
+    [mode setTitle:[names[_falloff] stringByAppendingString:@" ▾"] forState:UIControlStateNormal];
+    NSMutableArray *actions=[NSMutableArray array];
+    __weak SKEceEditor *weak=self;
+    for (unsigned i=0;i<names.count;++i) {
+        UIAction *option=[UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *action) {
+            SKEceEditor *editor=weak;
+            if (editor && !editor.dragging) { editor->_falloff=(EceSculptFalloff)i; [editor.table reloadData]; }
+        }];
+        option.state=i==_falloff ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [actions addObject:option];
+    }
+    mode.menu=[UIMenu menuWithTitle:@"" children:actions];
+    mode.showsMenuAsPrimaryAction=YES;
+    NSString *mirrorText=T(@"Mirror edits",@"左右対称に編集");
+    UISwitch *mirror=[[UISwitch alloc] init];
+    mirror.on=_mirror;
+    mirror.accessibilityLabel=mirrorText;
+    mirror.accessibilityIdentifier=@"ece-sculpt-mirror";
+    [mirror addTarget:self action:@selector(mirrorChanged:) forControlEvents:UIControlEventValueChanged];
+    UILabel *mirrorLabel=[[UILabel alloc] init];
+    mirrorLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    mirrorLabel.text=mirrorText;
+    mirrorLabel.numberOfLines=0;
+    UIStackView *toggle=[[UIStackView alloc] initWithArrangedSubviews:@[mirrorLabel,mirror]];
+    toggle.alignment=UIStackViewAlignmentCenter;
+    NSString *radiusText=T(@"Brush radius",@"ブラシの半径");
+    UILabel *radius=[[UILabel alloc] init];
+    radius.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    radius.text=[NSString stringWithFormat:@"%@ · %u",radiusText,_area];
+    radius.numberOfLines=0;
+    UIStepper *area=[[UIStepper alloc] init];
+    area.maximumValue=ECE_SCULPT_MAX_AREA;
+    area.value=_area;
+    area.accessibilityLabel=radiusText;
+    area.accessibilityValue=[NSString stringWithFormat:@"%u",_area];
+    area.accessibilityIdentifier=@"ece-sculpt-radius";
+    [area addTarget:self action:@selector(areaChanged:) forControlEvents:UIControlEventValueChanged];
+    radius.tag=201;
+    UIStackView *size=[[UIStackView alloc] initWithArrangedSubviews:@[radius,area]];
+    size.alignment=UIStackViewAlignmentCenter;
+    UIStackView *stack=[self column:@[toggle,size,mode]];
+    stack.translatesAutoresizingMaskIntoConstraints=NO;
+    [cell.contentView addSubview:stack];
+    UILayoutGuide *bounds=cell.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[[stack.leadingAnchor constraintEqualToAnchor:bounds.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:bounds.trailingAnchor],[stack.topAnchor constraintEqualToAnchor:bounds.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:bounds.bottomAnchor]]];
+    return cell;
+}
+- (void)mirrorChanged:(UISwitch *)sender { _mirror=sender.on; }
+- (void)areaChanged:(UIStepper *)sender {
+    _area=(unsigned)sender.value;
+    sender.accessibilityValue=[NSString stringWithFormat:@"%u",_area];
+    UILabel *label=(UILabel *)[sender.superview viewWithTag:201];
+    label.text=[NSString stringWithFormat:@"%@ · %u",sender.accessibilityLabel,_area];
+}
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
+    if (self.part==VertexPart && index.row==MAX((NSInteger)self.fields.count,1)) return [self brushCell];
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     if (!self.fields.count) {
         UIListContentConfiguration *content = [cell defaultContentConfiguration];
@@ -336,7 +404,13 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     if (self.history.count >= 100) [self.history removeObjectAtIndex:0];
     [self.history addObject:[NSData dataWithBytes:&_draft length:sizeof _draft]];
 }
+- (BOOL)prepareStroke {
+    _strokeBase=_draft.vertices;
+    return [self.preview prepareSculpt:&_stroke face:_draft.face vertices:&_strokeBase
+                              selected:(unsigned)self.selectedVertex area:_area falloff:_falloff mirror:_mirror];
+}
 - (void)beginDrag:(UISlider *)slider {
+    _strokeReady=slider.tag>=FirstAxis && [self prepareStroke];
     self.dragging = YES;
     _dragStartValue = [self valueForField:(unsigned)slider.tag];
     self.recordedDrag = NO;
@@ -346,6 +420,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     if (self.dragging && self.recordedDrag && [self valueForField:(unsigned)slider.tag] == _dragStartValue)
         [self.history removeLastObject];
     self.dragging = NO;
+    _strokeReady=NO;
     if (_refreshPartsAfterDrag) {
         _refreshPartsAfterDrag = NO;
         [self selectPart:self.part];
@@ -358,19 +433,20 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     float limit = vertexField ? 1.27f : 1.0f, scale = vertexField ? 100.0f : 1000.0f;
     value = fminf(limit, fmaxf(-limit, roundf(value * scale) / scale));
     if (value == [self valueForField:field]) return;
+    if (vertexField && !(self.dragging ? _strokeReady : [self prepareStroke])) return;
     if (!self.dragging || !self.recordedDrag) {
         [self remember];
         self.recordedDrag = self.dragging;
     }
     if (vertexField) {
-        NSUInteger vertex = (NSUInteger)self.selectedVertex;
-        EceVertexOffset *offset = &_draft.vertices.offset[vertex];
-        EceVertexOffset original = _initialVertices.offset[vertex];
-        BOOL wasChanged = DifferentOffset(*offset, original);
-        int8_t *axes[] = {&offset->x, &offset->y, &offset->z};
-        *axes[field - FirstAxis] = (int8_t)lroundf(value * 100.0f);
-        offset->present = original.present || offset->x || offset->y || offset->z;
-        self.changedVertices = self.changedVertices - wasChanged + DifferentOffset(*offset, original);
+        unsigned axis=field-FirstAxis;
+        EceVertexOffset start=_strokeBase.offset[(unsigned)self.selectedVertex];
+        int from=axis==0 ? start.x : axis==1 ? start.y : start.z;
+        ece_sculpt_apply(&_stroke,&_strokeBase,axis,(int)lroundf(value*100)-from,&_draft.vertices);
+        unsigned changed=0;
+        for (unsigned i=0;i<self.editableVertices;++i)
+            changed+=DifferentOffset(_draft.vertices.offset[i],_initialVertices.offset[i]);
+        self.changedVertices=changed;
     } else {
         _draft.face.value[field] = value;
         if (value == self.initial.value[field]) self.changed &= ~(1u << field);

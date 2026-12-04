@@ -443,3 +443,7 @@ bool ece_geometry_release(EceGeometryLease *lease) {
     memset(lease, 0, sizeof *lease);
     return true;
 }
+
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+#include "ece_head_capture.h"
+#endif

@@ -25,6 +25,9 @@ tests=("-only-testing:ModScreensUITests/ModScreensTests/$method")
 if [[ "$mode" == screens ]]; then
     tests+=("-only-testing:ModScreensUITests/ModScreensTests/testNativeMenuControls")
 fi
+if [[ "$mode" == ece-presets && "${SKYRIM_TEST_ECE_TRIAL_UI:-0}" == 1 ]]; then
+    tests+=("-only-testing:ModScreensUITests/ModScreensTests/testECESculptControls")
+fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PREP="$ROOT/tests/mod-simulator/prepare.py"
 mkdir -p "$1"

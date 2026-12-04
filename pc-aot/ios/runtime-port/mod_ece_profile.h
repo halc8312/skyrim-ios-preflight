@@ -95,6 +95,8 @@ SkyrimEcePartInfo skyrim_ece_reference_head_info(SkyrimEceReference reference);
 bool skyrim_ece_profile_slider_matches(int data_fd, SkyrimEceReferenceGroup group,
     bool (*digest)(const void *, size_t, uint8_t[32]));
 bool skyrim_ece_profile_ygnord(int data_fd, bool (*digest)(const void *, size_t, uint8_t[32]));
+/* Caller owns the pinned bytes on success. */
+bool skyrim_ece_profile_vertex_table(int data_fd,bool (*digest)(const void *,size_t,uint8_t[32]),uint8_t **out,size_t *length);
 bool skyrim_ece_profile_vertex_table_matches(int data_fd, bool (*digest)(const void *, size_t, uint8_t[32]));
 /* Race-specific INI, head CharGen and the five assigned head extensions, in that order. */
 enum { SKYRIM_ECE_NAMED_ASSETS=7 };

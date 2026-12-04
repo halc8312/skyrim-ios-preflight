@@ -287,14 +287,20 @@ bool skyrim_ece_profile_ygnord(int data, bool (*digest)(const void *, size_t, ui
     return match;
 }
 
-bool skyrim_ece_profile_vertex_table_matches(int data, bool (*digest)(const void *, size_t, uint8_t[32])) {
+bool skyrim_ece_profile_vertex_table(int data,bool (*digest)(const void *,size_t,uint8_t[32]),uint8_t **out,size_t *length) {
     static const char *const settings[] = {"Meshes", "CharacterMakingExtender", "commonTriRaces"};
     static const FileIdentity table = {"commonTri_vertexList.txt",149131,"14af0a0a99dc1f447307201c86de043ba7bcad3fdd7f7b27ede29cf75389ce37"};
-    uint8_t *bytes = NULL;
-    if (data < 0 || !digest) return false;
-    SkyrimEceProfileStatus status = read_preview_file(data, settings, 3, &table, digest, &bytes);
+    if (data<0 || !digest || !out || !length) return false;
+    if (read_preview_file(data,settings,3,&table,digest,out)!=SKYRIM_ECE_PROFILE_MATCH) return false;
+    *length=table.size;
+    return true;
+}
+bool skyrim_ece_profile_vertex_table_matches(int data,bool (*digest)(const void *,size_t,uint8_t[32])) {
+    uint8_t *bytes=NULL;
+    size_t length=0;
+    bool ok=skyrim_ece_profile_vertex_table(data,digest,&bytes,&length);
     free(bytes);
-    return status == SKYRIM_ECE_PROFILE_MATCH;
+    return ok;
 }
 
 static SkyrimEceProfileStatus read_reference_sliders(int data, SkyrimEceReferenceGroup group,

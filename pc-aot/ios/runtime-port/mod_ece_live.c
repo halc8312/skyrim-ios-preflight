@@ -100,9 +100,15 @@ bool skyrim_ece_live_enable(void) {
 static void clear_world_heads(void);
 static void cancel_vertex_save(void);
 static void cancel_named_save(bool retire);
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+static void retire_head_export(void);
+#endif
 
 void skyrim_ece_live_retire(void *unused, uint64_t previous) {
     (void)unused; (void)previous;
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+    retire_head_export();
+#endif
     clear_world_heads();
     cancel_vertex_save();
     cancel_named_save(true);
@@ -412,10 +418,20 @@ static bool quest_restore(CPU *cpu) {
 
 #ifdef SKYRIM_IOS_MOD_HOOKS
 #include "mod_ece_body_game.h"
+#include "mod_ece_camera_game.h"
+#endif
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+#include "mod_ece_head_export_game.h"
 #endif
 bool skyrim_ece_live_notify(CPU *c, enum SkyrimEceCommitEvent event, uint32_t m, SkyrimEceCommit *op) {
     if (!launch.enabled || !c || rt_current_cpu()!=c) return false;
     if (event == SkyrimEceCommitQuestRestore) return !m && !op && quest_restore(c);
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+    if(event==SkyrimEceCommitTaskQueue && !m && !op) export_head_tick(c);
+#endif
+#ifdef SKYRIM_IOS_MOD_HOOKS
+    if(event==SkyrimEceCommitTaskQueue && !m && !op) ece_camera_pump(c);
+#endif
     if (event == SkyrimEceCommitTaskQueue && !m && !op) skyrim_ece_quest_pump_replay(c);
     if (event == SkyrimEceCommitTaskQueue && !m && !op && poll_vertex_save(c)) return true;
     if (event == SkyrimEceCommitTaskQueue && !m && !op && poll_named_save(c)) return true;

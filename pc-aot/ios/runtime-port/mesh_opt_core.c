@@ -272,6 +272,20 @@ static int nif_header(const uint8_t *b, size_t size, Nif *h) {
     return 0;
 }
 
+/* Import writers need the same bounded classic block-table validation. */
+int skyrim_classic_nif_layout(const uint8_t *bytes,size_t size,size_t max_blocks) {
+    Nif n={0};
+    if (!bytes || nif_header(bytes,size,&n)) return 0;
+    int ok=n.nblocks<=max_blocks && n.end_blocks<=size && size-n.end_blocks==8 &&
+        bytes[n.end_blocks]==1 && !bytes[n.end_blocks+1] && !bytes[n.end_blocks+2] && !bytes[n.end_blocks+3];
+    if(ok) {
+        Rd footer={bytes,n.end_blocks+4,size,0};
+        ok=u32(&footer)<n.nblocks;
+    }
+    nif_free(&n);
+    return ok;
+}
+
 /* ---- statistics and in-place helpers --------------------------------------------------------- */
 
 static void stats_add(SkyrimMeshoptStats *s, size_t n, double before, double after, int changed) {

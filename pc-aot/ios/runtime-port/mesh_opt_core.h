@@ -81,6 +81,8 @@ void skyrim_meshopt_free(void *p);
  * size (the buffer is then untouched). */
 int skyrim_meshopt_nif(uint8_t *nif, size_t size, unsigned targets, SkyrimMeshoptStats *stats);
 
+int skyrim_classic_nif_layout(const uint8_t *bytes,size_t size,size_t max_blocks);
+
 #ifdef __cplusplus
 }
 #endif

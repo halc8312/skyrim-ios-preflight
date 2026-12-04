@@ -69,6 +69,7 @@ static uint32_t skse_menu_view(const char*n){assert(!strcmp(n,"RaceSex Menu"));r
 static void skse_gfx_read(CPU*c,uint32_t v,const char*t,uint32_t o){(void)c;(void)v;(void)t;(void)o;abort();}
 static void skse_gfx_clean(CPU*c,uint32_t v){(void)c;(void)v;}
 #include "classic_ece_quest_vm.h"
+bool skyrim_vm_scope_current(SkyrimVmScope *out){ *out=(SkyrimVmScope){.registry=REG,.epoch=7}; return true; }
 int main(void){
     M32(CLASSIC_DATA_HANDLER)=HANDLER;M32(HANDLER+CLASSIC_LOADED_COUNT)=3;
     M32(HANDLER+CLASSIC_LOADED_MODS+8)=FILE2;M8(FILE2+CLASSIC_FILE_INDEX)=2;
@@ -93,6 +94,10 @@ int main(void){
     assert(!skse_ece_quest_read(&c,REG,out,&len));duplicate=0;errors=1;
     assert(!skse_ece_quest_read(&c,REG,out,&len));errors=0;
     assert(skse_ece_quest_send(&c,REG,"version,2,-46,25") && sends==1 && !refs);
+    assert(!skse_ece_light_registered(&c));
+    event.name="ExCharGen_SetLight";event.callback="OnExCharGen_SetLight";
+    assert(skse_ece_light_registered(&c) && !refs);
+    event.name="ExCharGen_SetSliderPos";assert(!skse_ece_light_registered(&c));
     event.callback="SomethingElse";assert(!skse_ece_quest_send(&c,REG,"version,2,-46,25"));
     event.callback="OnExCharGen_SetSliderPos";strcpy((char*)GPTR(FILE2+CLASSIC_FILE_NAME),"Another.esp");
     assert(!skse_ece_quest_read(&c,REG,out,&len) && !refs);

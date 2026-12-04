@@ -31,7 +31,7 @@ const SKEceFacePart SKEceFieldParts[SKYRIM_ECE_STOCK_FIELDS] = {
 _Static_assert(SKEceFacePartJaw + 1 == ECE_PICK_PARTS, "Face groups and picking weights must match");
 
 @interface SKEcePreviewSource : NSObject
-@property(nonatomic, strong) NSData *ini, *tri, *neutral, *indices, *influences;
+@property(nonatomic, strong) NSData *ini, *tri, *neutral, *indices, *influences, *sculptMap;
 @property(nonatomic) SkyrimEcePartInfo headInfo;
 @property(nonatomic) BOOL vertexTableMatches;
 @end
@@ -90,12 +90,18 @@ static SKEcePreviewSource *LoadSource(NSString *path, SkyrimEceReference referen
     if (fd < 0) return nil;
     SkyrimEcePreviewAssets assets = {0};
     SkyrimEceProfileStatus status = skyrim_ece_profile_reference_assets(fd, reference, SnapshotDigest, &assets);
-    BOOL hasMap = status == SKYRIM_ECE_PROFILE_MATCH && skyrim_ece_profile_vertex_table_matches(fd, SnapshotDigest);
+    uint8_t *table=NULL;
+    size_t size=0;
+    EceSculptMap map;
+    BOOL hasMap=status==SKYRIM_ECE_PROFILE_MATCH && skyrim_ece_profile_vertex_table(fd,SnapshotDigest,&table,&size) &&
+        ece_sculpt_map(table,size,(EceVertexModel)reference.vertices,&map);
+    free(table);
     close(fd);
     if (status != SKYRIM_ECE_PROFILE_MATCH) return nil;
     SKEcePreviewSource *source = [SKEcePreviewSource new];
     source.headInfo = skyrim_ece_reference_head_info(reference);
     source.vertexTableMatches = hasMap;
+    if (hasMap) source.sculptMap=[NSData dataWithBytes:&map length:sizeof map];
     source.ini = [NSData dataWithBytesNoCopy:assets.ini length:assets.ini_size freeWhenDone:YES];
     source.tri = [NSData dataWithBytesNoCopy:assets.tri length:assets.tri_size freeWhenDone:YES];
     NSMutableData *indices = [NSMutableData dataWithLength:3 * ECE_STOCK_MAX_TRIANGLES * sizeof(uint16_t)];
@@ -314,6 +320,18 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
     _draft = face;
     _offsets = [vertices copy];
     [self requestRender];
+}
+- (BOOL)prepareSculpt:(EceSculptStroke *)stroke face:(SkyrimEceStockFace)face vertices:(const EceSlotVertices *)offsets
+              selected:(unsigned)selected area:(unsigned)area falloff:(EceSculptFalloff)falloff mirror:(BOOL)mirror {
+    if (!_source.vertexTableMatches || !offsets || _source.sculptMap.length!=sizeof(EceSculptMap)) return NO;
+    NSData *base=Positions(_source,face,nil);
+    if (!base) return NO;
+    NSMutableData *mesh=[NSMutableData dataWithLength:base.length];
+    size_t components=base.length/sizeof(float);
+    uint16_t moved=0;
+    if (ece_slot_vertices_project(offsets,(EceVertexModel)_reference.vertices,base.bytes,components,
+                                  mesh.mutableBytes,components,&moved)!=ECE_VERTEX_OK) return NO;
+    return ece_sculpt_stroke(_source.sculptMap.bytes,mesh.bytes,components,selected,area,falloff,mirror,stroke);
 }
 - (BOOL)vertexEditingAvailable {
     return _source.vertexTableMatches && _source.neutral.length == 3u * _reference.vertices * sizeof(float);

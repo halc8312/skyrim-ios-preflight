@@ -5,6 +5,9 @@
 
 #include <assert.h>
 #include <string.h>
+#include <errno.h>
+#include "mod_ece_head_mesh.h"
+extern int ece_geometry_export_head(CPU *,uint32_t,uint32_t,uint32_t,unsigned,EceNoseRead,void *,EceHeadExportMesh *);
 
 enum {
     H = GUEST_HEAP_BASE, LIMIT = H + 0x20000, TEB = GUEST_TEB_BASE,
@@ -39,7 +42,7 @@ static EceGeometryLease lease;
 static unsigned visitor, interns, ticks, deleted, held, locked, tries;
 static uint32_t refs[32], locks[4], hashes[3], deny;
 static uint32_t constructing;
-static bool fail_second;
+static bool fail_second, exporting;
 static const char *const shims[] = {
     "InterlockedIncrement", "InterlockedDecrement", "InterlockedCompareExchange",
     "GetCurrentThreadId", "Sleep", "GetTickCount"
@@ -115,7 +118,7 @@ uint32_t rt_invoke(CPU *c, uint32_t target, int count, const uint32_t *args) {
             break;
         case 0xa4b040: {
             ++tries;
-            assert(locked < 2 && self == DATA(1 - locked) + 0x30);
+            assert(locked < (exporting ? 3u : 2u) && self == DATA((exporting ? 2u : 1u) - locked) + 0x30);
             bool busy = fail_second && locked == 1;
             if (busy) M32(self) = 1; /* Competing reader arrived after probe. */
             f_A4B040(c);
@@ -439,10 +442,45 @@ static void changed(uint32_t address, uint32_t next) {
     check_refs(false);
 }
 
+static bool export_memory(void *ctx,uint32_t address,void *out,size_t n) {
+    if(ctx!=MEM || !n || address<0x10000 || address>LIMIT || n>LIMIT-address) return false;
+    memcpy(out,MEM+address,n);
+    return true;
+}
+static void test_head_capture(void) {
+    EceHeadExportMesh *mesh=calloc(1,sizeof *mesh);
+    assert(mesh);
+    exporting=true;
+    for(unsigned i=0;i<3;++i) {
+        M32(PART(i)+0x3c)=i+1;
+        M32(POS(i))=0x3f000000;
+        M16(DATA(i)+0x48)=1; M32(DATA(i)+0x4c)=3; M32(DATA(i)+0x50)=H+0x140+i*8;
+        M16(H+0x140+i*8+2)=1; M32(SHAPE(i)+0x50)=0x3f800000;
+    }
+    assert(!ece_geometry_export_head(&cpu,FACE,PART(0),LIST,3,export_memory,MEM,mesh));
+    assert(mesh->count==3 && mesh->shapes[0].is_face && !mesh->shapes[1].is_face && !held && !locked);
+    for(unsigned i=0;i<3;++i) {
+        EceHeadExportShape *s=&mesh->shapes[i];
+        assert(s->vertices==2 && s->triangles==1 && s->indices[1]==1 && s->local[12]==1 &&
+               !strcmp(s->model,(char*)MEM+PATH(i)) && !memcmp(s->xyz,MEM+POS(i),24) && s->xyz[0]==0.5f);
+        M32(POS(i))=0;
+        free(s->xyz);free(s->indices);free(s->normals);
+    }
+    mesh->count=0;
+    M32(SHAPE(1)+0x18)=0;
+    assert(ece_geometry_export_head(&cpu,FACE,PART(0),LIST,3,export_memory,MEM,mesh)==ENOTSUP && !held && !locked);
+    M32(SHAPE(1)+0x18)=FACE;
+    fail_second=true;
+    assert(ece_geometry_export_head(&cpu,FACE,PART(0),LIST,3,export_memory,MEM,mesh)==EBUSY && !held && !locked);
+    fail_second=false;
+    exporting=false;tries=0;
+    free(mesh);
+}
 int main(void) {
     MEM = calloc(1, LIMIT);
     assert(MEM);
     setup();
+    test_head_capture();
     CPU before = cpu;
     original();
     absent_extra();

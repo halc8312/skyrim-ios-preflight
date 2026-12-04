@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #include "mod_ece_slot.h"
 #include "mod_ece_profile.h"
+#include "ece_sculpt.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -22,6 +23,8 @@ extern const SKEceFacePart SKEceFieldParts[SKYRIM_ECE_STOCK_FIELDS];
 - (void)setFace:(SkyrimEceStockFace)face vertices:(NSData * _Nullable)vertices;
 @property(nonatomic, copy, nullable) void (^partSelected)(SKEceFacePart part);
 @property(nonatomic, readonly) BOOL vertexEditingAvailable;
+- (BOOL)prepareSculpt:(EceSculptStroke *)stroke face:(SkyrimEceStockFace)face vertices:(const EceSlotVertices *)vertices
+              selected:(unsigned)selected area:(unsigned)area falloff:(EceSculptFalloff)falloff mirror:(BOOL)mirror;
 @property(nonatomic, copy, nullable) void (^vertexAvailabilityChanged)(BOOL available);
 @property(nonatomic) BOOL vertexEditing;
 @property(nonatomic) NSInteger selectedVertex; /* -1 when no vertex is selected. */

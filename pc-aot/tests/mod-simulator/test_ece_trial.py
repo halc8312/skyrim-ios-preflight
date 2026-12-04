@@ -31,11 +31,11 @@ class TrialProjectTests(unittest.TestCase):
                 with patch.dict(os.environ, settings), patch.object(prepare, "ROOT", root):
                     prepare.project(work, root, root)
                 project = (work / "ModScreens.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
-                for item in ("SKYRIM_IOS_ECE_PRESET_EDIT=1", "mod_ece_request.c", "mod_ece_trial.c"):
+                for item in ("SKYRIM_IOS_ECE_PRESET_EDIT=1", "SKYRIM_IOS_ECE_HEAD_EXPORT=1", "mod_ece_request.c", "mod_ece_trial.c"):
                     self.assertEqual(item in project, enabled)
                 for item in ("mod_ece_editor.m", "mod_ece_preview.m", "ece_slot_vertices.c"):
                     self.assertIn(item, project)
-                for item in ("SKYRIM_IOS_MOD_HOOKS", "mod_ece_live.c", "ece_nose_edit.c"):
+                for item in ("SKYRIM_IOS_MOD_HOOKS", "mod_ece_live.c", "ece_nose_edit.c", "mod_ece_head_export_game.h", "mod_ece_head_asset.c"):
                     self.assertNotIn(item, project)
             cc = shutil.which(os.environ.get("CC", "cc"))
             if not cc:

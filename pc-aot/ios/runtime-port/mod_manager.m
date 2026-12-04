@@ -51,6 +51,9 @@
 #include "ece_slot_vertices.h"
 #include "PcGuestModHooksABI.h"
 #include "mod_ece_live.h"
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+#include "mod_ece_head_export.h"
+#endif
 #include "mod_ece_trial.h"
 #include "ece_nose_edit.h"
 #endif
@@ -4355,6 +4358,41 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                                 [screen.navigationController pushViewController:skyrim_ece_named_editor(skyrim_ece_request_snapshot()) animated:YES];
                             } copy];
                             [lines addObject:T(@"ECE face details", @"ECEの顔の微調整")];
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+                            char headFile[SKYRIM_ECE_HEAD_NAME_CAP];
+                            int exportStatus=skyrim_ece_head_export_result(&current,headFile);
+                            NSUInteger exportRow=lines.count;
+                            [lines addObject:T(@"Export current head as NIF", @"現在の頭部をNIFに書き出す")];
+                            if(exportStatus==EINPROGRESS)
+                                [lines addObject:T(@"Head export is waiting for the player model.", @"プレイヤーの頭部モデルの読み込みを待っています。")];
+                            else {
+                                if(exportStatus && exportStatus!=ENOENT)
+                                    [lines addObject:T(@"This head could not be exported. Its model or material may be unsupported.", @"頭部を書き出せませんでした。モデルまたは材質が未対応の場合があります。")];
+                                actions[@(exportRow)]=[^{
+                                    if(![pid isEqual:SelectedProfile()[@"id"]] || ![pid isEqual:activeProfile])return;
+                                    int err=skyrim_ece_head_export_request(&current);
+                                    if(!err || err==EINPROGRESS)
+                                        Notice(T(@"Return to the game briefly, then reopen this page to share the head.", @"いったんゲームに戻り、この画面を開き直すと頭部ファイルを共有できます。"));
+                                    [SKFeatures reloadEceList:weak profile:pid];
+                                } copy];
+                            }
+                            if(!exportStatus) {
+                                actions[@(lines.count)]=[^{
+                                    SKListController *screen=weak;
+                                    char leaf[SKYRIM_ECE_HEAD_NAME_CAP];
+                                    if(!screen || screen.navigationController.topViewController!=screen ||
+                                       ![pid isEqual:SelectedProfile()[@"id"]] || ![pid isEqual:activeProfile] ||
+                                       skyrim_ece_head_export_result(&current,leaf))return;
+                                    NSString *folder=[path stringByAppendingPathComponent:@SKYRIM_ECE_HEAD_FOLDER];
+                                    NSURL *url=[NSURL fileURLWithPath:[folder stringByAppendingPathComponent:[NSString stringWithUTF8String:leaf]]];
+                                    UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+                                    sheet.popoverPresentationController.sourceView=screen.view;
+                                    sheet.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(screen.view.bounds),CGRectGetMidY(screen.view.bounds),1,1);
+                                    [screen presentViewController:sheet animated:YES completion:nil];
+                                } copy];
+                                [lines addObject:T(@"Share exported head", @"書き出した頭部を共有")];
+                            }
+#endif
                         }
                         if (edit && current.menu_open) {
                             footer = stockFace ? T(@"This trial applies up to 18 standard face settings to a female Nord, including the nose, eyes, cheeks and jaw.",

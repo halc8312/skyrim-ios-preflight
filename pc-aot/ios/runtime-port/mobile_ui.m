@@ -18,6 +18,10 @@
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 #include "mod_ece_shortcut.h"
 #include "mod_ece_request.h"
+#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_IOS_TOUCH_MENU_FIXTURE)
+#define SKYRIM_ECE_CAMERA_UI 1
+#include "mod_ece_camera.h"
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 #include "mod_ece_body.h"
 #include "ece_quest_face.h"
@@ -800,6 +804,9 @@ static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 @property(nonatomic,strong) UIButton *appearanceButton;
 @property(nonatomic) enum SkyrimEceEntry appearanceEntry;
+#ifdef SKYRIM_ECE_CAMERA_UI
+@property(nonatomic) SkyrimEceView cameraMenuOwner;
+#endif
 - (void)updateAppearanceEntry;
 #endif
 @property(nonatomic,strong) NSDictionary *saveBaseline;
@@ -1909,6 +1916,10 @@ static int customDimensionText(NSString *text) {
     int colorResult=skyrim_ece_hair_result();
     if (colorResult>0) [self message:L(@"Hair color applied. Save in a new slot.", @"髪色を反映しました。新しいスロットに保存してください。")];
     if (colorResult<0) [self message:L(@"Could not confirm the hair color in the current ECE quest.", @"現在のECEクエストで髪色を確認できませんでした。")];
+#ifdef SKYRIM_ECE_CAMERA_UI
+    if(skyrim_ece_camera_result()<0)
+        [self message:L(@"The character camera is unavailable.",@"現在のキャラクター作成画面では変更できません。")];
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
     int bodyResult=skyrim_ece_body_result();
     if (bodyResult>0) [self message:L(@"Body proportions applied. Save in a new slot.",@"体型を反映しました。新しいスロットに保存してください。")];
@@ -1917,6 +1928,15 @@ static int customDimensionText(NSString *text) {
     enum SkyrimEceEntry entry = self.editing || skyrim_benchmark_active() ? SKYRIM_ECE_ENTRY_NONE : skyrim_ece_shortcut_entry();
     if (entry && !skyrim_mod_ece_shortcut_available()) entry=SKYRIM_ECE_ENTRY_NONE;
     self.appearanceButton.hidden = entry==SKYRIM_ECE_ENTRY_NONE;
+#ifdef SKYRIM_ECE_CAMERA_UI
+    if(entry==SKYRIM_ECE_ENTRY_FACE) {
+        SkyrimEceView owner=skyrim_ece_request_snapshot(), old=self.cameraMenuOwner;
+        if(entry==self.appearanceEntry && owner.scope.menu_generation==old.scope.menu_generation &&
+           owner.scope.profile_generation==old.scope.profile_generation && owner.player_race==old.player_race &&
+           owner.player_female==old.player_female && owner.menu_open==old.menu_open) return;
+        self.cameraMenuOwner=owner;
+    } else
+#endif
     if (entry==self.appearanceEntry) return;
     self.appearanceEntry=entry;
     NSString *label=entry==SKYRIM_ECE_ENTRY_REVIEW ? L(@"Run showracemenu", @"showracemenu を実行") : L(@"Edit appearance", @"外見を編集");
@@ -1971,14 +1991,79 @@ static int customDimensionText(NSString *text) {
         if (joints.count) [actions addObject:[UIMenu menuWithTitle:L(@"Body proportions",@"体型の調整") children:joints]];
 #endif
         self.appearanceButton.menu=[UIMenu menuWithTitle:@"" children:actions];
+#ifdef SKYRIM_ECE_CAMERA_UI
+    } else if(entry==SKYRIM_ECE_ENTRY_FACE) {
+        __weak typeof(self) weakSelf=self;
+        UIAction *edit=[UIAction actionWithTitle:label image:[UIImage systemImageNamed:@"person.crop.circle"]
+            identifier:nil handler:^(__unused UIAction *a){ [weakSelf openAppearance]; }];
+        self.appearanceButton.menu=[UIMenu menuWithTitle:@"" children:@[edit,[self characterLightMenu],
+            [self characterZoomMenu],[self characterOrbitMenu]]];
+#endif
     } else {
         self.appearanceButton.menu=nil;
     }
-    self.appearanceButton.showsMenuAsPrimaryAction=entry==SKYRIM_ECE_ENTRY_JOURNAL;
+    self.appearanceButton.showsMenuAsPrimaryAction=self.appearanceButton.menu!=nil;
     self.appearanceButton.accessibilityLabel=label;
     [self.appearanceButton setTitle:label forState:UIControlStateNormal];
     [self setNeedsLayout];
 }
+#ifdef SKYRIM_ECE_CAMERA_UI
+- (UIAction *)cameraAction:(NSString *)title control:(SkyrimEceCameraControl)kind value:(int)value {
+    __weak typeof(self) weakSelf=self;
+    SkyrimEceView owner=self.cameraMenuOwner;
+    return [UIAction actionWithTitle:title image:nil identifier:nil handler:^(__unused UIAction *action) {
+        if(!skyrim_ece_camera_request(owner,kind,value))
+            [weakSelf message:L(@"The character camera is unavailable.",@"現在のキャラクター作成画面では変更できません。")];
+    }];
+}
+- (UIMenu *)characterLightMenu {
+    NSArray<NSString *> *names=@[L(@"Ambient light",@"環境光のみ"),L(@"White · far",@"白色・遠く"),
+        L(@"Warm · far",@"暖色・遠く"),L(@"White · near",@"白色・近く"),L(@"Warm · near",@"暖色・近く")];
+    NSMutableArray<UIAction *> *items=[NSMutableArray array];
+    for(NSUInteger i=0;i<names.count;++i) [items addObject:[self cameraAction:names[i] control:SKYRIM_ECE_LIGHT value:(int)i]];
+    return [UIMenu menuWithTitle:L(@"Character lighting",@"キャラクターの照明") children:items];
+}
+- (UIMenu *)characterOrbitMenu {
+    return [UIMenu menuWithTitle:L(@"Camera direction",@"カメラの向き") children:@[
+        [self cameraAction:L(@"Look left",@"左を向く") control:SKYRIM_ECE_PAN_X value:-5],
+        [self cameraAction:L(@"Look right",@"右を向く") control:SKYRIM_ECE_PAN_X value:5],
+        [self cameraAction:L(@"Look up",@"上を向く") control:SKYRIM_ECE_PAN_Y value:5],
+        [self cameraAction:L(@"Look down",@"下を向く") control:SKYRIM_ECE_PAN_Y value:-5],
+        [self cameraAction:L(@"Center camera",@"正面に戻す") control:SKYRIM_ECE_CENTER value:0]]];
+}
+- (UIMenu *)characterZoomMenu {
+    __weak typeof(self) weakSelf=self;
+    SkyrimEceView owner=self.cameraMenuOwner;
+    UIAction *fov=[UIAction actionWithTitle:L(@"Field of view",@"視野角") image:nil identifier:nil
+        handler:^(__unused UIAction *action) { [weakSelf editCharacterFov:owner]; }];
+    return [UIMenu menuWithTitle:L(@"Camera zoom",@"カメラの距離") children:@[
+        [self cameraAction:L(@"Full body",@"全身") control:SKYRIM_ECE_ZOOM value:0],
+        [self cameraAction:L(@"Face",@"顔") control:SKYRIM_ECE_ZOOM value:1],
+        [self cameraAction:L(@"Close-up",@"クローズアップ") control:SKYRIM_ECE_ZOOM value:2],fov]];
+}
+- (void)editCharacterFov:(SkyrimEceView)shown {
+    UIViewController *root=self.window.rootViewController;
+    if(!root || root.presentedViewController || !shown.menu_open) return;
+    [self clearInput];
+    NSString *hint=L(@"Enter a field of view from 5° to 120°.",@"視野角を5°〜120°の範囲で入力してください。");
+    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:L(@"Field of view",@"視野角")
+        message:hint preferredStyle:UIAlertControllerStyleAlert];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.keyboardType=UIKeyboardTypeNumberPad; field.placeholder=@"5–120";
+        field.accessibilityIdentifier=@"ece-character-fov";
+    }];
+    __weak UIAlertController *weakDialog=dialog;
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    [dialog addAction:[UIAlertAction actionWithTitle:L(@"Apply",@"適用") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSScanner *scan=[NSScanner scannerWithString:weakDialog.textFields.firstObject.text ?: @""];
+        NSInteger value=0;
+        if(![scan scanInteger:&value] || !scan.isAtEnd || value<5 || value>120) { [self message:hint]; return; }
+        if(!skyrim_ece_camera_request(shown,SKYRIM_ECE_FOV,(int)value))
+            [self message:L(@"The character camera is unavailable.",@"現在のキャラクター作成画面では変更できません。")];
+    }]];
+    [root presentViewController:dialog animated:YES completion:nil];
+}
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 - (NSString *)eceBodyLabel:(NSString *)key {
     static SKUILanguage selected;

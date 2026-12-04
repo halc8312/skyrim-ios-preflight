@@ -553,6 +553,25 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+- (void)testECESculptControls {
+    self.app.launchArguments=[self.app.launchArguments arrayByAddingObjectsFromArray:@[@"-TestECESculptControls",@"-mobile-settings-v1",@"{language = 0;}"]];
+    [self.app launch];
+    XCUIElement *mirror=self.app.switches[@"ece-sculpt-mirror"];
+    XCTAssertTrue([mirror waitForExistenceWithTimeout:8]);
+    XCTAssertEqualObjects(mirror.value,@"0");
+    [mirror tap];
+    XCUIElement *area=self.app.steppers[@"ece-sculpt-radius"];
+    [[area.buttons elementBoundByIndex:1] tap];
+    XCUIElement *mode=self.app.buttons[@"ece-sculpt-mode"];
+    XCTAssertTrue([mode.label containsString:@"Cubic"]);
+    for (NSString *name in @[@"Linear falloff",@"Flat falloff",@"Cubic falloff"]) {
+        [mode tap];
+        [self.app.buttons[name] tap];
+        XCTAssertTrue([mode.label containsString:name]);
+        XCTAssertEqualObjects(mirror.value,@"1");
+        XCTAssertTrue(self.app.staticTexts[@"Brush radius · 1"].exists);
+    }
+}
 - (void)openTrialPresetsInArabic:(BOOL)arabic {
     [[self findRow:arabic ? @"إدارة التعديلات" : @"MODの管理"] tap];
     [[self findRow:arabic ? @"ميزات التعديلات" : @"MODの機能"] tap];
@@ -565,6 +584,42 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [feature tap];
 }
 
+// UIKit can expose context-menu items as buttons or static descendants.
+- (void)tapCameraMenuItem:(NSString *)title {
+    NSPredicate *label = [NSPredicate predicateWithFormat:@"label == %@ AND identifier != %@", title, @"ece-game-entry"];
+    XCUIElementQuery *items = [[self.app descendantsMatchingType:XCUIElementTypeAny] matchingPredicate:label];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:6];
+    do {
+        for(XCUIElement *item in items.allElementsBoundByIndex) {
+            if(canHit(item)) { [item tap]; return; }
+        }
+        [NSThread sleepForTimeInterval:.12];
+    } while(until.timeIntervalSinceNow>0);
+    XCTFail(@"Camera menu item %@ was unavailable. %@", title, self.app.debugDescription);
+}
+- (void)checkCharacterCamera:(XCUIElement *)entry {
+    NSArray *actions=@[
+        @[@"إضاءة الشخصية",@"أبيض · قريب",@"camera-0-3"],
+        @[@"تقريب الكاميرا",@"لقطة مقرّبة",@"camera-1-2"],
+        @[@"اتجاه الكاميرا",@"انظر إلى اليسار",@"camera-3--5"],
+        @[@"تقريب الكاميرا",@"مجال الرؤية",@"camera-2-57"]
+    ];
+    for(NSArray<NSString *> *action in actions) {
+        [entry tap];
+        [self tapCameraMenuItem:action[0]];
+        [self tapCameraMenuItem:action[1]];
+        if([action[2] isEqualToString:@"camera-2-57"]) {
+            XCUIElement *field=self.app.textFields[@"ece-character-fov"];
+            XCTAssertTrue([field waitForExistenceWithTimeout:6]);
+            [field tap];
+            [field typeText:@"57"];
+            [self.app.alerts.buttons[@"تطبيق"] tap];
+        }
+        XCTNSPredicateExpectation *delivered=[[XCTNSPredicateExpectation alloc]
+            initWithPredicate:[NSPredicate predicateWithFormat:@"value == %@",action[2]] object:entry];
+        XCTAssertEqual([XCTWaiter waitForExpectations:@[delivered] timeout:6],XCTWaiterResultCompleted);
+    }
+}
 - (void)reopenECE:(NSArray<NSString *> *)arguments stage:(NSString *)stage arabic:(BOOL)arabic {
     [self.app terminate];
     self.app.launchArguments = [arguments arrayByAddingObject:stage];
@@ -572,7 +627,10 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     if ([stage isEqual:@"-ECETrialFace"]) {
         XCUIElement *entry = self.app.buttons[@"ece-game-entry"];
         XCTAssertTrue([entry waitForExistenceWithTimeout:8] && canHit(entry));
+        XCTAssertTrue(arabic);
+        [self checkCharacterCamera:entry];
         [entry tap];
+        [self tapCameraMenuItem:@"تعديل المظهر"];
     } else {
         XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:10]);
         [self openTrialPresetsInArabic:arabic];
@@ -675,6 +733,19 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"#3"];
 }
 
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+- (void)checkHeadExportInArabic {
+    NSString *request=@"تصدير الرأس الحالي بصيغة NIF", *share=@"مشاركة ملف الرأس المُصدَّر";
+    XCTAssertFalse(self.app.staticTexts[share].exists);
+    [self tapECEAction:request];
+    [self tapECEAction:share];
+    NSPredicate *destination=[NSPredicate predicateWithFormat:
+        @"label IN[c] %@ OR identifier CONTAINS[c] %@", @[@"Copy", @"Save to Files"], @"SaveToFiles"];
+    XCUIElement *action=[[self.app descendantsMatchingType:XCUIElementTypeAny] matchingPredicate:destination].firstMatch;
+    XCTAssertTrue([action waitForExistenceWithTimeout:12], @"Expected the system share sheet for the trial profile's head.");
+    [self capture:@"ece-head-share-arabic"];
+}
+#endif
 - (void)checkCopiedECETrial {
     NSArray<NSString *> *base = self.app.launchArguments;
     NSString *jaSlot = @"スロット1 · 鼻の高さ -0.250000";
@@ -753,6 +824,9 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     /* The host verifies CONFIRMED and the exact bytes, then stages an
      * interrupted marker. There is no dispatch or game in this fixture. */
     XCTAssertTrue([self.app.tables[@"ece-trial-confirmed"] waitForExistenceWithTimeout:8]);
+#ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
+    [self checkHeadExportInArabic];
+#endif
     [self reopenECE:base stage:@"-ECETrialFallback" arabic:YES];
     XCTAssertTrue([self.app.staticTexts[@"الخانة 1 · ارتفاع الأنف \u200e-0.250000"] waitForExistenceWithTimeout:8]);
     NSPredicate *restored = [NSPredicate predicateWithFormat:@"label BEGINSWITH %@", @"الخانة 2 · ارتفاع الأنف "];
