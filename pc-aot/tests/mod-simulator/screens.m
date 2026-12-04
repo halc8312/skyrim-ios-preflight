@@ -556,20 +556,27 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 - (void)testECESculptControls {
     self.app.launchArguments=[self.app.launchArguments arrayByAddingObjectsFromArray:@[@"-TestECESculptControls",@"-mobile-settings-v1",@"{language = 0;}"]];
     [self.app launch];
-    XCUIElement *mirror=self.app.switches[@"ece-sculpt-mirror"];
+    XCUIElement *controls=self.app.tables[@"ece-sculpt-controls"];
+    XCTAssertTrue([controls waitForExistenceWithTimeout:8]);
+    XCUIElement *mirror=controls.switches[@"ece-sculpt-mirror"];
     XCTAssertTrue([mirror waitForExistenceWithTimeout:8]);
     XCTAssertEqualObjects(mirror.value,@"0");
     [mirror tap];
-    XCUIElement *area=self.app.steppers[@"ece-sculpt-radius"];
-    [[area.buttons elementBoundByIndex:1] tap];
+    XCUIElement *area=controls.steppers[@"ece-sculpt-radius"];
+    XCTAssertTrue(area.hittable);
+    // English UIKit renders "+" in the trailing half of its native stepper.
+    [[area coordinateWithNormalizedOffset:CGVectorMake(0.75,0.5)] tap];
     XCUIElement *mode=self.app.buttons[@"ece-sculpt-mode"];
     XCTAssertTrue([mode.label containsString:@"Cubic"]);
     for (NSString *name in @[@"Linear falloff",@"Flat falloff",@"Cubic falloff"]) {
+        XCTAssertTrue(mode.hittable);
         [mode tap];
-        [self.app.buttons[name] tap];
+        XCUIElement *item=self.app.buttons[name];
+        XCTAssertTrue([item waitForExistenceWithTimeout:4]);
+        [item tap];
         XCTAssertTrue([mode.label containsString:name]);
         XCTAssertEqualObjects(mirror.value,@"1");
-        XCTAssertTrue(self.app.staticTexts[@"Brush radius · 1"].exists);
+        XCTAssertEqualObjects(area.value,@"1");
     }
 }
 - (void)openTrialPresetsInArabic:(BOOL)arabic {

@@ -325,6 +325,7 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
     [self.editor setTable:self.tableView];
     self.tableView.rowHeight=UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight=170;
+    self.tableView.accessibilityIdentifier=@"ece-sculpt-controls";
 }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return 1; }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
@@ -510,9 +511,11 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     (void)scene;
-    if (fixtureListMenu) return;
-    UINavigationController *navigation = (UINavigationController *)self.window.rootViewController;
-    UITableViewController *settings = (UITableViewController *)navigation.viewControllers.firstObject;
+    UIViewController *root=self.window.rootViewController;
+    if (![root isKindOfClass:UINavigationController.class]) return;
+    UIViewController *first=((UINavigationController *)root).viewControllers.firstObject;
+    if (![first isKindOfClass:NSClassFromString(@"SKSettings")]) return;
+    UITableViewController *settings=(UITableViewController *)first;
     if (settings.viewIfLoaded.window && ![settings.tableView.accessibilityIdentifier isEqual:@"mod-translation-bridge-checked"]) {
         // Position the real Settings table once for focused tests. The
         // test still taps the row and checks the resulting navigation.

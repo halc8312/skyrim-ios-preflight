@@ -320,6 +320,9 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     radius.tag=201;
     UIStackView *size=[[UIStackView alloc] initWithArrangedSubviews:@[radius,area]];
     size.alignment=UIStackViewAlignmentCenter;
+    // Each tool has its own label/value. Expose the controls individually to VoiceOver.
+    cell.isAccessibilityElement=NO;
+    cell.accessibilityElements=@[mirror,area,mode];
     UIStackView *stack=[self column:@[toggle,size,mode]];
     stack.translatesAutoresizingMaskIntoConstraints=NO;
     [cell.contentView addSubview:stack];
