@@ -535,6 +535,25 @@ int main(int argc, char **argv) {
         out = subprocess.run([str(self.cli), 'list', str(archive)], capture_output=True, text=True, timeout=30)
         return out.returncode, out.stdout.split()
 
+    def test_shared_folder_prefix_and_file_name_boundaries(self):
+        archive = self.folder() / 'names.bsa'
+        folder = 'A' * 246 + '/Meshes'  # 253 bytes plus its terminator in a one-byte length field
+        names = ('ROOT.TXT', './DOT.TXT', folder + '/Head.NIF', folder + '/Head.TRI', 'B/日本語.NIF')
+        write_bsa(archive, {name: b'x' for name in names})
+        rc, lines = self.list_names(archive)
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(sorted(lines[1:]), sorted(name.removeprefix('./').lower() for name in names))
+
+        for char in ('"', '*', ':', '<', '>', '?', '\\', '|', '\x1f', '\x7f'):
+            with self.subTest(reserved=char):
+                write_bsa(archive, {'shared/ok.nif': b'x', 'shared/y' + char + 'z.nif': b'y'})
+                self.assertNotEqual(self.list_names(archive)[0], 0)
+        write_bsa(archive, {'shared/a.nif': b'x', 'shared/b.nif': b'y'})
+        data = bytearray(archive.read_bytes())
+        data[data.index(b'b.nif\0') + len('b.nif')] = ord('x')
+        archive.write_bytes(data)
+        self.assertNotEqual(self.list_names(archive)[0], 0)
+
     def test_a_dot_folder_is_the_archive_root_and_dot_dot_stays_rejected(self):
         # Real archives (SkyUI.bsa) store root-level files in a folder named "."; the reader once rejected it,
         # which made the launch check give up on every MOD list that contained SkyUI (build 49).

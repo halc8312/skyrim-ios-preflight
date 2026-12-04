@@ -121,6 +121,29 @@ class ModOptimizeTests(unittest.TestCase):
         out = self.drive("convert", self.write("odd.dds", dds_legacy(300, 6, 1, b"DXT5", os.urandom(chain(16, 300, 6, 1)))), self.dir / "odd.out", 0)
         self.assertIn("out 300x6 mips 9 format 3 dx10 0 exact 1", out)
 
+    def test_block_decode_matches_tightly_packed_pixels_at_texture_edges(self):
+        # Solid red/blue BC1 blocks. An independent BGRA image with the same
+        # pixels must produce identical DDS bytes, including every mip.
+        for w, h in [(260, 8), (259, 8), (260, 7), (259, 7), (1, 259), (259, 1)]:
+            with self.subTest(width=w, height=h):
+                blocks = bytearray()
+                for by in range((h + 3) // 4):
+                    for bx in range((w + 3) // 4):
+                        color = 0xf800 if (bx + by) % 2 else 0x001f
+                        blocks += struct.pack("<HHI", color, 0, 0)
+                bgra = bytearray()
+                for y in range(h):
+                    for x in range(w):
+                        bgra.extend((0, 0, 255, 255) if (x // 4 + y // 4) % 2 else (255, 0, 0, 255))
+                raw = bgra_uncompressed(w, h)[:128] + bgra
+                enc_out, raw_out = self.dir / "edge.dds", self.dir / "reference.dds"
+                for filename, contents, output in [
+                    ("blocks.dds", dds_legacy(w, h, 1, b"DXT1", blocks), enc_out),
+                    ("pixels.dds", raw, raw_out),
+                ]:
+                    self.assertIn("action 3", self.drive("convert", self.write(filename, contents), output, 0))
+                self.assertEqual(enc_out.read_bytes(), raw_out.read_bytes())
+
     def test_cube_small_and_bc6_are_left_alone(self):
         cube = dds_legacy(64, 64, 1, b"DXT1", os.urandom(chain(8, 64, 64, 1) * 6), caps2=0x200 | 0xFC00)
         self.assertIn("action 0", self.drive("convert", self.write("cube.dds", cube), self.dir / "x", 16))

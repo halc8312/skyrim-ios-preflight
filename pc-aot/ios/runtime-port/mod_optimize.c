@@ -52,7 +52,6 @@ static void legacy_header(unsigned char *h, unsigned format, unsigned w, unsigne
 
 /* Decode level 0 to tightly packed RGBA8 (w*h*4). */
 static unsigned char *decode_rgba(const unsigned char *src, unsigned format, unsigned w, unsigned h) {
-    size_t pw = (w + 3) & ~3u, ph = (h + 3) & ~3u;
     unsigned char *out = malloc((size_t)w * h * 4);
     if (!out) return NULL;
     if (format == SKYRIM_DDS_RGBA8 || format == SKYRIM_DDS_BGRA8 || format == SKYRIM_DDS_BGRX8 || format == SKYRIM_DDS_BGR8) {
@@ -66,14 +65,15 @@ static unsigned char *decode_rgba(const unsigned char *src, unsigned format, uns
         }
         return out;
     }
-    unsigned char *pad = malloc(pw * ph * 4);
-    if (!pad) { free(out); return NULL; }
     size_t block = skyrim_dds_level_bytes(format, 4, 4);
     const unsigned char *b = src;
-    for (size_t by = 0; by < ph; by += 4)
-        for (size_t bx = 0; bx < pw; bx += 4, b += block) {
-            unsigned char *dst = pad + (by * pw + bx) * 4;
-            int pitch = (int)(pw * 4);
+    for (unsigned by = 0; by < h; by += 4)
+        for (unsigned bx = 0; bx < w; bx += 4, b += block) {
+            unsigned char *row = out + ((size_t)by * w + bx) * 4;
+            uint32_t edge[16];
+            int clipped = w - bx < 4 || h - by < 4;
+            unsigned char *dst = clipped ? (unsigned char *)edge : row;
+            int pitch = clipped ? 16 : (int)(w * 4);
             if (format == SKYRIM_DDS_BC1) bcdec_bc1(b, dst, pitch);
             else if (format == SKYRIM_DDS_BC2) bcdec_bc2(b, dst, pitch);
             else if (format == SKYRIM_DDS_BC3) bcdec_bc3(b, dst, pitch);
@@ -90,9 +90,13 @@ static unsigned char *decode_rgba(const unsigned char *src, unsigned format, uns
                     d[2] = (unsigned char)lround((nz * 0.5 + 0.5) * 255); d[3] = 255;
                 }
             }
+            /* The codec always writes four complete rows, even for a 1x1 mip. */
+            if (clipped) {
+                unsigned cols = w - bx < 4 ? w - bx : 4;
+                for (unsigned y = 0; y < 4 && y < h - by; ++y)
+                    memcpy(row + (size_t)y * w * 4, dst + y * 16, cols * 4);
+            }
         }
-    for (size_t y = 0; y < h; ++y) memcpy(out + y * w * 4, pad + y * pw * 4, (size_t)w * 4);
-    free(pad);
     return out;
 }
 

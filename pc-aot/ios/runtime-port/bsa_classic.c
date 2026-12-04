@@ -31,9 +31,13 @@ static int pread_all(int fd, void *buf, size_t n, off_t at) {
 }
 
 static int valid_name_component(const uint8_t *name, size_t n) {
+    static const uint8_t reserved[256] = {
+        ['"'] = 1, ['*'] = 1, ['/'] = 1, [':'] = 1, ['<'] = 1,
+        ['>'] = 1, ['?'] = 1, ['\\'] = 1, ['|'] = 1, [0x7f] = 1
+    };
     if (!n || name[n - 1] == '.' || name[n - 1] == ' ') return 0;
     for (size_t i = 0; i < n; ++i)
-        if (name[i] < 0x20 || name[i] == 0x7f || strchr("/\\" ":*?\"<>|", name[i])) return 0;
+        if (name[i] < 0x20 || reserved[name[i]]) return 0;
     return 1;
 }
 
@@ -89,31 +93,37 @@ static int open_archive(int fd, size_t metadata_limit, SkyrimBsa **out) {
         if (pos >= table_len) { free(t); skyrim_bsa_close(a); return -4; }
         const size_t len = t[pos++];
         if (len == 0 || pos + len > table_len) { free(t); skyrim_bsa_close(a); return -4; }
-        const uint8_t *folder = t + pos;
+        uint8_t *folder = t + pos;
         /* A folder named "." is how real archives (for example SkyUI.bsa) store root-level files. It adds
          * no path part; ".." and every other name ending in a dot stay rejected. */
         const int root = len == 2 && folder[0] == '.';
         if (folder[len - 1] || (!root && !valid_folder_name(folder, len - 1))) {
             free(t); skyrim_bsa_close(a); return -4;
         }
-        const size_t prefix = root ? 1 : len;
+        /* The table is private to this open. Normalize the shared directory
+         * once, including its trailing separator, then copy it per member. */
+        const size_t prefix = root || len == 1 ? 0 : len;
+        if (prefix) {
+            for (size_t q = 0; q + 1 < prefix; ++q)
+                folder[q] = folder[q] == '\\' ? '/' : (uint8_t)tolower(folder[q]);
+            folder[prefix - 1] = '/';
+        }
         pos += len;
         for (uint32_t i = 0; i < count; ++i) {
             if (k >= nfiles || pos + 16 > table_len) { free(t); skyrim_bsa_close(a); return -4; }
             const uint8_t *rec = t + pos;
             pos += 16;
-            size_t flen = 0;
-            while (name_at + flen < file_names && names[name_at + flen]) ++flen;
-            if (name_at + flen >= file_names || !valid_name_component(names + name_at, flen)) {
+            const uint8_t *leaf = names + name_at;
+            const uint8_t *end = memchr(leaf, 0, file_names - name_at);
+            if (!end || !valid_name_component(leaf, (size_t)(end - leaf))) {
                 free(t); skyrim_bsa_close(a); return -4;
             }
-            char *name = malloc(len + flen + 2);
+            size_t flen = (size_t)(end - leaf);
+            char *name = malloc(prefix + flen + 1);
             if (!name) { free(t); skyrim_bsa_close(a); return -1; }
-            size_t w = 0;
-            for (size_t q = 0; q + 1 < prefix; ++q) name[w++] = folder[q] == '\\' ? '/' : (char)tolower(folder[q]);
-            if (prefix > 1) name[w++] = '/';
-            for (size_t q = 0; q < flen; ++q) name[w++] = (char)tolower(names[name_at + q]);
-            name[w] = 0;
+            memcpy(name, folder, prefix);
+            for (size_t q = 0; q < flen; ++q) name[prefix + q] = (char)tolower(leaf[q]);
+            name[prefix + flen] = 0;
             name_at += flen + 1;
             a->e[k].name = name;
             a->e[k].size = le32(rec + 8);
