@@ -102,7 +102,12 @@ static void skip_field(Cursor *c) {
     take(c, NULL, length);
 }
 
-static int skip_header(Cursor *file) {
+typedef struct {
+    char race[64];
+    unsigned sex;
+} SaveAppearanceTarget;
+
+static int read_header(Cursor *file, SaveAppearanceTarget *target) {
     unsigned char magic[13] = {0};
     take(file, magic, sizeof magic);
     if (file->error) return file->error;
@@ -116,8 +121,24 @@ static int skip_header(Cursor *file) {
     take(&head, NULL, 4);
     skip_field(&head);
     take(&head, NULL, 4);
-    for (int i = 0; i < 3; ++i) skip_field(&head);
-    take(&head, NULL, 18);
+    skip_field(&head); /* location */
+    skip_field(&head); /* game date */
+    size_t race_bytes = number(&head, 2);
+    if (race_bytes && race_bytes < sizeof target->race) {
+        take(&head, target->race, race_bytes);
+        for (size_t i = 0; i < race_bytes; ++i) {
+            unsigned char c = (unsigned char)target->race[i];
+            if (!(('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z') ||
+                  ('0' <= c && c <= '9') || c == '_')) {
+                target->race[0] = 0;
+                break;
+            }
+        }
+    } else {
+        take(&head, NULL, race_bytes);
+    }
+    target->sex = number(&head, 2);
+    take(&head, NULL, 16);
     uint32_t width = number(&head, 4);
     uint32_t height = number(&head, 4);
     int error = finished(&head);
@@ -320,7 +341,7 @@ static bool same_snapshot(const struct stat *a, const struct stat *b) {
            am.tv_sec == bm.tv_sec && am.tv_nsec == bm.tv_nsec && ac.tv_sec == bc.tv_sec && ac.tv_nsec == bc.tv_nsec;
 }
 
-int skyrim_ece_slot_from_save(int fd, char *output, size_t capacity, size_t *length) {
+static int export_slot(int fd, char *output, size_t capacity, size_t *length, bool tag_target) {
     if (!output || !length) return EINVAL;
     struct stat before, after;
     if (fstat(fd, &before)) return errno;
@@ -330,7 +351,8 @@ int skyrim_ece_slot_from_save(int fd, char *output, size_t capacity, size_t *len
     Cursor file = {.file=&source, .end=source.size};
     PlayerChange change = {0};
     uint32_t words[MORPHS];
-    int error = skip_header(&file);
+    SaveAppearanceTarget target = {0};
+    int error = read_header(&file, &target);
     if (!error) error = locate_player(&file, &change);
     if (!error) error = player_values(change, words);
     if (fstat(fd, &after)) return errno;
@@ -340,6 +362,17 @@ int skyrim_ece_slot_from_save(int fd, char *output, size_t capacity, size_t *len
     char slot[SKYRIM_ECE_SAVE_SLOT_CAPACITY];
     memcpy(slot, header, sizeof header);
     size_t used = sizeof header - 1;
+    if (tag_target) {
+        int n = snprintf(slot + used, sizeof slot - used, "# SkyrimIOS race: %s\n",
+                         target.race[0] ? target.race : "unknown");
+        if (n < 0 || (size_t)n >= sizeof slot - used) return EOVERFLOW;
+        used += (size_t)n;
+        if (target.sex <= 1) {
+            n = snprintf(slot + used, sizeof slot - used, "# SkyrimIOS sex: %u\n", target.sex);
+            if (n < 0 || (size_t)n >= sizeof slot - used) return EOVERFLOW;
+            used += (size_t)n;
+        }
+    }
     for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i) {
         uint32_t magnitude = words[i] & 0x7fffffff;
         if (magnitude > 0x3f800000) return ENOTSUP;
@@ -353,4 +386,12 @@ int skyrim_ece_slot_from_save(int fd, char *output, size_t capacity, size_t *len
     memcpy(output, slot, used + 1);
     *length = used;
     return 0;
+}
+
+int skyrim_ece_slot_from_save(int fd, char *output, size_t capacity, size_t *length) {
+    return export_slot(fd, output, capacity, length, false);
+}
+
+int skyrim_ece_editor_slot_from_save(int fd, char *output, size_t capacity, size_t *length) {
+    return export_slot(fd, output, capacity, length, true);
 }

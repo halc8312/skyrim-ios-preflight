@@ -19,6 +19,10 @@ extern "C" {
  * ESTALE: file changed during inspection. I/O failures preserve errno. */
 enum { SKYRIM_ECE_SAVE_SLOT_CAPACITY = 512 };
 int skyrim_ece_slot_from_save(int fd, char *output, size_t capacity, size_t *length);
+/* Include the save header's race editor ID and sex as ECE comment lines for
+ * selecting a preview topology. This describes the saved character only.
+ * Unknown values never authorize previewing or applying a particular head. */
+int skyrim_ece_editor_slot_from_save(int fd, char *output, size_t capacity, size_t *length);
 
 #ifdef __cplusplus
 }

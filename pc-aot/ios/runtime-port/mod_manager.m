@@ -3171,7 +3171,7 @@ static void PublishEditedEceSlot(NSString *pid, NSData *bytes, void (^completion
         int fd = directory < 0 ? -1 : openat(directory, name.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
         char slotBytes[SKYRIM_ECE_SAVE_SLOT_CAPACITY];
         size_t length = 0;
-        int error = fd < 0 ? errno : skyrim_ece_slot_from_save(fd, slotBytes, sizeof slotBytes, &length);
+        int error = fd < 0 ? errno : skyrim_ece_editor_slot_from_save(fd, slotBytes, sizeof slotBytes, &length);
         if (fd >= 0) close(fd);
         if (directory >= 0) close(directory);
         NSData *bytes = error ? nil : [NSData dataWithBytes:slotBytes length:length];

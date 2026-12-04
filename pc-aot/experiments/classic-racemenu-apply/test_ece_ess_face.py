@@ -58,9 +58,9 @@ def entry(payload, *, key=0x400007, typ=9, version=74, flags=0x800, width=1, com
 
 
 def save(changes, *, refs=(7,14), edition=9, form=74, master=b"Skyrim.esm", mod=b"PrivateFixture.esp",
-         table_edit=None, trail=b""):
+         table_edit=None, trail=b"", race=b"NordRace", sex=0):
     hdr = u(edition) + u(12) + text(b"private-authored-character") + u(1)
-    hdr += text(b"private-location") + text(b"1.2.3") + text(b"NordRace") + bytes(18) + u(1) + u(1)
+    hdr += text(b"private-location") + text(b"1.2.3") + text(race) + u(sex, 2) + bytes(16) + u(1) + u(1)
     plugins = bytes((2,)) + text(master) + text(mod)
     prefix = b"TESV_SAVEGAME" + u(len(hdr)) + hdr + bytes(3) + bytes((form,)) + u(len(plugins)) + plugins
     start = len(prefix) + 100

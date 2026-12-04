@@ -42,7 +42,9 @@ int main(int argc, char **argv) {
     int fd = open(argv[1], O_RDONLY | O_NONBLOCK);
     assert(fd >= 0);
     off_t initial = lseek(fd, 3, SEEK_SET);
-    int error = skyrim_ece_slot_from_save(!strcmp(mode, "bad-fd") ? -1 : fd, output + 1, capacity, &length);
+    int error = !strcmp(mode, "editor")
+        ? skyrim_ece_editor_slot_from_save(fd, output + 1, capacity, &length)
+        : skyrim_ece_slot_from_save(!strcmp(mode, "bad-fd") ? -1 : fd, output + 1, capacity, &length);
     assert(lseek(fd, 0, SEEK_CUR) == initial);
     assert(!close(fd));
     printf("%d\n", error);

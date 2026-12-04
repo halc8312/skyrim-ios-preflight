@@ -66,6 +66,24 @@ class NativeSaveSlotTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), data)
             return result
 
+    def test_editor_marks_origin_without_leaking_names_or_guessing_a_head(self):
+        for race, sex, expected in [
+            (b"NordRace", 1, b"NordRace"), (b"ygNord", 0, b"ygNord"),
+            (b"KhajiitRace", 0xffff, b"KhajiitRace"), (b"", 0, b"unknown"),
+            (b"x" * 64, 0, b"unknown"), (b"NordRace\n# SkyrimIOS sex: 1", 0, b"unknown"),
+            (b"NordRace\x00other", 1, b"unknown")
+        ]:
+            data = fixture.save([fixture.entry(fixture.face())], race=race, sex=sex)
+            error, edited = self.authored(data, mode="editor")
+            self.assertEqual(error, 0)
+            origin = b"# SkyrimIOS race: " + expected + b"\n"
+            if sex in (0, 1):
+                origin += b"# SkyrimIOS sex: %d\n" % sex
+            self.assertIn(origin, edited)
+            self.assertEqual(edited.replace(origin, b"", 1), self.authored(data)[1])
+            self.assertNotIn(b"private-", edited)
+            self.assertEqual(self.authored(data, mode="editor", capacity=len(edited)), (errno.ENOSPC, b""))
+
     def test_ref_modes_codecs_optional_fields_and_page_boundaries(self):
         flags = oracle.KNOWN_FLAGS
         for width in (1, 2, 4):
