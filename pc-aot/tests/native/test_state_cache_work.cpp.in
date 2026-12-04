@@ -97,7 +97,14 @@ class DxvkStateCache {
     std::unordered_multimap<DxvkStateCacheKey,size_t,DxvkHash,DxvkEq> m_entryMap;
     std::unordered_multimap<DxvkShaderKey,DxvkStateCacheKey,DxvkHash,DxvkEq> m_pipelineMap;
     std::unordered_map<DxvkShaderKey,Rc<DxvkShader>,DxvkHash,DxvkEq> m_shaderMap;
-    std::queue<WorkerItem> m_workerQueue;
+    struct WorkerQueue : std::queue<WorkerItem> {
+        int failAfter = -1;
+        void push(const WorkerItem& item) {
+            if (failAfter == 0) { failAfter = -1; throw std::bad_alloc(); }
+            if (failAfter > 0) --failAfter;
+            std::queue<WorkerItem>::push(item);
+        }
+    } m_workerQueue;
     std::atomic<bool> m_stopThreads{false};
     std::atomic<unsigned> m_workerBusy{1};
     size_t numShaderTuples = 0;
@@ -126,6 +133,8 @@ public:
     size_t jobs() { std::lock_guard<dxvk::mutex> lock(m_workerLock);return m_workerQueue.size(); }
     size_t entries() const { assert(m_entryMap.size()==m_entries.size());return m_entries.size(); }
     size_t mappings() const { return m_pipelineMap.size(); }
+    size_t shaderRefs() const { return m_shaderMap.size(); }
+    void failQueueAfter(int n) { m_workerQueue.failAfter = n; }
     size_t tuples() const { return numShaderTuples; }
     void drain() {
         for(;;){WorkerItem item;
@@ -162,6 +171,7 @@ static void run(unsigned variants,bool concurrent,bool reverse) {
         }
     }
     assert(cache.entries()==6*variants);
+    const size_t loadedMappings = cache.mappings();
     assert(cache.tuples()==(PATCHED?6u:0u));
     cache.registerShader(new DxvkShader(g_nullShaderKey));assert(cache.jobs()==0);
     // No key is complete with only the shared VS, and a worker drain is empty.
@@ -176,7 +186,7 @@ static void run(unsigned variants,bool concurrent,bool reverse) {
     cache.drain();assert(manager.ledger.results==expected);assert(manager.ledger.failures==failures);
     assert(manager.ledger.attempts==6*variants*(PATCHED?1:variants));
     if(variants==16&&!reverse&&!concurrent)
-        printf("variants=%u entries=%zu mappings=%zu jobs=%zu visits=%zu unique=%zu\n",variants,cache.entries(),cache.mappings(),jobs,manager.ledger.attempts,expected.size());
+        printf("variants=%u entries=%zu mappings=%zu jobs=%zu visits=%zu unique=%zu\n",variants,cache.entries(),loadedMappings,jobs,manager.ledger.attempts,expected.size());
 }
 
 #if PATCHED
@@ -202,6 +212,8 @@ static void prefetchControls() {
         clockNs=100;clockCalls=0;
         cache.registerShader(new DxvkShader(g_nullShaderKey));
         assert(clockCalls==0&&cache.jobs()==0);
+        cache.registerShader(new DxvkShader(key(4,999)));
+        assert(clockCalls==0&&cache.jobs()==0&&cache.shaderRefs()==0);
         cache.registerShader(new DxvkShader(graphics.vs));
         assert(clockCalls==1&&cache.jobs()==0); // Missing final prerequisite.
         cache.registerShader(new DxvkShader(graphics.vs));
@@ -211,24 +223,24 @@ static void prefetchControls() {
         cache.registerShader(new DxvkShader(graphics.fs));
         assert(clockCalls==3&&cache.jobs()==1);
         cache.registerShader(new DxvkShader(graphics.fs));
-        assert(clockCalls==4&&cache.jobs()==2); // Existing duplicate wakeup preserved.
+        assert(clockCalls==3&&cache.jobs()==1);
         clockNs=1500;
         cache.registerShader(new DxvkShader(compute.cs));
-        assert(clockCalls==6&&cache.jobs()==3);
+        assert(clockCalls==5&&cache.jobs()==2&&cache.mappings()==0);
         manager.ledger.onCompile=[&] {
             const auto current=skyrim_perf_prefetch_get();
             { SkyrimPerfPrefetchScope nested({7,8,9});assert(same(skyrim_perf_prefetch_get(),{7,8,9})); }
             assert(same(skyrim_perf_prefetch_get(),current));
             if(manager.ledger.attempts==3)clockNs=3000;
-            if(manager.ledger.attempts==6)clockNs=4000;
-            if(manager.ledger.attempts==8)cache.stop();
+            if(manager.ledger.attempts==5)cache.stop();
         };
         clockNs=2000;
         cache.workerFunc(); // Actual loop, actual compilePipelines for all variants.
-        assert(clockCalls==9&&manager.ledger.prefetch.size()==8);
+        assert(clockCalls==7&&manager.ledger.prefetch.size()==5);
         for(unsigned n=0;n<3;++n)assert(same(manager.ledger.prefetch[n],{1000,1010,2000}));
-        for(unsigned n=3;n<6;++n)assert(same(manager.ledger.prefetch[n],{0,1020,3000}));
-        for(unsigned n=6;n<8;++n)assert(same(manager.ledger.prefetch[n],{1500,1510,4000}));
+        for(unsigned n=3;n<5;++n)assert(same(manager.ledger.prefetch[n],{1500,1510,3000}));
+        cache.registerShader(new DxvkShader(graphics.vs));
+        assert(cache.jobs()==0&&clockCalls==7);
         assert(same(skyrim_perf_prefetch_get(),outer));
     }
     {
@@ -273,6 +285,66 @@ static void prefetchControls() {
         assert(caught&&same(skyrim_perf_prefetch_get(),outer));
     }
     {
+        // Re-created D3D shader objects still identify the same shader code.
+        // A burst must leave just one work item for all 128 cached states.
+        DxvkPipelineManager manager; DxvkRenderPassPool passes; DxvkStateCache cache(manager,passes);
+        DxvkStateCacheKey k; k.vs=key(0,135); k.fs=key(4,136);
+        for(unsigned i=0;i<128;++i)cache.load({k,{i},{0},{i%8}});
+        std::vector<std::thread> registrations;
+        for(unsigned i=0;i<8;++i)registrations.emplace_back([&] {
+            for(unsigned j=0;j<8;++j) {
+                cache.registerShader(new DxvkShader(k.vs));
+                cache.registerShader(new DxvkShader(k.fs));
+            }
+        });
+        for(auto& t:registrations)t.join();
+        assert(cache.jobs()==1&&cache.mappings()==0);
+        cache.drain();
+        assert(manager.ledger.attempts==128&&manager.ledger.results.size()==128);
+    }
+    {
+        // A mid-batch allocation failure must not retire the undone links.
+        DxvkPipelineManager manager; DxvkRenderPassPool passes; DxvkStateCache cache(manager,passes);
+        const auto vs=key(0,141);
+        for(unsigned i=0;i<3;++i) {
+            DxvkStateCacheKey k; k.vs=vs; k.fs=key(4,150+i);
+            cache.load({k,{i},{i},{i}});
+        }
+        for(unsigned i=0;i<3;++i)cache.registerShader(new DxvkShader(key(4,150+i)));
+        cache.failQueueAfter(1);
+        bool failed=false;
+        try { cache.registerShader(new DxvkShader(vs)); } catch(const std::bad_alloc&) { failed=true; }
+        assert(failed&&cache.jobs()==1&&cache.mappings()==2);
+        std::vector<std::thread> retries;
+        for(unsigned i=0;i<8;++i)
+            retries.emplace_back([&]{cache.registerShader(new DxvkShader(vs));});
+        for(auto& t:retries)t.join();
+        assert(cache.jobs()==3&&cache.mappings()==0&&cache.shaderRefs()==4);
+        cache.drain();
+        assert(manager.ledger.attempts==3&&manager.ledger.results.size()==3);
+    }
+    {
+        // A different prerequisite may arrive before retry. Incomplete and
+        // unvisited tuples must still be discoverable in either map order.
+        for(unsigned reverse=0;reverse<2;++reverse) {
+            DxvkPipelineManager manager; DxvkRenderPassPool passes; DxvkStateCache cache(manager,passes);
+            DxvkStateCacheKey a; a.vs=key(0,145); a.fs=key(4,146);
+            auto b=a; b.fs=key(4,147);
+            cache.load({reverse?b:a,{0},{0},{0}});
+            cache.load({reverse?a:b,{1},{1},{1}});
+            cache.registerShader(new DxvkShader(a.fs));
+            cache.failQueueAfter(0);
+            bool failed=false;
+            try { cache.registerShader(new DxvkShader(a.vs)); } catch(const std::bad_alloc&) { failed=true; }
+            assert(failed&&cache.jobs()==0&&cache.shaderRefs()==1);
+            cache.registerShader(new DxvkShader(b.fs));
+            cache.registerShader(new DxvkShader(a.vs));
+            assert(cache.jobs()==2&&cache.mappings()==0);
+            cache.drain();
+            assert(manager.ledger.attempts==2&&manager.ledger.results.size()==2);
+        }
+    }
+    {
         // Independent worker threads share neither the active job nor the
         // previous TLS value. The get/set implementation is production C.
         std::vector<std::thread> workers;
@@ -292,11 +364,13 @@ static void prefetchControls() {
         for(auto& t:workers)t.join();
         assert(same(skyrim_perf_prefetch_get(),outer));
     }
-    puts("prefetch_metadata_actual_worker=PASS cases=7");
+    puts("prefetch_metadata_and_registration_retry=PASS");
 }
 #endif
 }
 int main(int argc,char** argv){
+    const dxvk::DxvkShaderKey absent;
+    assert(absent.type()==0 && absent.sha1()==dxvk::Sha1Hash::compute("",0));
 #if PATCHED
     if(argc==2&&std::string(argv[1])=="prefetch"){dxvk::prefetchControls();return 0;}
 #else

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+import runpy
 import struct
 import subprocess
 import tempfile
@@ -16,6 +17,7 @@ SHADERS = {
 }
 HEADER_SHA = "a9260448c77533ed0e4feef8588323f52310dd733acdc91ffc7fe8347637f9eb"
 CPP_SHA = "6209390b259de9d926d3c8d64d7aee1ef38a55006c105acc34a05df76456865c"
+IOS_CPP_SHA = "f32cb72199ce8c30f33b7cd946e2f7716e864d8a7aa0f74ee985bdd0d0ef692a"
 UPSTREAM = "DxvkSwapchainBlitter"
 TRIAL = "SkyrimGradeTrialBlitter"
 
@@ -47,8 +49,21 @@ def select_shader_modules(cpp):
     return cpp
 
 
+def ios_present_source(dxvk):
+    # Exercise the same normal adapter against the unchanged DXVK reference binary.
+    # An iOS build may already have staged this source before enabling the grade.
+    name = "src/dxvk/dxvk_swapchain_blitter.cpp"
+    source = (dxvk / name).read_text(encoding="utf-8")
+    if hashlib.sha256(source.encode()).hexdigest() == CPP_SHA:
+        adapt = runpy.run_path(str(HERE.parents[1] / "ios/dependencies/prepare_dxvk.py"))["adapt"]
+        source = adapt(name, source)
+    if hashlib.sha256(source.encode()).hexdigest() != IOS_CPP_SHA:
+        raise ValueError("Unexpected version of the iOS presentation adapter")
+    return source
+
+
 def staged_host(dxvk):
-    cpp = pinned(dxvk / "src/dxvk/dxvk_swapchain_blitter.cpp", CPP_SHA)
+    cpp = ios_present_source(dxvk)
     cpp = once(cpp, '#include "dxvk_swapchain_blitter.h"', '#include "dxvk_swapchain_blitter.h"\n#include <cstdlib>')
     setup = f"void {UPSTREAM}::createShaders() {{"
     cpp = once(cpp, setup, setup + '\n    const char* value = std::getenv("SKYRIM_TRIAL_PRESENT_GRADE");'
@@ -59,12 +74,13 @@ def staged_host(dxvk):
 def test_class(dxvk):
     base = dxvk / "src/dxvk"
     header = pinned(base / "dxvk_swapchain_blitter.h", HEADER_SHA)
-    cpp = pinned(base / "dxvk_swapchain_blitter.cpp", CPP_SHA)
-    # Share the pinned Gamma type. All original descriptor/layout/draw/resolve code stays the same.
+    cpp = ios_present_source(dxvk)
+    # Both classes use the original Gamma ABI and presentation shaders when the grade is off.
     header = once(header, "  /**\n   * \\brief Gamma control point\n   */\n  struct DxvkGammaCp {\n    uint16_t r, g, b, a;\n  };", "")
     header = once(header, '#include "../dxvk/dxvk_device.h"', '#include "dxvk_swapchain_blitter.h"')
     header = header.replace(UPSTREAM, TRIAL)
     header = once(header, f"{TRIAL}(const Rc<DxvkDevice>& device);", f"{TRIAL}(const Rc<DxvkDevice>& device, bool grade);")
+    header = once(header, "  private:", "    bool gammaPendingForTest() const { return m_gammaDirty; }\n\n  private:")
     header = once(header, "void createShaders();", "void createShaders(bool grade);")
     cpp = cpp.replace(UPSTREAM, TRIAL)
     cpp = once(cpp, '#include "dxvk_swapchain_blitter.h"', '#include "grade_trial_blitter.h"')

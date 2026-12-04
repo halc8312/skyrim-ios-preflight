@@ -191,8 +191,8 @@ class DisplayTimingTests(unittest.TestCase):
 
 # Keep the pinned DXVK adapter and its water observer in the full cache key
 # until a separate compatibility review.
-# The keyboard adapter used to enter character editing is part of prepare_runtime.py.
-BASELINE_REUSE_IDENTITY = '32685621c61d4bbd9bde126c37668e184acd1e34d6f2cf7aa647f337aec7358c'
+# The fixed-function shader emitter and attachment policies changed together.
+BASELINE_REUSE_IDENTITY = '834385a8ae4ff620ea730e1e02c30c8a66963a2405998a6975aebfd19de25317'
 
 if __name__ == '__main__':
     unittest.main()

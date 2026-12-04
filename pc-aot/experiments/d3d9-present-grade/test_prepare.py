@@ -20,7 +20,7 @@ class PresentationSourceTest(unittest.TestCase):
         cls.dxvk = Path(src).resolve()
         cls.grade = (prepare.HERE / "warm_grade.glsl").read_text(encoding="utf-8")
 
-    def test_presentation_state_drawing_and_msaa_resolve_exactly_match_original_methods(self):
+    def test_presentation_state_and_msaa_resolve_match_original(self):
         _, trial = prepare.test_class(self.dxvk)
         host = prepare.staged_host(self.dxvk)
         original = prepare.pinned(self.dxvk / "src/dxvk/dxvk_swapchain_blitter.cpp", prepare.CPP_SHA)
@@ -29,9 +29,18 @@ class PresentationSourceTest(unittest.TestCase):
             start = code.index("  void " + prepare.UPSTREAM + "::" + signature)
             end = code.index("\n  }", start) + len("\n  }")
             return code[start:end]
-        for name in ("presentImage(", "draw(", "resolve(", "createResolveImage(", "updateGammaTexture("):
+        for name in ("presentImage(", "resolve(", "createResolveImage(", "updateGammaTexture("):
             self.assertEqual(method(original, name), method(corrected, name))
             self.assertEqual(method(original, name), method(host, name))
+        draw = method(corrected, "draw(")
+        self.assertEqual(draw, method(host, "draw("))
+        # Only sample-count specialization may change after the existing draw setup.
+        marker = "ctx->pushConstants(0, sizeof(args), &args);"
+        self.assertIn(marker, draw)
+        self.assertEqual(draw.split(marker)[0], method(original, "draw(").split(marker)[0])
+        for shader in prepare.SHADERS:
+            src = (self.dxvk / "src/dxvk/shaders" / (shader + ".frag")).read_text()
+            self.assertEqual("constant_id = 1225" in src, shader.endswith(("_ms", "_ms_amd")), shader)
         self.assertEqual(corrected.count("grade ? SpirvCodeBuffer"), len(prepare.SHADERS))
         self.assertEqual(host.count("std::getenv("), 1)
         self.assertIn('std::getenv("SKYRIM_TRIAL_PRESENT_GRADE")', method(host, "createShaders("))

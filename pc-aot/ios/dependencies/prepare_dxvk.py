@@ -10,9 +10,14 @@ import hashlib
 from pathlib import Path
 
 EXPECTED = {
+    'src/dxvk/dxvk_renderpass.h': '51cf4bcac0c1245fe91b7dfbb2ba437a0340309953cfa80e8c28e08917b1772e',
+    'src/dxvk/dxvk_renderpass.cpp': '54770005a1c6023ff10281b4d0baf555301dc680a8c1cd9ae19af96b147b608c',
+    'src/d3d9/d3d9_fixed_function.h': '5dbe3df16ded443794124dbb99c46e4c44aebdf67ec9c8f4b7b1d0a186777ba3',
+    'src/d3d9/d3d9_fixed_function.cpp': 'e9d41dcac29b3353fc870d431319c8f839d186fef2e6bbc64fc94794507ccf6d',
     'src/d3d9/d3d9_multithread.h': '78c954cad28730b7be132a6b4034ad1b4aecf38d8c26f507630527b7bbeffc04',
     'src/d3d9/d3d9_device.h': '56b14e8a8303c13ea85a55f5cd3ddd0e35e310cb96d2d4c4e4ea5078e9fd1728',
     'src/d3d9/d3d9_swapchain.cpp': '04caf3a5097461d5b2fd6e82bb12749f74ccca8f617ca2ac1b5466a365c61f29',
+    'src/dxvk/dxvk_swapchain_blitter.cpp': '6209390b259de9d926d3c8d64d7aee1ef38a55006c105acc34a05df76456865c',
     'src/d3d9/d3d9_device.cpp': 'ae0e2e6c24cd0fc0ffef265ddeefaec8355d8950deb2d7f64c16175f7c03bca2',
     'src/vulkan/vulkan_presenter.cpp': 'fc91ecc01c03ce46620843acc18450d2a99e152467c778a1b3ab5e444ca51663',
     'src/dxvk/dxvk_cmdlist.cpp': 'a4150f38f9c6139d4a4066c4a335f87880ba62bda6aaa2a2bd38d7b16c6f8e19',
@@ -34,6 +39,7 @@ EXPECTED = {
     "src/dxvk/dxvk_memory.h": "4aeee77488305734c8b559ec6c53309b048f47b197ad4532b36b5a7e3ccb57e4",
     "src/dxvk/dxvk_state_cache.cpp": "5b0942b71353c1731710f40a6f9573c8371c4cad65c661598aef06771b87026d",
     "src/dxvk/dxvk_state_cache.h": "2b9ba65a9e5d3e349085edea4bed794f0fcc3092e08ea75adb74a21148402a18",
+    "src/dxvk/dxvk_shader_key.cpp": "5d639d96e2a247154824c16c9bc41ddcd811e91c2128f79619d279804f40d782",
     "src/dxvk/dxvk_graphics.cpp": "dc35eb99f52d3dc4ea3e033fbe55c4a06faae8201c3424bf552aefcbc4e509ca",
     "src/dxvk/dxvk_compute.cpp": "2515fefb8ae4acee0fe9ba6fd3a36eda8664fa9bcbb15784a83b39763c26ee0e",
     "src/dxvk/dxvk_graphics.h": "f2fb63084bd9757262c641c6e4e20a4a5ff223edacc4ef23eae2d486725ddf88",
@@ -183,14 +189,49 @@ def adapt_worker_header(text: str) -> str:
 
 def adapt_workers(text: str) -> str:
     text = '#include "device_policy.h"\n' + text
-    text = once(text, '    m_shaderMap.insert({ key, shader });', '''    const bool iosInserted = m_shaderMap.insert({ key, shader }).second;
-    // While entryLock is held, a newly inserted final prerequisite makes all
-    // its now-complete tuples eligible. Capture once before any worker-lock
-    // wait; duplicate registrations cannot reconstruct the original time.
-    const uint64_t iosReadyNs = iosInserted ? skyrim_perf_now_ns() : 0;''')
-    text = once(text, '      m_workerQueue.push(item);', '''      item.iosPrefetch.ready_ns = iosReadyNs;
-      item.iosPrefetch.queued_ns = skyrim_perf_now_ns();
-      m_workerQueue.push(item);''')
+    # All replay links are installed from the on-disk recipes before workers
+    # start. New draw states go to the writer for the next launch only.
+    registration = text.index('    m_shaderMap.insert({ key, shader });')
+    registration_end = text.index('\n  }\n', registration)
+    text = text[:registration] + '''    auto pipelines = m_pipelineMap.equal_range(key);
+    if (pipelines.first == pipelines.second)
+      return;
+
+    const auto inserted = m_shaderMap.try_emplace(key, shader);
+    const uint64_t readyNs = skyrim_perf_now_ns();
+    std::unique_lock<dxvk::mutex> workerLock;
+    try {
+      for (auto p = pipelines.first; p != pipelines.second; ) {
+        const auto& stages = p->second;
+        WorkerItem item;
+        if (!getShaderByKey(stages.vs,  item.gp.vs)
+         || !getShaderByKey(stages.tcs, item.gp.tcs)
+         || !getShaderByKey(stages.tes, item.gp.tes)
+         || !getShaderByKey(stages.gs,  item.gp.gs)
+         || !getShaderByKey(stages.fs,  item.gp.fs)
+         || !getShaderByKey(stages.cs,  item.cp.cs)) {
+          ++p;
+          continue;
+        }
+        if (!workerLock) {
+          workerLock = std::unique_lock<dxvk::mutex>(m_workerLock);
+          // Accepted jobs become visible on unlock even if a later push fails.
+          m_workerCond.notify_all();
+        }
+        item.iosPrefetch.ready_ns = readyNs;
+        item.iosPrefetch.queued_ns = skyrim_perf_now_ns();
+        m_workerQueue.push(item);
+        p = m_pipelineMap.erase(p);
+      }
+    } catch (...) {
+      // Keep outstanding links and roll back this prerequisite. Another
+      // registering stage cannot dispatch the same tuple before our retry.
+      if (inserted.second)
+        m_shaderMap.erase(inserted.first);
+      throw;
+    }
+    // Only incomplete tuples remain; their missing stages have wakeup links.
+    m_pipelineMap.erase(key);''' + text[registration_end:]
     text = once(text, '''        item = m_workerQueue.front();
         m_workerQueue.pop();''', '''        item = m_workerQueue.front();
         item.iosPrefetch.worker_ns = skyrim_perf_now_ns();
@@ -821,8 +862,158 @@ def observe_water_draw(name: str, text: str) -> str:
     return text
 
 
+def batch_texture_binds(name: str, text: str) -> str:
+    if name.endswith('d3d9_device.h'):
+        return once(text, 'void BindTexture(DWORD SamplerSampler);', 'auto MakeTextureBind(DWORD sampler);')
+    text = once(text, 'void D3D9DeviceEx::BindTexture(DWORD StateSampler)',
+                      'auto D3D9DeviceEx::MakeTextureBind(DWORD StateSampler)')
+    text = once(text, '''    EmitCs([
+      cSlot = slot,
+      cImageView = commonTex->GetSampleView(srgb)
+    ](DxvkContext* ctx) {
+      ctx->bindResourceView(cSlot, cImageView, nullptr);
+    });''', '''    return [
+      cSlot = slot,
+      cImageView = commonTex->GetSampleView(srgb)
+    ](DxvkContext* ctx) {
+      ctx->bindResourceView(cSlot, cImageView, nullptr);
+    };''')
+    # Only batch within one UndirtyTextures call. Both views are retained at
+    # enqueue time; inactive-slot unbinds and subsequent draws remain ordered.
+    return once(text, '''    for (uint32_t i : bit::BitMask(activeMask))
+      BindTexture(i);''', '''    bit::BitMask slots(activeMask);
+    for (auto it = slots.begin(); it != slots.end();) {
+      auto first = MakeTextureBind(*it++);
+      if (it == slots.end()) {
+        EmitCs(std::move(first));
+        break;
+      }
+      auto second = MakeTextureBind(*it++);
+      EmitCs([first = std::move(first), second = std::move(second)](DxvkContext* ctx) {
+        first(ctx);
+        second(ctx);
+      });
+    }''')
+
+
+def adapt_draw_streams(name: str, text: str) -> str:
+    # Pool is fixed at creation. NeedsUpload() still has to be rechecked on
+    # every draw for bound non-default buffers: Lock/Unlock can dirty them.
+    if name.endswith('d3d9_device.h'):
+        member = '    uint32_t                        m_instancedData = 0;'
+        return once(text, member, member + '\n    uint32_t                        m_uploadEligibleStreams = 0;')
+    text = once(text, '    if (needsUpdate)\n      vbo.vertexBuffer = buffer;', '''    if (needsUpdate) {
+      vbo.vertexBuffer = buffer;
+      const uint32_t bit = 1u << StreamNumber;
+      if (buffer && buffer->GetCommonBuffer()->Desc()->Pool != D3DPOOL_DEFAULT)
+        m_uploadEligibleStreams |= bit;
+      else
+        m_uploadEligibleStreams &= ~bit;
+    }''')
+    # Both UP draw calls unbind stream zero directly, without SetStreamSource.
+    unbind = '    m_state.vertexBuffers[0].vertexBuffer = nullptr;'
+    if text.count(unbind) != 2:
+        raise ValueError('Changed D3D9 UP stream unbinds')
+    text = text.replace(unbind, unbind + '\n    m_uploadEligibleStreams &= ~1u;')
+    return once(text, '''    for (uint32_t i = 0; i < caps::MaxStreams; i++) {
+      auto* vbo = GetCommonBuffer(m_state.vertexBuffers[i].vertexBuffer);
+      if (vbo != nullptr && vbo->NeedsUpload())
+        FlushBuffer(vbo);
+    }''', '''    auto flushUploadStream = [&](uint32_t i) {
+      auto* vbo = GetCommonBuffer(m_state.vertexBuffers[i].vertexBuffer);
+      if (vbo->NeedsUpload())
+        FlushBuffer(vbo);
+    };
+    static_assert(caps::MaxStreams < 32);
+    if (m_uploadEligibleStreams == ((1u << caps::MaxStreams) - 1u)) {
+      for (uint32_t i = 0; i < caps::MaxStreams; i++)
+        flushUploadStream(i);
+    } else {
+      for (uint32_t i : bit::BitMask(m_uploadEligibleStreams))
+        flushUploadStream(i);
+    }''')
+
+
 def adapt(name: str, text: str) -> str:
+    if name.endswith('dxvk_renderpass.h'):
+        return once(text, '  struct DxvkRenderPassOps {', '''  struct DxvkRenderPassOps {
+    // Only set on a standalone, single-view clear/discard pass with no draws.
+    VkImageAspectFlags discardAfterClearPass = 0;''')
+    if name.endswith('dxvk_renderpass.cpp'):
+        text = once(text, '    bool eq = a.barrier.srcStages == b.barrier.srcStages',
+                    '''    bool eq = a.discardAfterClearPass == b.discardAfterClearPass
+           && a.barrier.srcStages == b.barrier.srcStages''')
+        text = once(text, '    std::vector<VkAttachmentDescription> attachments;', '''    auto storeAspect = [&](VkImageAspectFlagBits aspect) {
+      return (ops.discardAfterClearPass & aspect)
+        ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+    };
+    std::vector<VkAttachmentDescription> attachments;''')
+        for field, aspect in [('desc.storeOp          ', 'COLOR'), ('desc.storeOp        ', 'DEPTH'),
+                              ('desc.stencilStoreOp ', 'STENCIL')]:
+            text = once(text, field + '= VK_ATTACHMENT_STORE_OP_STORE;',
+                        field + f'= storeAspect(VK_IMAGE_ASPECT_{aspect}_BIT);')
+        return text
+    if name.endswith('dxvk_swapchain_blitter.cpp'):
+        text = once(text, '#include <dxvk_present_frag.h>', '#include <cstring>\n#include <dxvk_present_frag.h>')
+        text = once(text, '    m_gammaRamp.resize(cpCount);', '''    // An identical request must preserve an upload that is still pending.
+    static_assert(sizeof(DxvkGammaCp) == 4 * sizeof(uint16_t));
+    if (cpCount == m_gammaRamp.size() && (!cpCount ||
+        std::memcmp(m_gammaRamp.data(), cpData, m_gammaRamp.size() * sizeof(DxvkGammaCp)) == 0))
+      return;
+
+    m_gammaRamp.resize(cpCount);''')
+        return once(text, '''    ctx->setSpecConstant(VK_PIPELINE_BIND_POINT_GRAPHICS, 0, srcView->imageInfo().sampleCount);
+    ctx->draw(3, 1, 0, 0);
+    ctx->setSpecConstant(VK_PIPELINE_BIND_POINT_GRAPHICS, 0, 0);''', '''    // Only the multisample resolve shaders declare the sample-count constant.
+    // A scaled MSAA present reaches this draw with an already-resolved view.
+    const uint32_t samples = srcView->imageInfo().sampleCount;
+    ctx->setSpecConstant(VK_PIPELINE_BIND_POINT_GRAPHICS, 0, samples == VK_SAMPLE_COUNT_1_BIT ? 0u : samples);
+    ctx->draw(3, 1, 0, 0);
+    if (samples != VK_SAMPLE_COUNT_1_BIT)
+      ctx->setSpecConstant(VK_PIPELINE_BIND_POINT_GRAPHICS, 0, 0);''')
+    if name.endswith('d3d9_fixed_function.h'):
+        return once(text, '  class D3D9DeviceEx;', '''  // Shared by stage validation and fixed-function shader emission.
+  inline unsigned d3d9TextureOpArgMask(DWORD op) {
+    switch (op) {
+      case D3DTOP_DISABLE:     return 0u;
+      case D3DTOP_SELECTARG1:
+      case D3DTOP_PREMODULATE: return 2u;
+      case D3DTOP_SELECTARG2:  return 4u;
+      case D3DTOP_MULTIPLYADD:
+      case D3DTOP_LERP:        return 7u;
+      default:                 return 6u;
+    }
+  }
+
+  class D3D9DeviceEx;''')
+    if name.endswith('d3d9_fixed_function.cpp'):
+        return once(text, '''        for (uint32_t& arg : args)
+          arg = GetArg(arg);''', '''        const unsigned mask = d3d9TextureOpArgMask(op);
+        for (unsigned index = 0; index < args.size(); ++index) {
+          if (mask & (1u << index))
+            args[index] = GetArg(args[index]);
+        }''')
+    if name.endswith('d3d9_device.cpp'):
+        start = text.index('      // Used args for a given operation.')
+        stop = text.index('      D3D9FFShaderKeyFS key;', start)
+        text = text[:start] + text[stop:].replace('ArgsMask(', 'd3d9TextureOpArgMask(')
+    if name.endswith('dxvk_context.cpp'):
+        # A depth-only discard preserves stencil. A stencil-only discard may
+        # skip its own load, including in a standalone clear/discard pass.
+        text = once(text, '''else if (discardAspects & VK_IMAGE_ASPECT_DEPTH_BIT)
+      depthOp.loadOpS''', '''else if (discardAspects & VK_IMAGE_ASPECT_STENCIL_BIT)
+      depthOp.loadOpS''')
+        text = once(text, '''      // Set up and bind a temporary framebuffer
+      DxvkRenderTargets attachments;
+      DxvkRenderPassOps ops;''', '''      // Set up and bind a temporary framebuffer
+      DxvkRenderTargets attachments;
+      DxvkRenderPassOps ops;
+      if (!is3D)
+        ops.discardAfterClearPass = (discardAspects & ~clearAspects) & imageView->info().aspect;''')
     if name.endswith(('d3d9_multithread.h', 'd3d9_device.h', 'd3d9_swapchain.cpp')):
+        if name.endswith('d3d9_device.h'):
+            text = adapt_draw_streams(name, text)
+            text = batch_texture_binds(name, text)
         import sys
         sys.path.insert(0, str(Path(__file__).parent))
         from d3d9_lock_timing import adapt as observe_device_lock
@@ -843,7 +1034,8 @@ def adapt(name: str, text: str) -> str:
         import sys
         sys.path.insert(0, str(Path(__file__).parent))
         from lifecycle_device import adapt as adapt_lifecycle
-        return observe_water_draw(name, adapt_lifecycle(text))
+        text = adapt_draw_streams(name, observe_water_draw(name, adapt_lifecycle(text)))
+        return batch_texture_binds(name, text)
     if name.endswith(("vulkan_presenter.cpp", "dxvk_cmdlist.cpp", "dxvk_queue.cpp")):
         import sys
         sys.path.insert(0, str(Path(__file__).parent))
@@ -867,6 +1059,12 @@ def adapt(name: str, text: str) -> str:
         return adapt_workers(text)
     if name.endswith("dxvk_state_cache.h"):
         return adapt_worker_header(text)
+    if name.endswith("dxvk_shader_key.cpp"):
+        # Each tuple default-constructs six keys. Preserve the on-disk SHA-1
+        # of an empty byte string without initializing SHA-1 six times.
+        return once(text, 'm_sha1(Sha1Hash::compute(nullptr, 0))', '''m_sha1(Sha1Digest{
+        0xda, 0x39, 0xa3, 0xee, 0x5e, 0x6b, 0x4b, 0x0d, 0x32, 0x55,
+        0xbf, 0xef, 0x95, 0x60, 0x18, 0x90, 0xaf, 0xd8, 0x07, 0x09})''')
     if name.endswith(("dxvk_graphics.h", "dxvk_compute.h")):
         return adapt_pipeline_locking(name, text)
     if name.endswith("dxvk_pipemanager.h"):

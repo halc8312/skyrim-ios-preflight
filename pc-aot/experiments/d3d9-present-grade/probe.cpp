@@ -278,7 +278,7 @@ bool near(uint32_t a, uint32_t b) {
 
 void run_case(Rendering &r, DxvkSwapchainBlitter &original, SkyrimGradeTrialBlitter &off,
               SkyrimGradeTrialBlitter &on, D3DFORMAT format, D3DMULTISAMPLE_TYPE samples, bool scale,
-              bool gamma) {
+              bool gamma, bool crop) {
     constexpr unsigned w = 23, h = 13, dw = 35, dh = 19;
     unsigned width = scale ? dw : w, height = scale ? dh : h;
     Surface source, out;
@@ -293,21 +293,36 @@ void run_case(Rendering &r, DxvkSwapchainBlitter &original, SkyrimGradeTrialBlit
     }
     GameState state(r.device.get());
     r.finish_d3d();
-    // Same-sized test crops with non-zero offsets. Scaling uses the full target.
-    const VkRect2D src = scale ? VkRect2D{{0, 0}, {w, h}} : VkRect2D{{1, 1}, {w - 3, h - 3}};
-    const VkRect2D dst = scale ? VkRect2D{{0, 0}, {width, height}} : VkRect2D{{2, 2}, src.extent};
+    const VkRect2D src = crop ? VkRect2D{{1, 1}, {w - 3, h - 3}} : VkRect2D{{0, 0}, {w, h}};
+    const VkRect2D dst = crop ? VkRect2D{{2, 2}, {width - 3, height - 3}} : VkRect2D{{0, 0}, {width, height}};
     std::array<DxvkGammaCp, 256> lut{};
     for (auto &point : lut)
         point = {0x5555, 0x9999, 0xbbbb, 0xffff};
     const uint32_t points = gamma ? uint32_t(lut.size()) : 0;
     original.setGammaRamp(points, lut.data());
     off.setGammaRamp(points, lut.data());
+    if (gamma) {
+        const bool pending = off.gammaPendingForTest();
+        off.setGammaRamp(points, lut.data());
+        expect(off.gammaPendingForTest() == pending, "duplicate gamma request changed the pending upload");
+    }
     on.setGammaRamp(points, lut.data());
     auto standard = present(r, original, source.get(), src, out.get(), dst);
     auto expected = r.read(out.get());
     r.finish_d3d();
     auto disabled = present(r, off, source.get(), src, out.get(), dst);
     expect(r.read(out.get()) == expected, "disabled pixels differ from the original DXVK binary");
+    expect(!off.gammaPendingForTest(), "completed gamma update is still pending");
+    off.setGammaRamp(points, points ? lut.data() : nullptr);
+    expect(!off.gammaPendingForTest(), "identical gamma data would trigger another upload");
+    if (gamma) {
+        auto changed = lut;
+        changed.back().a ^= 1u;
+        off.setGammaRamp(points, changed.data());
+        expect(off.gammaPendingForTest(), "one changed LUT component was missed");
+        off.setGammaRamp(points, changed.data());
+        expect(off.gammaPendingForTest(), "duplicate gamma request cancelled the pending upload");
+    }
     r.finish_d3d();
     auto enabled = present(r, on, source.get(), src, out.get(), dst);
     auto actual = r.read(out.get());
@@ -335,9 +350,9 @@ void run_case(Rendering &r, DxvkSwapchainBlitter &original, SkyrimGradeTrialBlit
                "unexpected extra draw, render pass, or queue submission");
     expect(r.read(source.get()) == original_source, "source contents changed");
     state.verify(r.device.get());
-    std::printf("samples=%u scale=%u gamma=%u format=%d pixels=%u changed=%u draws=%llu passes=%llu "
+    std::printf("samples=%u scale=%u crop=%u gamma=%u format=%d pixels=%u changed=%u draws=%llu passes=%llu "
                 "submits=%llu\n",
-                unsigned(samples), unsigned(scale), unsigned(gamma), int(format), width * height,
+                unsigned(samples), unsigned(scale), unsigned(crop), unsigned(gamma), int(format), width * height,
                 changed, (unsigned long long)enabled.draws, (unsigned long long)enabled.render_passes,
                 (unsigned long long)enabled.submits);
 }
@@ -458,8 +473,9 @@ int main(int argc, char **argv) {
                                                              nullptr)))
                     continue;
                 for (bool scale : {false, true})
-                    for (bool gamma : {false, true})
-                        run_case(r, original, off, on, format, samples, scale, gamma);
+                    for (bool crop : {false, true})
+                        for (bool gamma : {false, true})
+                            run_case(r, original, off, on, format, samples, scale, gamma, crop);
             }
         if (argc == 2)
             benchmark(r, original, on);

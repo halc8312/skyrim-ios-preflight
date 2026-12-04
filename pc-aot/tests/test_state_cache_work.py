@@ -51,6 +51,13 @@ def fixture(patched):
 
 def compile_fixture(folder, patched):
     path = folder/'fixture.cpp'; path.write_text(fixture(patched))
+    # Compare registration algorithms with the same key implementation.
+    # Both must produce the original digest for absent shader stages.
+    key_name = 'src/dxvk/dxvk_shader_key.cpp'
+    key_text = (SOURCE/key_name).read_text()
+    assert hashlib.sha256(key_text.encode()).hexdigest() == adapter.EXPECTED[key_name]
+    key_path = folder/'dxvk_shader_key.cpp'
+    key_path.write_text(adapter.adapt(key_name, key_text))
     flags = ['-fsanitize=address,undefined','-fno-omit-frame-pointer'] if os.getenv('SKYRIM_TEST_SANITIZERS') == '1' else []
     metrics = folder/'metrics.o'
     # Preserve real TLS and RAII behavior while the authored clock makes queue
@@ -64,7 +71,7 @@ def compile_fixture(folder, patched):
            '-I',str(SOURCE/'src'),'-I',str(SOURCE/'include'),'-I',str(SOURCE/'include/native'),
            '-I',str(ROOT/'ios/runtime-port'),
            '-I',str(SOURCE/'include/native/windows'),'-I',str(SOURCE/'include/native/directx'),
-           '-x','c++',str(path),str(SOURCE/'src/dxvk/dxvk_shader_key.cpp'),
+           '-I',str(SOURCE/'src/dxvk'),'-x','c++',str(path),str(key_path),
            str(SOURCE/'src/util/sha1/sha1_util.cpp'),str(SOURCE/'src/util/sha1/sha1.c'),
            '-x','none',str(metrics),'-o',str(folder/'fixture')]
     r = subprocess.run(cmd,capture_output=True,text=True,timeout=60)
@@ -103,7 +110,7 @@ class StateCacheWorkTests(unittest.TestCase):
             binary = compile_fixture(Path(tmp), True)
             r = subprocess.run([str(binary), 'prefetch'], text=True, capture_output=True, timeout=25)
             self.assertEqual(r.returncode, 0, r.stderr[-7000:])
-            self.assertIn('prefetch_metadata_actual_worker=PASS cases=7', r.stdout)
+            self.assertIn('prefetch_metadata_and_registration_retry=PASS', r.stdout)
 
     def test_complete_state_cache_translation_unit(self):
         # The same platform include/environment contract as the production
