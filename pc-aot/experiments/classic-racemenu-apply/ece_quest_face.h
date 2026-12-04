@@ -40,6 +40,8 @@ typedef struct {
 EceVertexStatus ece_quest_face_read(const char *data, size_t length, EceQuestFace *out);
 EceVertexStatus ece_quest_face_replace_hair(const char *data, size_t length, uint32_t rgb,
                                            char **output, size_t *output_length);
+EceVertexStatus ece_quest_face_replace_body_scaled(const char *data,size_t length,unsigned id,int hundredths,
+                                                  unsigned factor,char **out,size_t *out_size);
 EceVertexStatus ece_quest_face_replace_body(const char *data, size_t length, unsigned id, int hundredths,
                                            char **output, size_t *output_length);
 EceVertexStatus ece_quest_face_replace_named(const char *data, size_t length, unsigned id, int hundredths,

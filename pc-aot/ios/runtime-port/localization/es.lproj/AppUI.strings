@@ -682,8 +682,7 @@
 "Close the journal to apply the hair color." = "Cierra el diario para aplicar el color de pelo.";
 "Open character creation" = "Abrir la creación de personaje";
 "Player height" = "Altura del personaje";
-"Enter 70 to 130. A value of 100 restores normal player scale. Save in a new slot after checking the change." = "Introduce un valor de 70 a 130. El valor 100 restablece la escala normal del personaje. Comprueba el cambio y guarda la partida en otra ranura.";
-"Enter a whole number from 70 to 130." = "Introduce un número entero entre 70 y 130.";
+"Enter %u to %u. A value of 100 restores normal player scale. Save in a new slot after checking the change." = "Introduce un valor de %u a %u. El valor 100 restablece la escala normal del personaje. Comprueba el cambio y guarda la partida en otra ranura.";
 "Continue only if the console input reads exactly %@." = "Continúa solo si la línea de la consola contiene exactamente %@.";
 "Lightweight mode" = "Modo ligero";
 "Light" = "Ligero";
@@ -864,7 +863,7 @@
 "ECE female reference head" = "Cabeza femenina de referencia de ECE";
 "Save a preset copy to keep your vertex edits." = "Guarda una copia del preajuste para conservar los cambios en los vértices.";
 "Vertex preview shown. The offsets are stored in the preset copy." = "Vista previa de vértices aplicada. Los desplazamientos se guardan en la copia del preajuste.";
-"Preview this saved preset’s vertex edits on the female Nord once? Close Settings to see the result. The preview lasts until the game rebuilds the head." = "¿Quieres previsualizar una vez los cambios de vértices de este preajuste guardado en la nórdica? Cierra los ajustes para ver el resultado. La vista previa dura hasta que el juego vuelve a generar la cabeza.";
+"Preview this saved preset’s vertex edits on the current character once? Close Settings to see the result. The preview lasts until the game rebuilds the head." = "¿Quieres previsualizar una vez los cambios de vértices de este preajuste guardado en el personaje actual? Cierra los ajustes para ver el resultado. La vista previa dura hasta que el juego vuelve a generar la cabeza.";
 "Preview vertices" = "Previsualizar vértices";
 "Preview vertices in game · %@" = "Previsualizar vértices en el juego · %@";
 "Apply this preset’s standard settings to your current character?" = "¿Aplicar los ajustes estándar de este preajuste a tu personaje actual?";
@@ -888,7 +887,7 @@
 "Waist size" = "Tamaño de la cintura";
 "Weapon size" = "Tamaño del arma";
 "Body proportions" = "Proporciones del cuerpo";
-"Adjustment from −%d to +%d. Enter 0 for the neutral position." = "Ajuste entre −%d y +%d. Introduce 0 para la posición neutra.";
+"Adjustment from %d to +%d. Enter 0 for the neutral position." = "Ajuste entre %d y +%d. Introduce 0 para la posición neutra.";
 "Close the journal to apply the change." = "Cierra el diario para aplicar el cambio.";
 "Ear point" = "Punta de la oreja";
 "Ear height" = "Altura de las orejas";
@@ -976,3 +975,8 @@
 "Adjust face details, then save a new preset copy." = "Ajusta los detalles faciales y guarda una nueva copia del preajuste.";
 "No supported face details were found in this preset." = "Este preajuste no contiene detalles faciales compatibles.";
 "Open character creation with a supported character. Once ECE loads the face settings, reopen this screen." = "Abre la creación de personaje con un personaje compatible. Cuando ECE cargue sus ajustes faciales, vuelve a esta pantalla.";
+"Body" = "Cuerpo";
+"Arms" = "Brazos";
+"Chest" = "Pecho";
+"Hips" = "Caderas";
+"Weapons" = "Armas";

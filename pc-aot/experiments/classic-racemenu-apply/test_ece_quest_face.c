@@ -11,6 +11,10 @@ int main(void) {
     EceQuestFace parsed;
     assert(ece_quest_face_read(source, strlen(source), &parsed) == ECE_VERTEX_OK);
     assert(parsed.has_hair && !parsed.hair_rgb && parsed.limited_menu);
+    EceQuestFace packed_hair;
+    const char signed_argb[]="version,2,-46,-65536", unsigned_argb[]="version,2,-46,4294901760";
+    assert(ece_quest_face_read(signed_argb,sizeof signed_argb-1,&packed_hair)==ECE_VERTEX_OK && packed_hair.hair_rgb==0xff0000);
+    assert(ece_quest_face_read(unsigned_argb,sizeof unsigned_argb-1,&packed_hair)==ECE_VERTEX_OK && packed_hair.hair_rgb==0xff0000);
     assert(parsed.vertices.offset[1].present && parsed.vertices.vertex_num == 996);
     EceSlotVertices next = parsed.vertices;
     next.offset[1].present = false;
@@ -64,7 +68,7 @@ int main(void) {
     assert(ece_quest_face_replace_vertices(source, strlen(source), &next, &merged, &n) == ECE_VERTEX_MALFORMED);
     assert(!merged && n == 123);
     const char *bad[] = {"version,2,1,", "version,2,800,0,-800,996,-10001,1,-10001,0",
-        "version,2,-46,16777216", "version,2,-46,0,-46,1", "version,2,99998, 0,1,2",
+        "version,2,-46,4294967296", "version,2,-46,-2147483649", "version,2,-46,0,-46,1", "version,2,99998, 0,1,2",
         "version,2,1,2,", "version,2,800,0,-800,996,-10888,4", "version,2,1,NaN",
         "Intro.bik", "Nord,version,2,1,0", "version,20,2,0"};
     for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {

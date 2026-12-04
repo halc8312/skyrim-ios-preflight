@@ -682,8 +682,7 @@
 "Close the journal to apply the hair color." = "أغلق السجل لتطبيق لون الشعر.";
 "Open character creation" = "فتح شاشة إنشاء الشخصية";
 "Player height" = "طول اللاعب";
-"Enter 70 to 130. A value of 100 restores normal player scale. Save in a new slot after checking the change." = "أدخل قيمة من 70 إلى 130. تعيد القيمة 100 طول اللاعب الطبيعي. تحقّق من التغيير ثم احفظ في خانة جديدة.";
-"Enter a whole number from 70 to 130." = "أدخل عددًا صحيحًا بين 70 و130.";
+"Enter %u to %u. A value of 100 restores normal player scale. Save in a new slot after checking the change." = "أدخل قيمة من %u إلى %u. تعيد القيمة 100 طول اللاعب الطبيعي. تحقّق من التغيير ثم احفظ في خانة جديدة.";
 "Continue only if the console input reads exactly %@." = "تابع فقط إذا كان سطر الإدخال في وحدة الأوامر يحتوي على ⁦%@⁩ وحده.";
 "Lightweight mode" = "الوضع الخفيف";
 "Light" = "خفيف";
@@ -864,7 +863,7 @@
 "ECE female reference head" = "نموذج الرأس المرجعي للإناث في ECE";
 "Save a preset copy to keep your vertex edits." = "احفظ نسخة من الإعداد المسبق للاحتفاظ بتعديلات الرؤوس.";
 "Vertex preview shown. The offsets are stored in the preset copy." = "تم تطبيق معاينة النقاط. إزاحات النقاط محفوظة في نسخة الإعداد المسبق.";
-"Preview this saved preset’s vertex edits on the female Nord once? Close Settings to see the result. The preview lasts until the game rebuilds the head." = "هل تريد معاينة تعديلات نقاط هذا الإعداد المحفوظ مرة واحدة على شخصية نورد أنثى؟ أغلق الإعدادات لرؤية النتيجة. تستمر المعاينة حتى تعيد اللعبة إنشاء الرأس.";
+"Preview this saved preset’s vertex edits on the current character once? Close Settings to see the result. The preview lasts until the game rebuilds the head." = "هل تريد معاينة تعديلات نقاط هذا الإعداد المحفوظ مرة واحدة على الشخصية الحالية؟ أغلق الإعدادات لرؤية النتيجة. تستمر المعاينة حتى تعيد اللعبة إنشاء الرأس.";
 "Preview vertices" = "معاينة النقاط";
 "Preview vertices in game · %@" = "معاينة النقاط في اللعبة · %@";
 "Apply this preset’s standard settings to your current character?" = "هل تريد تطبيق الإعدادات القياسية لهذا الإعداد المسبق على شخصيتك الحالية؟";
@@ -888,7 +887,7 @@
 "Waist size" = "مقاس الخصر";
 "Weapon size" = "حجم السلاح";
 "Body proportions" = "أبعاد الجسم";
-"Adjustment from −%d to +%d. Enter 0 for the neutral position." = "أدخل قيمة بين −%d و+%d. تعيد القيمة 0 الوضع الطبيعي.";
+"Adjustment from %d to +%d. Enter 0 for the neutral position." = "أدخل قيمة بين %d و+%d. تعيد القيمة 0 الوضع الطبيعي.";
 "Close the journal to apply the change." = "أغلق سجل المهام لتطبيق التغيير.";
 "Ear point" = "حدّة طرف الأذن";
 "Ear height" = "ارتفاع الأذنين";
@@ -976,3 +975,8 @@
 "Adjust face details, then save a new preset copy." = "اضبط تفاصيل الوجه ثم احفظ نسخة جديدة من الإعداد المسبق.";
 "No supported face details were found in this preset." = "لم يُعثر على تفاصيل وجه مدعومة في هذا الإعداد المسبق.";
 "Open character creation with a supported character. Once ECE loads the face settings, reopen this screen." = "افتح إنشاء الشخصية بشخصية مدعومة. أعد فتح هذه الشاشة بعد أن يحمّل ECE إعدادات الوجه.";
+"Body" = "الجسم";
+"Arms" = "الذراعان";
+"Chest" = "الصدر";
+"Hips" = "الوركان";
+"Weapons" = "الأسلحة";

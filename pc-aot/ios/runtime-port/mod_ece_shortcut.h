@@ -10,6 +10,8 @@ enum SkyrimEceEntry skyrim_ece_shortcut_entry(void);
 bool skyrim_ece_shortcut_press(enum SkyrimEceEntry button);
 /* Percent of the stock player reference scale. Commands are constructed
  * internally; a review can only submit the value it displayed. */
+void skyrim_ece_shortcut_set_slider_scale(unsigned scale);
+unsigned skyrim_ece_shortcut_slider_scale(void);
 bool skyrim_ece_shortcut_height(unsigned percent);
 unsigned skyrim_ece_shortcut_review_height(void);
 bool skyrim_ece_shortcut_confirm_height(unsigned percent);

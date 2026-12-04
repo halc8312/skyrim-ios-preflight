@@ -2,6 +2,7 @@
 #include "funcs_exe.h"
 #include "lift_prelude.h"
 #include <assert.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,7 +99,9 @@ void f_685E20(CPU *c) {
 void f_F531CC(CPU *c) {
     uint32_t sp = c->r[4];
     double value = MF64(sp + 4);
-    assert(loaded_scene && value >= 0.69 && value <= 1.31);
+    double expected=(double)M16(ORIGINAL + SCALE)/100.0;
+    if (!refreshes && expected>1) expected=1; /* LE caps the first-person root. */
+    assert(loaded_scene && fabs(value-expected)<0.00001);
     fpush(c, value);
     c->r[4] += 4;
 }
@@ -215,9 +218,13 @@ int main(void) {
     MF32(HALF_FLOAT) = 0.5f;
     console_scale(false);
     console_scale(true);
+    round_trip(0.4f, 40);
+    round_trip(1.6f, 160);
     round_trip(0.7f, 70);
     round_trip(1.125f, 113);
     round_trip(1.3f, 130);
+    refresh_scene(0.4f, 40);
+    refresh_scene(1.6f, 160);
     refresh_scene(0.7f, 70);
     refresh_scene(1.3f, 130);
     free(MEM);

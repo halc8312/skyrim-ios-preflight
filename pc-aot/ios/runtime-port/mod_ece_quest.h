@@ -20,6 +20,7 @@ bool skyrim_ece_quest_accept_wire(const SkyrimVmScope *, uint32_t race, unsigned
 void skyrim_ece_quest_cancel_edit(void);
 struct CPU;
 bool skyrim_ece_quest_edit_hair(struct CPU *, uint32_t rgb);
+bool skyrim_ece_quest_edit_body_scaled(struct CPU *, unsigned id, int signed_hundredths);
 bool skyrim_ece_quest_edit_body(struct CPU *, unsigned id, int signed_hundredths);
 bool skyrim_ece_quest_edit_vertices(struct CPU *, const EceSlotVertices *);
 bool skyrim_ece_quest_edit_named(struct CPU *, unsigned id, int hundredths);

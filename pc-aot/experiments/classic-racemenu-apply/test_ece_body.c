@@ -19,21 +19,36 @@ static uint8_t ram[LIMIT]; uint8_t *MEM=ram;
 #define GUEST_VA_END LIMIT
 static unsigned long long time_now;
 static SkyrimEceView scope={.enabled=true,.scope={.profile_generation=5}};
-static struct { unsigned body_groups; EceBodyConfig *body_config[4]; bool ygnord; } launch;
+static struct { unsigned body_groups; EceBodyConfig *body_config[SKYRIM_ECE_BODY_GROUPS]; bool ygnord; } launch;
 static EceBodySliders wire;
 static bool ack;
+static unsigned scale=1;
+unsigned skyrim_ece_shortcut_slider_scale(void) {return scale;}
 static unsigned writes;
+static uint64_t wire_revision;
 CPU *skyrim_ece_body_guest_cpu;
 static CPU cpu;
 bool skyrim_ece_quest_edit_body(CPU *c,unsigned id,int d) {
-    assert(c==&cpu && id==902 && d==15);
+    assert(c==&cpu && ((id==902 && d==15) || (id==1342 && (d==15 || d==150))));
     ++writes;
-    if (ack) { wire.present=1; wire.delta[0]=.15f; }
+    if(ack && id==902) { wire.present=1;wire.delta[0]=.15f; }
+    if(ack && id==1342) {
+        char *text=NULL;size_t n=0;
+        static const char original[]="version,2,33,0,99998,0";
+        assert(ece_quest_face_replace_body_scaled(original,sizeof original-1,id,d,scale,&text,&n)==ECE_VERTEX_OK);
+        EceQuestFace parsed;
+        assert(ece_quest_face_read(text,n,&parsed)==ECE_VERTEX_OK);
+        wire=parsed.body; free(text);
+    }
+    if(ack) ++wire_revision;
     return ack;
 }
-uint64_t skyrim_ece_quest_body_revision_hint(void) { return wire.present ? 3 : 0; }
+bool skyrim_ece_quest_edit_body_scaled(CPU *c,unsigned id,int d) {
+    return skyrim_ece_quest_edit_body(c,id,d);
+}
+uint64_t skyrim_ece_quest_body_revision_hint(void) { return (wire.present || wire.extra.count) ? wire_revision : 0; }
 bool skyrim_ece_quest_body_current(uint32_t race,unsigned sex,uint64_t *rev,EceBodySliders *out) {
-    assert(race==0x13746 && sex==1); *rev=3; *out=wire; return !!wire.present;
+    assert(race==0x13746 && sex==1); *rev=wire_revision; *out=wire; return wire.present || wire.extra.count;
 }
 uint64_t skyrim_mobile_now(void) { return time_now; }
 SkyrimEceView skyrim_ece_request_snapshot(void) { return scope; }
@@ -132,5 +147,48 @@ int main(void) {
     ++scope.scope.profile_generation; wire=(EceBodySliders){0};
     assert(!skyrim_ece_body_request(old,902,15));
     run_frame(); assert(MF32(child+0x64)==.75f);
+    /* Repeat with optional settings. A missing XPMS bone never exposes an
+     * action. Only the original quest acknowledgement and a pose carrying
+     * that exact displacement can signal success. */
+    const char input[]="$CME_HeadForward,1342,202,Dummy,1,+CME Neck [Neck],x,0,3,0\n"
+                       "$CME_ClavZ,1320,202,Dummy,1,+Equipment Helper,x,0,0,3\n";
+    EceBodyConfig *config=ece_body_config_parse((const uint8_t*)input,sizeof input-1);
+    assert(config && config->fields==2);
+    launch.body_config[SKYRIM_ECE_REFERENCE_HUMAN]=config;
+    scope.scope.profile_generation++;
+    strcpy((char*)ram+NAME,"CME Neck [Neck]");
+    flat=false; run_frame();
+    SkyrimEceBodyView optional=skyrim_ece_body_view();
+    unsigned id,group;const char *key;int value;
+    assert(skyrim_ece_body_option(optional,0,&id,&key,&group) && id==1342 && !group);
+    assert(!skyrim_ece_body_option(optional,1,&id,&key,&group));
+    assert(!skyrim_ece_body_request(optional,1320,15));
+    assert(skyrim_ece_body_request(optional,1342,15));
+    ack=false; body_edit(&cpu);run_frame();assert(!skyrim_ece_body_result());
+    ack=true;time_now+=100000000;body_edit(&cpu);run_frame();
+    assert(skyrim_ece_body_result()==1 && skyrim_ece_body_value(optional,1342,&value) && value==15);
+    assert(fabsf(MF32(HEAD+0x7c)-.9f)<1e-5 && MF32(HEAD+0x48)==0.f);
+    /* Original optional sliderScale doubles a position-only range safely
+     * through the same numeric entry, game pose and durable readback. */
+    assert(!skyrim_ece_body_request(optional,1342,150));
+    scale=2;ece_body_config_range(config,2);
+    int mn=0,mx=0;assert(skyrim_ece_body_range(optional,1342,&mn,&mx) && mn==-200 && mx==200);
+    assert(skyrim_ece_body_request(optional,1342,150));
+    time_now+=100000000;body_edit(&cpu);run_frame();
+    assert(skyrim_ece_body_result()==1 && fabsf(MF32(HEAD+0x7c)-9.f)<1e-5);
+    scale=1;
+    /* A replaced beast head using a human CharGen source cannot acquire
+     * the original Argonian/Khajiit fallback table. */
+    M32(RACE+0xc)=0x13745;
+    launch.body_groups|=1u<<SKYRIM_ECE_BODY_BEAST;
+    uint32_t part=BASE+0x600, part_list=BASE+0x400, tri_name=NAME+0x100;
+    M32(BASE+0x14c)=part_list;M8(BASE+0x150)=1;M32(part_list)=part;
+    M32(part+0x3c)=1; M32(part+0xc)=0x51612; M32(part+0x7c)=tri_name;
+    strcpy((char*)ram+tri_name,"ACTORS\\Character\\Character Assets\\FemaleHeadKhajiitChargen.tri");
+    SkyrimEceBodyView beast={0};
+    assert(body_identity(PLAYER,&beast) && beast.race==0x13745);
+    strcpy((char*)ram+tri_name,"Actors/Character/Character Assets/FemaleHeadChargen.tri");
+    assert(!body_identity(PLAYER,&beast));
+    free(config);
     return 0;
 }

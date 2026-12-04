@@ -18,6 +18,9 @@ typedef struct { const char *name; float scale; const uint8_t *triples; } EceTri
 
 EceTriStatus ece_tri_open(const uint8_t *bytes, size_t length, EceTriFile *out);
 EceTriStatus ece_tri_next(EceTriFile *file, EceTriRecord *out);
+/* A valid extension source may contain only topology and zero morphs. */
+EceTriStatus ece_tri_next_source(EceTriFile *file, EceTriRecord *out);
+EceTriStatus ece_tri_open_source(const uint8_t *bytes, size_t length, EceTriFile *out);
 
 static inline uint32_t ece_tri_u32(const uint8_t *p) {
     return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;

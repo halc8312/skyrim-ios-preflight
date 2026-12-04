@@ -16,6 +16,22 @@ PROJECT=HERE.parents[1]
 
 
 class EceBodyTests(unittest.TestCase):
+    def test_optional_skeleton_config(self):
+        private=PROJECT/"private"
+        private.mkdir(exist_ok=True)
+        flags=["-std=gnu11","-O2","-Wall","-Wextra","-Werror"]
+        if os.environ.get("SKYRIM_TEST_SANITIZERS")=="1":
+            flags+=["-fsanitize=address,undefined","-fno-sanitize-recover=all"]
+            if sys.platform.startswith("linux"): flags+=["-fno-pie","-no-pie"]
+        with tempfile.TemporaryDirectory(dir=private) as tmp:
+            exe=Path(tmp)/"config"
+            cmd=[os.environ.get("CC","cc"),*flags,"-I",PROJECT/"ios/runtime-port","-I",HERE,
+                 HERE/"test_ece_body_config.c",HERE/"ece_quest_face.c",HERE/"ece_slot_vertices.c","-lm","-o",exe]
+            subprocess.run(cmd,check=True,timeout=60)
+            source=os.environ.get("SKYRIM_TEST_OWNED_ECE_SKELETON_CONFIGS")
+            inputs=[] if not source else [Path(source)/f"MBS_{g}races_slider.ini" for g in ("human","elf","orc")]+[Path(source)/"unSupportedRaces_slider.ini"]
+            subprocess.run([exe,*inputs],check=True,timeout=30)
+
     def test_game_transform_and_quest_replay(self):
         owner=os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
         if not owner: self.skipTest("Requires the owner's pinned Classic generation")

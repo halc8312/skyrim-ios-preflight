@@ -161,8 +161,11 @@ static SkyrimEceSlotStatus read_values(const char *slot, size_t length, bool sto
             if (key >= 0 && (unsigned)key < query->count) {
                 SkyrimEceSlotToken *t = &query->tokens[key];
                 if (t->length) t->editable=false;
-                else *t=(SkyrimEceSlotToken){(size_t)(line.next-origin),(size_t)(line.end-line.next),
-                                            (float)value, value>=-1 && value<=1};
+                else {
+                    bool bounded=value>=-1 && value<=1;
+                    *t=(SkyrimEceSlotToken){(size_t)(line.next-origin),(size_t)(line.end-line.next),
+                                            bounded ? (float)value : 0, bounded};
+                }
             }
         }
         if (known) {

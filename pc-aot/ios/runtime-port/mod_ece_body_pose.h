@@ -44,14 +44,14 @@ static uint16_t ece_body_supported(uint32_t seen, bool female) {
     return mask;
 }
 
-static void ece_body_pose(EceBodyPose *out, const EceBodySliders *state, uint32_t seen, bool female) {
+static inline void ece_body_pose_scaled(EceBodyPose *out, const EceBodySliders *state, uint32_t seen, bool female,unsigned factor) {
     for (unsigned j=0; j<JointCount; ++j) out->joint[j]=(EceJointAdjustment){.scale=1};
     uint16_t present=state->present & ~state->unsupported & ece_body_supported(seen,female);
     for (unsigned id=ECE_BODY_FIRST_ID; id<=ECE_BODY_LAST_ID; ++id) {
         unsigned i=id-ECE_BODY_FIRST_ID;
         if (!(present & (1u<<i))) continue;
         float d=state->delta[i], x=1.f+d;
-        if (!isfinite(d) || fabsf(d)>ece_body_limit(id)/100.f || x<=0) continue;
+        if (!isfinite(d) || fabsf(d)>factor*ece_body_limit(id)/100.f || (id!=903 && x<=0)) continue;
         EceJointAdjustment *a=out->joint;
         switch (id) {
         case 902: compose_scale(&a[Head],x); break;
@@ -99,4 +99,7 @@ static void ece_body_pose(EceBodyPose *out, const EceBodySliders *state, uint32_
             break;
         }
     }
+}
+static inline void ece_body_pose(EceBodyPose *out,const EceBodySliders *state,uint32_t seen,bool female) {
+    ece_body_pose_scaled(out,state,seen,female,1);
 }

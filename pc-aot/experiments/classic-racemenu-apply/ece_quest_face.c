@@ -17,7 +17,7 @@ static bool unsigned_number(const char *s, const char *end, uint32_t limit, uint
     while (s < end) {
         if (!digit(*s)) return false;
         unsigned d = (unsigned)(*s++ - '0');
-        if (n > (limit - d) / 10) return false;
+        if (d > limit || n > (limit - d) / 10) return false;
         n = n * 10 + d;
     }
     *value = n;
@@ -121,7 +121,7 @@ static void read_body_row(EceBodySliders *body, const QuestRow *row) {
             memcpy(token,row->value,n); token[n]=0;
             char *end;
             float value=strtof(token,&end);
-            if (end==token+n && isfinite(value) && fabsf(value)<=extra_slots[extra].limit/100.f &&
+            if (end==token+n && isfinite(value) && fabsf(value)<=extra_slots[extra].limit/50.f &&
                 (!e->state[extra] || e->value[extra]==value)) {
                 if (!e->state[extra]) ++e->count;
                 e->state[extra]=1; e->value[extra]=value; return;
@@ -141,7 +141,7 @@ static void read_body_row(EceBodySliders *body, const QuestRow *row) {
         token[length] = 0;
         char *end;
         float delta = strtof(token, &end);
-        if (end == token + length && isfinite(delta) && fabsf(delta) <= ece_body_limit(row->id) / 100.f) {
+        if (end == token + length && isfinite(delta) && fabsf(delta) <= ece_body_limit(row->id) / 50.f) {
             if ((body->present & bit) && body->delta[index]!=delta) {
                 body->present &= (uint16_t)~bit;
                 body->unsupported |= bit;
@@ -216,7 +216,13 @@ EceVertexStatus ece_quest_face_read(const char *data, size_t length, EceQuestFac
             used += n;
             slot[used++] = '\n';
         } else if (r.id == -46) {
-            if (result.has_hair || !unsigned_number(r.value, r.end, 0xffffff, &result.hair_rgb)) goto done;
+            /* The original quest treats the value as a Papyrus Int and
+             * masks to RGB. Packed ARGB may be spelled signed or unsigned. */
+            bool negative = *r.value=='-';
+            uint32_t raw;
+            if (result.has_hair || !unsigned_number(r.value+negative,r.end,
+                    negative ? UINT32_C(2147483648) : UINT32_MAX,&raw)) goto done;
+            result.hair_rgb=(negative ? 0u-raw : raw) & 0xffffffu;
             result.has_hair = true;
         } else if (ece_body_limit((unsigned)r.id)) {
             read_body_row(&result.body, &r);
@@ -294,7 +300,12 @@ EceVertexStatus ece_quest_face_replace_hair(const char *data, size_t length, uin
 
 EceVertexStatus ece_quest_face_replace_body(const char *data, size_t length, unsigned id, int hundredths,
                                            char **output, size_t *output_length) {
-    int limit = ece_body_limit(id);
+    return ece_quest_face_replace_body_scaled(data,length,id,hundredths,1,output,output_length);
+}
+EceVertexStatus ece_quest_face_replace_body_scaled(const char *data,size_t length,unsigned id,int hundredths,
+                                                  unsigned factor,char **output,size_t *output_length) {
+    if (factor!=1 && factor!=2) return ECE_VERTEX_MALFORMED;
+    int limit = ece_body_limit(id)*(int)factor;
     if (!limit || hundredths < -limit || hundredths > limit || !output || !output_length)
         return ECE_VERTEX_MALFORMED;
     EceQuestFace old;

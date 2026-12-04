@@ -1942,7 +1942,7 @@ static int customDimensionText(NSString *text) {
         NSArray *labels=@[L(@"Head size",@"頭の大きさ"),L(@"Head position",@"頭の上下位置"),L(@"Leg length",@"脚の長さ"),
             L(@"Hand size",@"手の大きさ"),@"",@"",L(@"Shoulder width",@"肩幅"),L(@"Bow and quiver",@"弓と矢筒"),@"",
             L(@"Chest size",@"胸の大きさ"),L(@"Hip size",@"ヒップの大きさ"),@"",L(@"Waist size",@"ウエスト"),L(@"Weapon size",@"武器の大きさ")];
-        NSMutableArray<UIAction *> *joints=[NSMutableArray array];
+        NSMutableArray<UIMenuElement *> *joints=[NSMutableArray array];
         for (unsigned i=0;i<labels.count;++i) {
             if (!(body.supported & (1u<<i))) continue;
             NSString *label=labels[i];
@@ -1951,14 +1951,22 @@ static int customDimensionText(NSString *text) {
             }];
             [joints addObject:joint];
         }
-        for(unsigned i=0;i<SKYRIM_ECE_BODY_OPTION_CAPACITY;++i) {
-            unsigned id;const char *key;int current;
-            if(!skyrim_ece_body_option(body,i,&id,&key,&current)) continue;
+        NSArray<NSString *> *headings=@[L(@"Body",@"体"),L(@"Arms",@"腕"),L(@"Chest",@"胸"),L(@"Hips",@"腰"),L(@"Weapons",@"武器")];
+        NSMutableArray<NSMutableArray<UIAction *> *> *groups=[NSMutableArray array];
+        for(NSUInteger i=0;i<headings.count;++i) [groups addObject:[NSMutableArray array]];
+        for(unsigned i=0;i<body.options;++i) {
+            unsigned id,group;const char *key;
+            if(!skyrim_ece_body_option(body,i,&id,&key,&group) || group>=groups.count) continue;
             NSString *label=(id>=902 && id<=915) ? labels[id-902] : [self eceBodyLabel:@(key)];
             UIAction *item=[UIAction actionWithTitle:label image:nil identifier:nil handler:^(__unused UIAction *action) {
                 [weakSelf editBodyProportion:id title:label view:body];
             }];
-            [joints addObject:item];
+            [groups[group] addObject:item];
+        }
+        for(NSUInteger i=0;i<groups.count;++i) {
+            if(!groups[i].count) continue;
+            if(body.options<=14) [joints addObjectsFromArray:groups[i]];
+            else [joints addObject:[UIMenu menuWithTitle:headings[i] children:groups[i]]];
         }
         if (joints.count) [actions addObject:[UIMenu menuWithTitle:L(@"Body proportions",@"体型の調整") children:joints]];
 #endif
@@ -1984,7 +1992,7 @@ static int customDimensionText(NSString *text) {
             int fd=skyrim_ece_body_text_fd(name.UTF8String);
             if(fd<0) continue;
             NSFileHandle *file=[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
-            NSData *data=[file readDataUpToLength:512*1024 error:nil];
+            NSData *data=[file readDataUpToLength:512*1024 error:NULL];
             if (!data.length) continue;
             const unsigned char *bytes=data.bytes;
             NSStringEncoding encoding=data.length>=2 && bytes[0]==0xff && bytes[1]==0xfe ?
@@ -2005,10 +2013,10 @@ static int customDimensionText(NSString *text) {
 }
 - (void)editBodyProportion:(unsigned)part title:(NSString *)title view:(SkyrimEceBodyView)seen {
     UIViewController *root=self.window.rootViewController;
-    int limit=ece_body_limit(part);
-    if (!root || root.presentedViewController || !limit || skyrim_ece_shortcut_entry()!=SKYRIM_ECE_ENTRY_JOURNAL) return;
-    NSString *hint=[NSString stringWithFormat:L(@"Adjustment from −%d to +%d. Enter 0 for the neutral position.",
-        @"−%d〜+%dの範囲で調整します。標準位置は0です。"),limit,limit];
+    int minimum=0,maximum=0;
+    if (!root || root.presentedViewController || !skyrim_ece_body_range(seen,part,&minimum,&maximum) || skyrim_ece_shortcut_entry()!=SKYRIM_ECE_ENTRY_JOURNAL) return;
+    NSString *hint=[NSString stringWithFormat:L(@"Adjustment from %d to +%d. Enter 0 for the neutral position.",
+        @"%d〜+%dの範囲で調整します。標準位置は0です。"),minimum,maximum];
     UIAlertController *dialog=[UIAlertController alertControllerWithTitle:title message:hint preferredStyle:UIAlertControllerStyleAlert];
     [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
         int current=0;
@@ -2022,7 +2030,7 @@ static int customDimensionText(NSString *text) {
     [dialog addAction:[UIAlertAction actionWithTitle:L(@"Apply",@"適用") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSScanner *scanner=[NSScanner scannerWithString:weakDialog.textFields.firstObject.text ?: @""];
         NSInteger amount=0;
-        if (![scanner scanInteger:&amount] || !scanner.isAtEnd || amount < -limit || amount > limit) {
+        if (![scanner scanInteger:&amount] || !scanner.isAtEnd || amount < minimum || amount > maximum) {
             [self message:hint];
         } else if (skyrim_ece_body_request(seen,part,(int)amount)) {
             [self message:L(@"Close the journal to apply the change.",@"ジャーナルを閉じると反映します。")];
@@ -2095,13 +2103,15 @@ static int customDimensionText(NSString *text) {
     if (!root || root.presentedViewController || !skyrim_mod_ece_shortcut_available() ||
         skyrim_ece_shortcut_entry()!=SKYRIM_ECE_ENTRY_JOURNAL || self.editing || skyrim_benchmark_active()) return;
     [self clearInput];
+    unsigned distance=30*skyrim_ece_shortcut_slider_scale(), low=100-distance, high=100+distance;
+    NSString *hint=[NSString stringWithFormat:L(@"Enter %u to %u. A value of 100 restores normal player scale. Save in a new slot after checking the change.",
+        @"%u〜%uで指定します。100で元の身長に戻ります。変化を確認したら新しいセーブに保存してください。"),low,high];
     UIAlertController *dialog=[UIAlertController alertControllerWithTitle:L(@"Player height", @"プレイヤーの身長")
-        message:L(@"Enter 70 to 130. A value of 100 restores normal player scale. Save in a new slot after checking the change.",
-                  @"70〜130で指定します。100で元の身長に戻ります。変化を確認したら新しいセーブに保存してください。")
+        message:hint
         preferredStyle:UIAlertControllerStyleAlert];
     [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.keyboardType=UIKeyboardTypeNumberPad;
-        field.placeholder=@"70–130";
+        field.placeholder=[NSString stringWithFormat:@"%u–%u",low,high];
         field.accessibilityIdentifier=@"ece-player-height-percent";
     }];
     __weak UIAlertController *weakDialog=dialog;
@@ -2109,8 +2119,8 @@ static int customDimensionText(NSString *text) {
     [dialog addAction:[UIAlertAction actionWithTitle:L(@"Continue", @"続ける") style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
             unsigned percent=(unsigned)customDimensionText(weakDialog.textFields.firstObject.text);
-            if (percent<70 || percent>130) {
-                [self message:L(@"Enter a whole number from 70 to 130.", @"70〜130の整数を入力してください。")];
+            if (percent<low || percent>high) {
+                [self message:hint];
             } else if (skyrim_mod_ece_shortcut_available()) {
                 skyrim_ece_shortcut_height(percent);
             }

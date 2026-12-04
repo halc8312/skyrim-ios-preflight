@@ -34,7 +34,7 @@ static struct {
     SkyrimEceHashBytes hash;
     bool configured, enabled, ygnord;
     unsigned body_groups;
-    EceBodyConfig *body_config[4];
+    EceBodyConfig *body_config[SKYRIM_ECE_BODY_GROUPS];
 } launch;
 static _Thread_local struct {
     SkyrimEceOwner owner;
@@ -53,6 +53,8 @@ bool skyrim_ece_live_configure(const uint8_t id[16], int p, int d, SkyrimEceHash
     if (a < 0 || b < 0) { if (a >= 0) close(a); if (b >= 0) close(b); return false; }
     memcpy(launch.profile,id,16); launch.profile_fd=a; launch.data_fd=b;
 #ifdef SKYRIM_IOS_MOD_HOOKS
+    unsigned factor=skyrim_ece_profile_body_scale(b,hash);
+    skyrim_ece_shortcut_set_slider_scale(factor);
     if (skyrim_ece_profile_body_assignment(b,hash)) {
         for (unsigned group=SKYRIM_ECE_REFERENCE_HUMAN;group<=SKYRIM_ECE_REFERENCE_ORC;++group)
             if (skyrim_ece_profile_slider_matches(b,(SkyrimEceReferenceGroup)group,hash))
@@ -63,11 +65,24 @@ bool skyrim_ece_live_configure(const uint8_t id[16], int p, int d, SkyrimEceHash
             size_t length=0;
             if (skyrim_ece_profile_more_body(b,(SkyrimEceReferenceGroup)g,hash,&ini,&length)) {
                 launch.body_config[g]=ece_body_config_parse(ini,length);
-                if(launch.body_config[g]) launch.body_groups |= 1u<<g;
+                if(launch.body_config[g]) {
+                    if(factor==2) ece_body_config_range(launch.body_config[g],factor);
+                    launch.body_groups |= 1u<<g;
+                }
             }
             free(ini);
         }
     }
+    uint8_t *beast=NULL;
+    size_t length=0;
+    if(skyrim_ece_profile_beast_body(b,hash,&beast,&length)) {
+        launch.body_config[SKYRIM_ECE_BODY_BEAST]=ece_body_config_parse(beast,length);
+        if(launch.body_config[SKYRIM_ECE_BODY_BEAST]) {
+            if(factor==2) ece_body_config_range(launch.body_config[SKYRIM_ECE_BODY_BEAST],factor);
+            launch.body_groups |= 1u<<SKYRIM_ECE_BODY_BEAST;
+        }
+    }
+    free(beast);
 #endif
     launch.ygnord=skyrim_ece_profile_ygnord(b,hash);
     launch.hash=hash; launch.configured=true;

@@ -3987,8 +3987,8 @@ static void EceConfirmChoice(UIViewController *screen, NSString *pid, NSString *
         question = T(@"Apply these vertex edits to the player and record them in ECE? Close Settings and keep character creation open until the edit is recorded.", @"この頂点編集をプレイヤーに反映し、ECEに記録しますか？ 設定を閉じ、記録が終わるまでキャラクター作成画面を開いたままにしてください。");
         apply = T(@"Apply and record vertices", @"頂点を反映して記録");
     } else if (choice.preview_vertices) {
-        question = T(@"Preview this saved preset’s vertex edits on the female Nord once? Close Settings to see the result. The preview lasts until the game rebuilds the head.",
-                     @"保存済みプリセットの頂点編集を、ノルド女性に一度だけ表示しますか？ 設定を閉じると、ゲームが頭部を再生成するまで結果を確認できます。");
+        question = T(@"Preview this saved preset’s vertex edits on the current character once? Close Settings to see the result. The preview lasts until the game rebuilds the head.",
+                     @"保存済みプリセットの頂点編集を、現在のキャラクターに一度だけ表示しますか？ 設定を閉じると、ゲームが頭部を再生成するまで結果を確認できます。");
         apply = T(@"Preview vertices", @"頂点をプレビュー");
     } else if (v.player_race != 0x13746 || !v.player_female) {
         question = T(@"Apply this preset’s standard settings to your current character?", @"このプリセットの標準設定を現在のキャラクターに反映しますか？");

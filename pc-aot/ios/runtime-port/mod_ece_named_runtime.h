@@ -1,8 +1,9 @@
 /* Immutable source bank; first used only by the opt-in editor or a saved
  * ECE quest containing a named morph. Retain just the two original dense
  * records for each verified pair, not seven complete TRI/INI files. */
+#include "mod_ece_named_parts.h"
 static pthread_mutex_t bank_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct { bool checked,ready; EceNamedPair pairs[ECE_NAMED_COUNT]; } NamedBank;
+typedef struct { bool checked,ready; unsigned group; void *storage; EceNamedPair pairs[ECE_NAMED_COUNT]; } NamedBank;
 static NamedBank banks[3][2];
 static NamedBank *named_bank(uint32_t race,unsigned sex) {
     if (sex>1 || !skyrim_ece_race_head(race,sex!=0)) return NULL;
@@ -16,34 +17,14 @@ static NamedBank *named_bank(uint32_t race,unsigned sex) {
     NamedBank *bank=&banks[group-SKYRIM_ECE_REFERENCE_HUMAN][sex];
     pthread_mutex_lock(&bank_lock);
     if (!bank->checked && launch.enabled) {
-        bank->checked=true;
-        SkyrimEceNamedAssets files={0};
-        if (skyrim_ece_profile_named_assets(launch.data_fd,group,sex!=0,launch.hash,&files)==SKYRIM_ECE_PROFILE_MATCH) {
-            EceExtraInput input={.ini={files.data[0],files.size[0]}};
-            for (unsigned i=0;i<ECE_EXTRA_SOURCES;++i)
-                input.head[i]=(EceExtraBytes){files.data[i+1],files.size[i+1]};
-            const unsigned vertices=sex?996:898;
-            if (ece_extra_named_bank(&input,vertices,bank->pairs)==ECE_EXTRA_OK) {
-                unsigned usable=0;
-                bool ordered=true;
-                for (unsigned i=0;i<ECE_NAMED_COUNT;++i) {
-                    if (bank->pairs[i].id!=ece_named_id(i)) ordered=false;
-                    usable+=bank->pairs[i].triples[0]!=NULL;
-                }
-                size_t stride=vertices*6;
-                uint8_t *dst=ordered && usable ? malloc(usable*2*stride) : NULL;
-                if (dst) {
-                    for (unsigned i=0;i<ECE_NAMED_COUNT;++i) if (bank->pairs[i].triples[0]) {
-                        for (unsigned j=0;j<2;++j) {
-                            memcpy(dst,bank->pairs[i].triples[j],stride);
-                            bank->pairs[i].triples[j]=dst;
-                            dst+=stride;
-                        }
-                    }
-                    bank->ready=true;
-                }
+        bank->checked=true; bank->group=group;
+        SkyrimEcePart head=sex?SKYRIM_ECE_PART_HEAD:SKYRIM_ECE_PART_MALE_HEAD;
+        if (skyrim_ece_named_part(group,sex!=0,head,launch.data_fd,launch.hash,bank->pairs,&bank->storage)) {
+            for (unsigned i=0;i<ECE_NAMED_COUNT;++i) {
+                EceNamedPair *p=&bank->pairs[i];
+                if (p->known_sides!=3 || !p->triples[0] || !p->triples[1]) p->triples[0]=p->triples[1]=NULL;
+                else bank->ready=true;
             }
-            for (unsigned i=0;i<SKYRIM_ECE_NAMED_ASSETS;++i) free(files.data[i]);
         }
     }
     bool ready=bank->ready;
@@ -154,87 +135,30 @@ static bool poll_named_save(CPU *cpu) {
  * while exactly that result is still present in the same FOD. */
 static atomic_flag named_rendering=ATOMIC_FLAG_INIT;
 static struct {
-    uint64_t serial,last_head,last_revision;
+    uint64_t last_head,last_revision;
     uint32_t last_root,last_face;
     unsigned skip;
-    float applied[ECE_NAMED_COUNT],after[3*996];
-    bool has_result;
 } named_shape;
 typedef struct {
     uint32_t actor,base,root,face;
-    uint64_t revision,receipt;
+    uint64_t revision;
     VertexIdentity identity;
     NamedBank *bank;
     EceNamedSliders wanted;
-    unsigned step;
-    float next;
     bool done;
 } NamedWorld;
 
-static bool named_current(CPU *cpu,const void *context) {
-    const NamedWorld *w=context;
+static bool named_current(CPU *cpu,const NamedWorld *w) {
     uint32_t actor,base,face;
-    uint64_t revision;
-    EceNamedSliders check;
     VertexIdentity identity;
-    if (rt_current_cpu()!=cpu || !w32(0x1B2E8E4,0,&actor) || actor!=w->actor || !w32(actor,0x24,&base) ||
-        base!=w->base || !vertex_identity(actor,base,&identity) || identity.race!=w->identity.race || identity.sex!=w->identity.sex || !cached_world_face(actor,w->root,&face) || face!=w->face ||
-        !skyrim_ece_quest_named_current(identity.race,identity.sex,&revision,&check) || revision!=w->revision) return false;
-    if (!w->receipt) return true;
-    pthread_mutex_lock(&fod_lock);
-    bool current=fod[(w->receipt-1)%ECE_FOD_HISTORY].serial==w->receipt;
-    pthread_mutex_unlock(&fod_lock);
-    return current;
+    return rt_current_cpu()==cpu && w32(0x1B2E8E4,0,&actor) && actor==w->actor &&
+        w32(actor,0x24,&base) && base==w->base && vertex_identity(actor,base,&identity) &&
+        identity.race==w->identity.race && identity.sex==w->identity.sex &&
+        cached_world_face(actor,w->root,&face) && face==w->face &&
+        skyrim_ece_quest_named_revision_hint()==w->revision;
 }
-static bool prepare_named(void *ctx,const EceHeadPart *p,const EceGeometryModel *m,const float *actual,
-                          EceVertexRecord *out) {
-    NamedWorld *w=ctx;
-    pthread_mutex_lock(&fod_lock);
-    for (unsigned i=0;i<ECE_FOD_HISTORY;++i) if (match_fod(fod[i],p->geometry,p->model_data,m->extra,m->extra_positions)) {
-        if (!fod[i].named_used || fod[i].serial==named_shape.serial) w->receipt=fod[i].serial;
-        break;
-    }
-    pthread_mutex_unlock(&fod_lock);
-    if (!w->receipt) return false;
-    if (w->receipt!=named_shape.serial) {
-        named_shape.serial=w->receipt;
-        memset(named_shape.applied,0,sizeof named_shape.applied);
-        named_shape.has_result=false;
-    }
-    if (named_shape.has_result && memcmp(actual,named_shape.after,w->identity.n*3*sizeof(float))) return false;
-    for (unsigned i=0;i<ECE_NAMED_COUNT;++i) {
-        if (w->wanted.state[i]==2 || !w->bank->pairs[i].triples[0]) continue;
-        float old=named_shape.applied[i],wanted=w->wanted.value[i];
-        if (old==wanted) continue;
-        /* Remove the exact previous record first. On the next update add
-         * the opposite/new record with its own authored scale. */
-        float value=old ? old : wanted;
-        unsigned side=value<0 ? 0 : 1;
-        const EceNamedPair *pair=&w->bank->pairs[i];
-        out->vertices=p->vertices;
-        out->scale=pair->scale[side]*fabsf(value);
-        if (old) out->scale=-out->scale;
-        for (unsigned j=0;j<p->vertices*3;++j)
-            out->delta[j]=(int16_t)ece_tri_i16(pair->triples[side]+2*j);
-        w->step=i;
-        w->next=old ? 0 : wanted;
-        return true;
-    }
-    w->done=true;
-    return false;
-}
-static void verified_named(void *ctx,const float *after) {
-    const NamedWorld *w=ctx;
-    pthread_mutex_lock(&fod_lock);
-    EceFod *f=&fod[(w->receipt-1)%ECE_FOD_HISTORY];
-    if (f->serial==w->receipt) {
-        f->named_used=true;
-        named_shape.applied[w->step]=w->next;
-        memcpy(named_shape.after,after,w->identity.n*3*sizeof(float));
-        named_shape.has_result=true;
-    }
-    pthread_mutex_unlock(&fod_lock);
-}
+#include "mod_ece_named_scene.h"
+
 static void acknowledge_named(const NamedWorld *w) {
     if (atomic_load(&named_status)!=SKYRIM_ECE_NAMED_SAVED) return;
     SkyrimVmScope vm;
@@ -243,7 +167,7 @@ static void acknowledge_named(const NamedWorld *w) {
     int i=ece_named_index(named_save.id);
     if (atomic_load(&named_status)==SKYRIM_ECE_NAMED_SAVED && i>=0 && vm.epoch==named_save.vm.epoch &&
         vm.registry==named_save.vm.registry && w->identity.race==named_save.race && w->identity.sex==named_save.female && w->wanted.state[i]==1 &&
-        fabsf(named_shape.applied[i]-(float)named_save.value/100.f)<0.000001f)
+        fabsf(w->wanted.value[i]-(float)named_save.value/100.f)<0.000001f)
         atomic_store(&named_status,SKYRIM_ECE_NAMED_APPLIED);
     pthread_mutex_unlock(&named_lock);
 }
@@ -268,9 +192,7 @@ static bool world_named(CPU *cpu,uint32_t root,const SkyrimEceVertexCommit *op) 
     named_shape.skip=29;
     if (!skyrim_ece_quest_named_current(w.identity.race,w.identity.sex,&w.revision,&w.wanted) ||
         w.revision!=revision || !(w.bank=named_bank(w.identity.race,w.identity.sex))) goto done;
-    SkyrimEceVertexLifetime owner={actor,w.base,w.face,&w,named_current,op->apply,NULL};
-    VertexProjection projection={.prepare=prepare_named,.verified=verified_named};
-    SkyrimEceVertexResult result=apply_face_record(cpu,&owner,NULL,&projection);
+    SkyrimEceVertexResult result=named_scene(cpu,&w,op);
     if (result==SKYRIM_ECE_VERTEX_VERIFIED) {
         named_shape.skip=0;
         applied=true;

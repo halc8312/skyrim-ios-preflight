@@ -2,6 +2,8 @@
 #include "mod_ece_body.h"
 #include "mod_ece_body_config.h"
 #include "classic_mod_layout.h"
+#include <stdio.h>
+#include <strings.h>
 #include "mod_ece_body_pose.h"
 #include "mobile_core.h"
 
@@ -49,13 +51,13 @@ static int body_option_locked(unsigned id) {
         if (c->field[i].id==id && ece_bit(published_extra.available,i)) return (int)i;
     return -1;
 }
-bool skyrim_ece_body_option(SkyrimEceBodyView v,unsigned index,unsigned *id,const char **label,int *value) {
-    if (!id || !label || !value) return false;
+bool skyrim_ece_body_option(SkyrimEceBodyView v,unsigned index,unsigned *id,const char **label,unsigned *group) {
+    if (!id || !label || !group) return false;
     pthread_mutex_lock(&body_lock);
     const EceBodyConfig *c=published_extra.config;
     bool ok=c && index<c->fields && body_same(v,published_body) && ece_bit(published_extra.available,index);
     if(ok) {
-        *id=c->field[index].id; *label=c->field[index].label; *value=published_extra.values[index];
+        *id=c->field[index].id; *label=c->field[index].label; *group=c->field[index].group;
     }
     pthread_mutex_unlock(&body_lock);return ok;
 }
@@ -68,9 +70,26 @@ bool skyrim_ece_body_value(SkyrimEceBodyView seen,unsigned id,int *value) {
     if(ok) *value=option>=0? published_extra.values[option]:published_body.values[id-902];
     pthread_mutex_unlock(&body_lock);return ok;
 }
+bool skyrim_ece_body_range(SkyrimEceBodyView seen,unsigned id,int *minimum,int *maximum) {
+    if(!minimum || !maximum || !ece_body_limit(id)) return false;
+    pthread_mutex_lock(&body_lock);
+    int option=body_option_locked(id);
+    bool standard=id>=902 && id<=915 && (published_body.supported &(1u<<(id-902)));
+    bool ok=body_same(seen,published_body) && (option>=0 || standard);
+    if(ok && option>=0) {
+        const EceBodyField *f=&published_extra.config->field[option];
+        *minimum=f->minimum;*maximum=f->maximum;
+    } else if(ok) {
+        int limit=ece_body_limit(id)*(int)skyrim_ece_shortcut_slider_scale();
+        *maximum=limit;
+        *minimum=id==903 || limit<100 ? -limit:-99;
+    }
+    pthread_mutex_unlock(&body_lock);
+    return ok;
+}
 bool skyrim_ece_body_request(SkyrimEceBodyView seen, unsigned id, int hundredths) {
-    int limit=ece_body_limit(id);
-    if (!limit || hundredths < -limit || hundredths > limit || skyrim_ece_shortcut_entry()!=SKYRIM_ECE_ENTRY_JOURNAL)
+    int minimum,maximum;
+    if (!skyrim_ece_body_range(seen,id,&minimum,&maximum) || hundredths<minimum || hundredths>maximum || skyrim_ece_shortcut_entry()!=SKYRIM_ECE_ENTRY_JOURNAL)
         return false;
     uint16_t bit=id>=902 && id<=915 ? (uint16_t)(1u<<(id-902)) : 0;
     SkyrimEceBodyView now=skyrim_ece_body_view();
@@ -112,7 +131,8 @@ static _Thread_local struct {
     unsigned skip;
 } body_scene;
 
-static SkyrimEceReferenceGroup body_group(uint32_t race) {
+static unsigned body_group(uint32_t race) {
+    if (race==0x13740 || race==0x8883a || race==0x13745 || race==0x88845) return SKYRIM_ECE_BODY_BEAST;
     if (launch.ygnord && skyrim_ece_ygnord(race)) {
         uint32_t handler,file; uint8_t index;
         unsigned i=race>>24;
@@ -129,6 +149,35 @@ static SkyrimEceReferenceGroup body_group(uint32_t race) {
         default: return SKYRIM_ECE_REFERENCE_UNKNOWN;
     }
 }
+/* ECE assigns a default table to unlisted races by head CharGen TRI. The
+ * two beast pairs below have their own CharGen paths in the LE master; they
+ * select the limited skeleton table even with More Body Slider installed. */
+static bool beast_body_model(uint32_t npc,uint32_t race,bool female) {
+    bool cat=race==0x13745 || race==0x88845;
+    uint32_t expected=cat ? (female?0x51612u:0x51616u) : (female?0x51613u:0x51614u);
+    const char *name=cat ? (female?"femaleheadkhajiitchargen.tri":"maleheadkhajiitchargen.tri") :
+                           (female?"femaleheadargonianchargen.tri":"maleheadargonianchargen.tri");
+    char path[92];
+    snprintf(path,sizeof path,"actors/character/character assets/%s",name);
+    uint32_t parts;uint8_t count;
+    if(!w32(npc,0x14c,&parts) || !field(npc,0x150,&count,1) || count>96) return false;
+    bool found=false;
+    for (unsigned i=0;i<count;++i) {
+        uint32_t part,id,type,tri;
+        if (!w32(parts,4*i,&part) || !w32(part,0x3c,&type)) return false;
+        if(type!=1) continue;
+        if(found || !w32(part,0xc,&id) || id!=expected || !w32(part,0x7c,&tri)) return false;
+        char actual[sizeof path];
+        size_t length=strlen(path)+1;
+        if(!field(tri,0,actual,length)) return false;
+        for(size_t j=0;j<length;++j) {
+            unsigned char c=(unsigned char)actual[j];
+            if ((c=='\\' ? '/' : tolower(c))!=path[j]) return false;
+        }
+        found=true;
+    }
+    return found;
+}
 static bool body_identity(uint32_t player,SkyrimEceBodyView *v) {
     uint32_t current,base,loaded,race,npc_race,id;
     uint8_t sex,type;
@@ -139,39 +188,44 @@ static bool body_identity(uint32_t player,SkyrimEceBodyView *v) {
         !field(base,0x24,&sex,1) || !w32(player,0x130,&race) || !w32(base,0xc4,&npc_race) || npc_race!=race ||
         !field(race,0x12,&type,1) || type!=0x0e || !w32(race,0xc,&v->race) ||
         !(launch.body_groups & (1u<<body_group(v->race)))) return false;
+    if (body_group(v->race)==SKYRIM_ECE_BODY_BEAST && !beast_body_model(base,v->race,(sex&1)!=0)) return false;
     SkyrimEceView scope=skyrim_ece_request_snapshot();
     v->actor=player; v->sex=sex&1; v->generation=scope.scope.profile_generation;
     return scope.enabled && !scope.quarantined && v->generation;
 }
 static bool body_begin(CPU *c,uint32_t player) {
-    SkyrimEceBodyView v={0};
-    if (body_scene.live || !launch.body_groups || !body_identity(player,&v)) return false;
-    bool same=body_same(body_scene.view,v);
+    if (body_scene.live || !launch.body_groups) return false;
     uint64_t hint=skyrim_ece_quest_body_revision_hint();
-    if (same && !atomic_load(&body_pending) && !body_scene.sliders.present && !body_scene.sliders.extra.count &&
-        hint==body_scene.checked_hint && body_scene.skip) {
+    /* A read-only discovery scan is sufficient occasionally until there
+     * is a saved edit. A pending edit always rechecks the live owner. */
+    if(body_scene.view.actor==player && !atomic_load(&body_pending) && !body_scene.sliders.present &&
+       !body_scene.sliders.extra.count && hint==body_scene.checked_hint && body_scene.skip) {
         --body_scene.skip;
         return false;
     }
+    SkyrimEceBodyView v={0};
+    if (!body_identity(player,&v)) return false;
+    bool same=body_same(body_scene.view,v);
     if (!same) {body_scene.prior_joints=0;body_scene.known=(EceBits){0};}
     body_scene.visited=(EceBits){0};
     body_scene.config=launch.body_config[body_group(v.race)];
-    EceBodySliders sliders={0};
-    uint64_t revision=0;
-    if (hint)
-        skyrim_ece_quest_body_current(v.race,v.sex,&revision,&sliders);
+    if(!same || hint!=body_scene.checked_hint) {
+        memset(&body_scene.sliders,0,sizeof body_scene.sliders);
+        uint64_t revision;
+        if(hint) skyrim_ece_quest_body_current(v.race,v.sex,&revision,&body_scene.sliders);
+    }
     bool changed=!same || hint!=body_scene.checked_hint ||
         memcmp(&body_scene.pose_known,&body_scene.known,sizeof(EceBits));
     body_scene.checked_hint=hint;
     body_scene.view=v; body_scene.live=true; body_scene.cpu=c; body_scene.seen=0;
-    body_scene.sliders=sliders; body_scene.skip=90;
+    body_scene.skip=90;
     body_scene.extra_changed=changed;
     if (body_scene.config) {
         if (!changed) return true;
         body_scene.pose_known=body_scene.known;
-        ece_body_config_pose(body_scene.config,&sliders,body_scene.known,v.sex,
+        ece_body_config_pose(body_scene.config,&body_scene.sliders,body_scene.known,v.sex,
                              &body_scene.can_apply,body_scene.configured_pose);
-    } else ece_body_pose(&body_scene.pose,&sliders,body_scene.prior_joints,v.sex!=0);
+    } else ece_body_pose_scaled(&body_scene.pose,&body_scene.sliders,body_scene.prior_joints,v.sex!=0,skyrim_ece_shortcut_slider_scale());
     return true;
 }
 static bool body_local(CPU *c,uint32_t node,SkyrimEceLocalTransform *t) {
@@ -238,6 +292,7 @@ static void body_end(CPU *c,uint32_t actor) {
         !memcmp(&body_scene.visited,&body_scene.last_visited,sizeof(EceBits))) return;
     body_scene.last_visited=body_scene.visited;
     pthread_mutex_lock(&body_lock);
+    v.options=config?config->fields:0;
     published_extra.config=config;
     published_extra.available=(EceBits){0};
     published_extra.recent=(EceBits){0};
@@ -248,7 +303,7 @@ static void body_end(CPU *c,uint32_t actor) {
             if(!(def->sex_mask & (1u<<v.sex)) || !ece_bits_cover(body_scene.known,def->required)) continue;
             bool ambiguous=false; float d=0;
             bool has=ece_body_delta(&body_scene.sliders,def->id,&d,&ambiguous);
-            if(ambiguous) continue;
+            if(ambiguous || d<(float)def->minimum/100.f || d>(float)def->maximum/100.f) continue;
             published_extra.values[f]=(int)lroundf(100.f*d);
             ece_set_bit(&published_extra.available,f);
             if(ece_bits_cover(body_scene.visited,def->required)) {
@@ -287,7 +342,8 @@ static void body_edit(CPU *c) {
     pthread_mutex_unlock(&body_lock);
     SkyrimEceBodyView current={0};
     valid=valid && body_identity(seen.actor,&current) && body_same(current,seen);
-    bool saved=valid && current_bones && skyrim_ece_quest_edit_body(c,id,value);
+    bool saved=valid && current_bones && (skyrim_ece_shortcut_slider_scale()==2 ?
+        skyrim_ece_quest_edit_body_scaled(c,id,value):skyrim_ece_quest_edit_body(c,id,value));
     pthread_mutex_lock(&body_lock);
     if (body_request.id==id && body_request.value==value && body_same(seen,body_request.seen)) {
         if (!valid) body_complete(-1);

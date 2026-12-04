@@ -43,10 +43,12 @@ static void expect_command(const char *expected) {
 }
 static void type_command(void) { expect_command("showracemenu"); }
 
-static void height_choices(void) {
+static void height_choices(unsigned scale) {
+    skyrim_ece_shortcut_set_slider_scale(scale);
+    unsigned low=100-30*scale,high=100+30*scale;
     journal();
-    assert(!skyrim_ece_shortcut_height(69) && !skyrim_ece_shortcut_height(131));
-    for (unsigned value=70; value<=130; ++value) {
+    assert(!skyrim_ece_shortcut_height(low-1) && !skyrim_ece_shortcut_height(high+1));
+    for (unsigned value=low; value<=high; ++value) {
         char expected[32];
         snprintf(expected,sizeof expected,"player.setscale %u.%02u",value/100,value%100);
         assert(skyrim_ece_shortcut_height(value));
@@ -54,7 +56,7 @@ static void height_choices(void) {
         expect_command(expected);
         assert(skyrim_ece_shortcut_review_height()==value);
         assert(!skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_REVIEW));
-        assert(!skyrim_ece_shortcut_confirm_height(value==130?70:value+1));
+        assert(!skyrim_ece_shortcut_confirm_height(value==high?low:value+1));
         assert(skyrim_ece_shortcut_confirm_height(value));
         bool enter=false, close=false;
         for (unsigned i=0;i<16;++i) {
@@ -80,7 +82,9 @@ int main(void) {
     journal();
     assert(!skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_JOURNAL));
     view.enabled = true;
-    height_choices();
+    height_choices(1);
+    height_choices(2);
+    skyrim_ece_shortcut_set_slider_scale(1);
     uint64_t owner = view.scope.profile_generation, pending = 0;
     uint32_t rgb = 0;
     assert(owner && !skyrim_ece_request_hair_rgb(owner, 0x1000000));

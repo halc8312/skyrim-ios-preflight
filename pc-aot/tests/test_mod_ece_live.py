@@ -65,7 +65,7 @@ class EceLiveTests(unittest.TestCase):
             if sys.platform.startswith("linux"):
                 flags += ["-fno-pie", "-no-pie"]
         files = [PORT / (name + ".c") for name in (
-            "classic_vm_epoch", "mod_ece_quest_replay", "mod_ece_quest", "mod_ece_live", "mod_ece_menu", "mod_ece_request", "mod_ece_profile", "mod_ece_slot", "mod_ece_trial", "mod_deploy")]
+            "classic_vm_epoch", "mod_ece_quest_replay", "mod_ece_named_parts", "mod_ece_quest", "mod_ece_live", "mod_ece_menu", "mod_ece_request", "mod_ece_profile", "mod_ece_slot", "mod_ece_trial", "mod_deploy")]
         files += [APPLY / (name + ".c") for name in ("ece_extra_preview", "ece_tri_file", "ece_quest_face", "ece_vertex_record", "ece_slot_vertices", "ece_nose_edit", "ece_nose_preview", "ece_tri_lease", "ece_stock_pairs")]
         subprocess.run([cc, *flags, ROOT / "tests/native/test_mod_ece_live.c", *files,
                         "-lm", "-o", cls.driver], check=True, timeout=60)
@@ -95,26 +95,42 @@ class EceLiveTests(unittest.TestCase):
                         dest=root/"Data"/relative
                         dest.parent.mkdir(parents=True,exist_ok=True)
                         shutil.copyfile(source,dest)
-                    # Independent original 1.59 source for slider 92. Compare
-                    # every coordinate after apply, removal, and opposite sign.
-                    tri=(root/"Data"/COMMON/("RANs_HeadMale.tri" if male else "CME_HeadFemale.tri")).read_bytes()
-                    h=struct.unpack_from("<8s14I",tri)
-                    n=h[1]*3
-                    offset=64+h[1]*12+h[2]*24+h[6]*8
-                    found={}
-                    for _ in range(h[8]):
-                        length,=struct.unpack_from("<I",tri,offset)
-                        key=tri[offset+4:offset+3+length].decode("ascii").lower()
-                        scale,*raw=struct.unpack_from(f"<f{n}h",tri,offset+4+length)
-                        found[key]=(scale,raw)
-                        offset+=8+length+2*n
-                    def f32(x):
-                        return struct.unpack("<f",struct.pack("<f",x))[0]
-                    right,up=found["rans_foreheadforward" if male else "cme_nosedownward"]
-                    left,down=found["rans_foreheadback" if male else "cme_noseupward"]
-                    positive=[f32(x*f32(right*.5)) for x in up]
-                    negative=[f32(f32(y-x*f32(right*.5))+z*f32(left*.5)) for x,y,z in zip(up,positive,down)]
-                    (root/"named-expected").write_bytes(struct.pack(f"<{n*2}f",*positive,*negative))
+                    def oracle(tripath,positive_name,negative_name):
+                        tri=tripath.read_bytes()
+                        h=struct.unpack_from("<8s14I",tri)
+                        n=h[1]*3
+                        offset=64+h[1]*12+h[2]*24+h[6]*8
+                        found={}
+                        for _ in range(h[8]):
+                            length,=struct.unpack_from("<I",tri,offset)
+                            key=tri[offset+4:offset+3+length].decode("ascii").lower()
+                            scale,*raw=struct.unpack_from(f"<f{n}h",tri,offset+4+length)
+                            found[key]=(scale,raw)
+                            offset+=8+length+2*n
+                        def f32(x):
+                            return struct.unpack("<f",struct.pack("<f",x))[0]
+                        right,up=found[positive_name]
+                        left,down=(0.,[0]*n) if negative_name is None else found[negative_name]
+                        positive=[f32(x*f32(right*.5)) for x in up]
+                        negative=[f32(f32(y-x*f32(right*.5))+z*f32(left*.5)) for x,y,z in zip(up,positive,down)]
+                        return tri,struct.pack(f"<{n*2}f",*positive,*negative)
+                    tri,expected=oracle(root/"Data"/COMMON/("RANs_HeadMale.tri" if male else "CME_HeadFemale.tri"),
+                        "rans_foreheadforward" if male else "cme_nosedownward","rans_foreheadback" if male else "cme_noseupward")
+                    (root/"named-expected").write_bytes(expected)
+                    if "multipart" in case:
+                        names=("mouthhumanfchargen.tri","baseMouthhumanFemale.tri","CME_MouthhumanFemale.tri",
+                            "ECEMouthhumanFemale.tri","RANs_MouthhumanFemale.tri","mouthhumanf.tri")
+                        for j,name in enumerate(names):
+                            source=next(p for p in inputs.rglob("*.tri") if p.name.lower()==name.lower() and
+                                (j!=0 or p.parent.name.lower()=="mouth"))
+                            dest=root/"Data"/(FACE.parent/"mouth" if not j else COMMON)/name
+                            dest.parent.mkdir(parents=True,exist_ok=True)
+                            shutil.copyfile(source,dest)
+                        source=root/"Data"/COMMON/"CME_MouthhumanFemale.tri"
+                        _,mouth=oracle(source,"cme_nosedownward",None)
+                        (root/"mouth-expected").write_bytes(mouth)
+                        if case.endswith("_tampered"):
+                            source.write_bytes(source.read_bytes()[:-1]+b"x")
                     if case=="world_named_bad_source":
                         dest=root/"Data"/COMMON/"CME_HeadFemale.tri"
                         dest.write_bytes(tri[:-1]+bytes([tri[-1]^1]))
@@ -209,7 +225,7 @@ class EceLiveTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("SKYRIM_TEST_ECE_DEFAULT_DATA"), "owner's six original ECE 1.59 TRIs required")
     def test_named_morphs_preserve_authoritative_quest_and_live_fod(self):
-        self.run_cases("world","world_named world_named_elf world_named_orc world_named_male world_named_elf_male world_named_orc_male world_named_bad_source")
+        self.run_cases("world","world_named world_named_elf world_named_orc world_named_male world_named_elf_male world_named_orc_male world_named_multipart world_named_multipart_tampered world_named_multipart_rollback world_named_bad_source")
 
     def test_vertex_save_requires_quest_readback_in_same_scope(self):
         self.run_cases("vertex", "face_vertex_save face_vertex_save_reset face_vertex_save_other_player")

@@ -319,34 +319,6 @@ bool skyrim_ece_profile_slider_matches(int data, SkyrimEceReferenceGroup group,
     return status == SKYRIM_ECE_PROFILE_MATCH;
 }
 
-SkyrimEceProfileStatus skyrim_ece_profile_named_assets(int data,SkyrimEceReferenceGroup group,bool female,
-    bool (*digest)(const void *,size_t,uint8_t[32]),SkyrimEceNamedAssets *out) {
-    static const FileIdentity male[]={
-        {"baseHeadMale.tri",788527,"8cdec84ebdecd76e18f9d0294c4ed595ed3e7d372950ef369fbef01d57f2a9ab"},
-        {"CME_HeadMale.tri",199418,"b0b293381057055fc72344e9a81f0f940d8aa54c5c16f44edea81b633b582b5a"},
-        {"ECE_HeadMale.tri",221066,"705d77c41440a3d1f4eefa517d636c65a8c0f3dce7146c4f277a4a64203649c4"},
-        {"RANs_HeadMale.tri",578328,"1e8c021c859a6e512c97b36193e8e1301c1f09a1b3bcc91f01cbe7eaa26f948c"},
-        {"malehead.tri",296502,"58477972b20f0e5371965d90be4efed6b9ea08f51e022d2a421978d1ce76f069"}
-    };
-    if (!out || data<0 || !digest) return SKYRIM_ECE_PROFILE_UNREADABLE;
-    if (!skyrim_ece_profile_body_assignment(data,digest)) return SKYRIM_ECE_PROFILE_NONDEFAULT;
-    static const char *const settings[]={"Meshes","CharacterMakingExtender","commonTriRaces"};
-    SkyrimEceNamedAssets assets={0};
-    SkyrimEceProfileStatus result=read_reference_sliders(data,group,digest,&assets.data[0],&assets.size[0]);
-    if (result!=SKYRIM_ECE_PROFILE_MATCH) return result;
-    for (unsigned i=1;i<SKYRIM_ECE_NAMED_ASSETS;++i) {
-        const FileIdentity *source=i==1 ? &parts[female?SKYRIM_ECE_PART_HEAD:SKYRIM_ECE_PART_MALE_HEAD].file :
-            (female?&common[i-1]:&male[i-2]);
-        result=read_preview_file(data,i==1?character_assets:settings,i==1?ASSET_DEPTH:3,source,digest,&assets.data[i]);
-        if (result!=SKYRIM_ECE_PROFILE_MATCH) {
-            for (unsigned j=0;j<i;++j) free(assets.data[j]);
-            return result;
-        }
-        assets.size[i]=source->size;
-    }
-    *out=assets;
-    return SKYRIM_ECE_PROFILE_MATCH;
-}
 
 /* Read only the deployed, ordinary translation dictionary. The stock
  * English fallback is supplied by the same user's package. */
@@ -369,6 +341,52 @@ int skyrim_ece_profile_text_fd(int data,const char *language) {
  * extensions do not prove that the optional rule table is active. */
 static const FileIdentity more_body_assignment={"CME_VanillaRaces.ini",2873,
     "6d43e6b4f2c87eb7b8b20710ef16f04aaf8ca3678eba25a734e90ea5c40179b4"};
+/* Extra files must not redirect an established assignment. Both official
+ * SliderScale options double the bounds of types 0,2,3,5 in LE. */
+unsigned skyrim_ece_profile_body_scale(int data,bool (*digest)(const void *,size_t,uint8_t[32])) {
+    static const FileIdentity scaled[]={
+        {"SliderScale.ini",22,"5d882691c77d4d172f6263c97d73765ccc6a6cc5b47e70686cc1b01133e79f76"},
+        {"SliderScale.ini",133,"9a1f4a196ff18e89dbdcacce63c57d3932aa954fc51d45144ddc280cf9be0aea"}};
+    static const char *const folders[]={"Meshes","CharacterMakingExtender"};
+    int fd;
+    if (data<0 || !digest || open_directory(data,folders,2,&fd)!=SKYRIM_ECE_PROFILE_MATCH) return false;
+    DIR *entries=entries_of(fd);
+    if (!entries) {close(fd);return false;}
+    errno=0;
+    bool ok=true,scale=false;
+    struct dirent *entry;
+    while ((entry=readdir(entries))) {
+        const char *ext=strrchr(entry->d_name,'.');
+        if (!ext || strcasecmp(ext,".ini") || !strcasecmp(entry->d_name,races.name)) continue;
+        if (!strcasecmp(entry->d_name,"SliderScale.ini") && !scale) scale=true;
+        else {ok=false;break;}
+    }
+    if(errno) ok=false;
+    closedir(entries);close(fd);
+    if(!ok || !scale) return ok;
+    for (unsigned i=0;i<sizeof scaled/sizeof *scaled;++i) {
+        uint8_t *bytes=NULL;
+        SkyrimEceProfileStatus result=read_preview_file(data,folders,2,&scaled[i],digest,&bytes);
+        free(bytes);
+        if(result==SKYRIM_ECE_PROFILE_MATCH) return 2;
+    }
+    return false;
+}
+bool skyrim_ece_profile_beast_body(int data,bool (*digest)(const void *,size_t,uint8_t[32]),
+                                   uint8_t **out,size_t *size) {
+    static const char *const path[]={"Meshes","CharacterMakingExtender","commonTriRaces"};
+    static const FileIdentity beast={"unSupportedRaces_Slider.ini",3991,
+        "845d200015531e8db14e50aae401828dacafb21eddce98775969b5888b43e48d"};
+    if (!digest || !out || !size) return false;
+    if (!skyrim_ece_profile_body_scale(data,digest)) return false;
+    uint8_t *check=NULL;
+    SkyrimEceProfileStatus status=read_preview_file(data,path,2,&races,digest,&check);
+    if (status!=SKYRIM_ECE_PROFILE_MATCH) status=read_preview_file(data,path,2,&more_body_assignment,digest,&check);
+    free(check);
+    if(status!=SKYRIM_ECE_PROFILE_MATCH || read_preview_file(data,path,3,&beast,digest,out)!=SKYRIM_ECE_PROFILE_MATCH)
+        return false;
+    *size=beast.size;return true;
+}
 bool skyrim_ece_profile_more_body(int data,SkyrimEceReferenceGroup group,
     bool (*digest)(const void *,size_t,uint8_t[32]),uint8_t **out,size_t *length) {
     static const char *const folders[]={"Meshes","CharacterMakingExtender","commonTriRaces"};
@@ -376,13 +394,10 @@ bool skyrim_ece_profile_more_body(int data,SkyrimEceReferenceGroup group,
         {"MBS_HumanRaces_Slider.ini",53097,"ab54d31764915f0dab3df947621cd7f18548fbdc8dc3ce7feddf619a3d77c636"},
         {"MBS_ElfRaces_Slider.ini",49454,"4a86be96d8110c9e75349d4bf2fcdc4d27fa44d9a2f4938dadec99bb7bef27b2"},
         {"MBS_OrcRaces_Slider.ini",52954,"56851492c9322eabc3aaacc905c7d0fa6f66b0235122a518b89094f008570f7a"}};
-    int dir;
-    if (!out || !length || !digest || group<SKYRIM_ECE_REFERENCE_HUMAN || group>SKYRIM_ECE_REFERENCE_ORC ||
-        open_directory(data,folders,2,&dir)!=SKYRIM_ECE_PROFILE_MATCH) return false;
-    SkyrimEceProfileStatus status=check_default_ini_set(dir);close(dir);
-    if (status!=SKYRIM_ECE_PROFILE_MATCH) return false;
+    if (!out || !length || group<SKYRIM_ECE_REFERENCE_HUMAN || group>SKYRIM_ECE_REFERENCE_ORC ||
+        !skyrim_ece_profile_body_scale(data,digest)) return false;
     uint8_t *assignment=NULL;
-    status=read_preview_file(data,folders,2,&more_body_assignment,digest,&assignment);free(assignment);
+    SkyrimEceProfileStatus status=read_preview_file(data,folders,2,&more_body_assignment,digest,&assignment);free(assignment);
     if (status!=SKYRIM_ECE_PROFILE_MATCH) return false;
     const FileIdentity *f=&settings[group-SKYRIM_ECE_REFERENCE_HUMAN];
     if (read_preview_file(data,folders,3,f,digest,out)!=SKYRIM_ECE_PROFILE_MATCH) return false;
@@ -391,16 +406,96 @@ bool skyrim_ece_profile_more_body(int data,SkyrimEceReferenceGroup group,
 
 bool skyrim_ece_profile_body_assignment(int data, bool (*digest)(const void *, size_t, uint8_t[32])) {
     static const char *const folders[] = {"Meshes","CharacterMakingExtender"};
-    int directory;
-    if (data < 0 || !digest || open_directory(data,folders,2,&directory) != SKYRIM_ECE_PROFILE_MATCH)
-        return false;
-    SkyrimEceProfileStatus status=check_default_ini_set(directory);
-    close(directory);
-    if (status != SKYRIM_ECE_PROFILE_MATCH) return false;
+    if (!skyrim_ece_profile_body_scale(data,digest)) return false;
     uint8_t *bytes=NULL;
-    status=read_preview_file(data,folders,2,&races,digest,&bytes);
+    SkyrimEceProfileStatus status=read_preview_file(data,folders,2,&races,digest,&bytes);
     free(bytes);
     return status == SKYRIM_ECE_PROFILE_MATCH;
+}
+
+/* A signed assignment names the target and all extension sources. Resolve
+ * only those leaves in the deployed profile, preserving their file order.
+ * A missing source and a present file with no matching morph are distinct. */
+static const FileIdentity named_sources[] = {
+#include "ece_named_source_ids.h"
+};
+
+static int compare_source_name(const void *key, const void *row) {
+    return strcasecmp(key, ((const FileIdentity *)row)->name);
+}
+
+static char *next_component(char **rest, char delimiter) {
+    char *value=*rest;
+    if (!value) return NULL;
+    char *end=strchr(value,delimiter);
+    if (end) { *end=0; *rest=end+1; }
+    else *rest=NULL;
+    while (*value==' ' || *value=='\t') ++value;
+    end=value+strlen(value);
+    while (end>value && (end[-1]==' ' || end[-1]=='\t' || end[-1]=='\r')) --end;
+    *end=0;
+    return value;
+}
+
+bool skyrim_ece_profile_part_assets(int data,unsigned group,bool female,SkyrimEcePart part,
+                                    bool (*digest)(const void *,size_t,uint8_t[32]),
+                                    SkyrimEceNamedAssets *out,unsigned *sources,unsigned *vertices) {
+    if (!out || !sources || !vertices || !digest || data<0 ||
+        group<SKYRIM_ECE_REFERENCE_HUMAN || group>SKYRIM_ECE_REFERENCE_ORC ||
+        part<=SKYRIM_ECE_PART_UNKNOWN || part>=SKYRIM_ECE_PART_COUNT) return false;
+    SkyrimEceNamedAssets files={0};
+    if (skyrim_ece_profile_body_assignment(data,digest)) {
+        if (read_reference_sliders(data,group,digest,&files.data[0],&files.size[0])!=SKYRIM_ECE_PROFILE_MATCH)
+            return false;
+    } else if (!skyrim_ece_profile_more_body(data,group,digest,&files.data[0],&files.size[0])) return false;
+    const FileIdentity *extra[SKYRIM_ECE_NAMED_ASSETS-2];
+    unsigned count=0;
+    bool found=false, valid=true;
+    for (size_t pos=0;pos<files.size[0] && valid;) {
+        size_t end=pos;
+        while (end<files.size[0] && files.data[0][end]!='\n') ++end;
+        char line[1025];
+        size_t n=end-pos;
+        if (n>=sizeof line) { valid=false; break; }
+        memcpy(line,files.data[0]+pos,n);
+        line[n]=0;
+        pos=end+1;
+        char *rest=line;
+        const char *key=next_component(&rest,'=');
+        if (strcasecmp(key,female?"Files":"mFiles")) continue;
+        const char *target=next_component(&rest,',');
+        if (!target || strncasecmp(target,"Data",4) || (target[4]!='/' && target[4]!='\\')) continue;
+        if (skyrim_ece_profile_part(target+5,strlen(target+5),false)!=part) continue;
+        if (found) { valid=false; break; }
+        found=true;
+        while (rest) {
+            const char *name=next_component(&rest,',');
+            if (count==sizeof extra/sizeof extra[0]) { valid=false; break; }
+            const FileIdentity *pin=bsearch(name,named_sources,sizeof named_sources/sizeof named_sources[0],
+                                            sizeof named_sources[0],compare_source_name);
+            if (!pin) { valid=false; break; }
+            extra[count++]=pin;
+        }
+    }
+    const PartIdentity *target=&parts[part];
+    const char *dir[]={character_assets[0],character_assets[1],character_assets[2],character_assets[3],target->folder};
+    const char *extensions[]={"Meshes","CharacterMakingExtender","commonTriRaces"};
+    if (found && valid && count) {
+        valid=read_preview_file(data,dir,target->folder ? 5 : 4,&target->file,digest,&files.data[1])==SKYRIM_ECE_PROFILE_MATCH;
+        files.size[1]=target->file.size;
+        for (unsigned i=0;valid && i<count;++i) {
+            valid=read_preview_file(data,extensions,3,extra[i],digest,&files.data[i+2])==SKYRIM_ECE_PROFILE_MATCH;
+            files.size[i+2]=extra[i]->size;
+        }
+    } else valid=false;
+    if (!valid) {
+        for (unsigned i=0;i<SKYRIM_ECE_NAMED_ASSETS;++i) free(files.data[i]);
+        return false;
+    }
+    *out=files;
+    *sources=count+1;
+    *vertices=target->info.vertices;
+    return true;
 }
 
 SkyrimEceProfileStatus skyrim_ece_profile_reference_assets(int data, SkyrimEceReference reference,

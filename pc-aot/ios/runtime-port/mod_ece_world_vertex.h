@@ -5,15 +5,22 @@
 typedef struct {
     uint64_t serial;
     uint32_t shape, model, extra, positions;
-    bool used,named_used;
+    bool used,named_used,player_owned;
 } EceFod;
-enum { ECE_FOD_HISTORY = 32 };
+enum { ECE_FOD_HISTORY = 128 };
 static EceFod fod[ECE_FOD_HISTORY];
 static pthread_mutex_t fod_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t next_fod;
 static _Atomic uint64_t fresh_fods, observed_heads;
 static atomic_flag world_running=ATOMIC_FLAG_INIT;
 
+/* Only called under fod_lock. Authenticated player instances are kept until
+ * stock retires them, including while many other NPCs are being constructed. */
+static EceFod *find_fod_serial(uint64_t serial) {
+    if (serial) for (unsigned i=0;i<ECE_FOD_HISTORY;++i)
+        if (fod[i].serial==serial) return &fod[i];
+    return NULL;
+}
 static void publish_pending_fods(void) {
     uint64_t newest=0;
     for (unsigned i=0;i<ECE_FOD_HISTORY;++i)
@@ -35,9 +42,17 @@ static void observe_fod(const SkyrimEceFodEvent *e,bool created) {
     for (unsigned i=0;i<ECE_FOD_HISTORY;++i)
         if (fod[i].extra==e->extra) fod[i]=(EceFod){0};
     if (created && next_fod!=UINT64_MAX && e->shape && e->model && e->positions) {
-        uint64_t n=++next_fod;
-        fod[(n-1)%ECE_FOD_HISTORY]=(EceFod){.serial=n,.shape=e->shape,.model=e->model,.extra=e->extra,.positions=e->positions};
-        atomic_store(&observed_heads,n);
+        EceFod *oldest=NULL;
+        for (unsigned i=0;i<ECE_FOD_HISTORY;++i) {
+            if (fod[i].player_owned) continue;
+            if (!oldest || fod[i].serial<oldest->serial) oldest=&fod[i];
+            if (!fod[i].serial) break;
+        }
+        if (oldest) {
+            uint64_t n=++next_fod;
+            *oldest=(EceFod){.serial=n,.shape=e->shape,.model=e->model,.extra=e->extra,.positions=e->positions};
+            atomic_store(&observed_heads,n);
+        }
     }
     publish_pending_fods();
     pthread_mutex_unlock(&fod_lock);
@@ -55,6 +70,7 @@ static bool claim_menu_fod(void *ctx,uint32_t shape,uint32_t model,uint32_t extr
     bool allowed=!skyrim_ece_quest_revision_hint();
     pthread_mutex_lock(&fod_lock);
     for (unsigned i=0;i<ECE_FOD_HISTORY;++i) if (match_fod(fod[i],shape,model,extra,pos)) {
+        fod[i].player_owned=true;
         allowed=!fod[i].used;
         if (allowed) {
             fod[i].used=true;
@@ -70,8 +86,8 @@ static bool claim_menu_fod(void *ctx,uint32_t shape,uint32_t model,uint32_t extr
 static void release_unused_fod(uint64_t reserved) {
     if (!reserved) return;
     pthread_mutex_lock(&fod_lock);
-    EceFod *f=&fod[(reserved-1)%ECE_FOD_HISTORY];
-    if (f->serial==reserved) { f->used=false; publish_pending_fods(); }
+    EceFod *f=find_fod_serial(reserved);
+    if (f) { f->used=false; publish_pending_fods(); }
     pthread_mutex_unlock(&fod_lock);
 }
 
@@ -109,7 +125,7 @@ static bool world_current(CPU *c,const void *ctx) {
         !skyrim_ece_quest_matches(w->revision)) return false;
     if (!w->reserved) return true;
     pthread_mutex_lock(&fod_lock);
-    bool current=fod[(w->reserved-1)%ECE_FOD_HISTORY].serial==w->reserved;
+    bool current=find_fod_serial(w->reserved)!=NULL;
     pthread_mutex_unlock(&fod_lock);
     return current;
 }
@@ -121,6 +137,7 @@ static bool claim_world_fod(void *ctx,uint32_t shape,uint32_t model,uint32_t ext
     for (unsigned i=0;i<ECE_FOD_HISTORY;++i) {
         if (fod[i].used || !match_fod(fod[i],shape,model,extra,pos)) continue;
         fod[i].used=true;
+        fod[i].player_owned=true;
         w->reserved=fod[i].serial;
         break;
     }

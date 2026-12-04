@@ -23,12 +23,20 @@ static Morph shared, edited;
 static void prepare_edited_record(void) {
     EceSlotVertices slot = {.vertex_num = vertices, .version_two = true};
     slot.offset[0] = (EceVertexOffset){true, 127, -51, 0};
-    slot.offset[887] = (EceVertexOffset){true, 0, -127, 25};
-    EceVertexRecord result;
-    assert(ece_vertex_record_encode(&slot, vertices==996?ECE_VERTEX_MODEL_FEMALE:ECE_VERTEX_MODEL_MALE, &result) == ECE_VERTEX_OK);
+    if (vertices==996 || vertices==898) {
+        slot.offset[887] = (EceVertexOffset){true, 0, -127, 25};
+        EceVertexRecord result;
+        assert(ece_vertex_record_encode(&slot, vertices==996?ECE_VERTEX_MODEL_FEMALE:ECE_VERTEX_MODEL_MALE,
+                                        &result) == ECE_VERTEX_OK);
+        edited.scale = result.scale;
+        memcpy(edited.raw,result.delta,sizeof edited.raw);
+    } else {
+        /* Independent dense record for an actual auxiliary topology. */
+        edited.scale = 0.0125f;
+        edited.raw[0] = -76;
+        edited.raw[(vertices-1)*3+2] = 93;
+    }
     edited.record = USER_RECORD;
-    edited.scale = result.scale;
-    memcpy(edited.raw, result.delta, sizeof edited.raw);
     for (unsigned i = 0; i < vertices; ++i) edited.keep[i] = true;
     M32(USER_RECORD) = TYPE33;
     M32(USER_RECORD + 8) = USER_DELTAS;
@@ -78,7 +86,7 @@ static void run_call(unsigned test, bool qualifies, uint32_t name) {
     if (qualifies) {
         for (unsigned i = 0; i < vertices; ++i) {
             bool moved = memcmp(MEM + POSITIONS + 12*i, initial + 3*i, 12) != 0;
-            assert(moved == (i == 0 || i == 887));
+            assert(moved == (i == 0 || i == ((vertices==996 || vertices==898) ? 887u : vertices-1)));
         }
     }
 }
@@ -90,7 +98,7 @@ int main(int argc, char **argv) {
 #endif
     vertices = (unsigned)atoi(argv[1]);
     num_records = (unsigned)atoi(argv[2]);
-    assert((vertices==996 && num_records==124) || (vertices==898 && num_records==134));
+    assert(vertices && vertices<=MAX && num_records>=2 && num_records<176);
     compressed = atoi(argv[3]) != 0;
     MEM = calloc(1, GUEST_TEB_BASE + 0x4000u);
     assert(MEM);

@@ -96,13 +96,18 @@ bool skyrim_ece_profile_slider_matches(int data_fd, SkyrimEceReferenceGroup grou
     bool (*digest)(const void *, size_t, uint8_t[32]));
 bool skyrim_ece_profile_ygnord(int data_fd, bool (*digest)(const void *, size_t, uint8_t[32]));
 bool skyrim_ece_profile_vertex_table_matches(int data_fd, bool (*digest)(const void *, size_t, uint8_t[32]));
-/* HumanRaces INI, head CharGen and the five extensions, in that order. */
+/* Race-specific INI, head CharGen and the five assigned head extensions, in that order. */
 enum { SKYRIM_ECE_NAMED_ASSETS=7 };
 typedef struct { uint8_t *data[SKYRIM_ECE_NAMED_ASSETS]; size_t size[SKYRIM_ECE_NAMED_ASSETS]; } SkyrimEceNamedAssets;
-SkyrimEceProfileStatus skyrim_ece_profile_named_assets(int data_fd,SkyrimEceReferenceGroup group,bool female,bool (*digest)(const void *,size_t,uint8_t[32]),
-                                                       SkyrimEceNamedAssets *out);
+bool skyrim_ece_profile_part_assets(int data,unsigned group,bool female,SkyrimEcePart part,
+                                    bool (*digest)(const void *,size_t,uint8_t[32]),
+                                    SkyrimEceNamedAssets *out,unsigned *sources,unsigned *vertices);
+
 /* Verify race assignment and optional overrides before using the standard
  * skeleton expressions for a particular configured race group. */
+enum { SKYRIM_ECE_BODY_BEAST=4, SKYRIM_ECE_BODY_GROUPS=5 };
+unsigned skyrim_ece_profile_body_scale(int data,bool (*digest)(const void *,size_t,uint8_t[32]));
+bool skyrim_ece_profile_beast_body(int data,bool (*digest)(const void *,size_t,uint8_t[32]),uint8_t **out,size_t *size);
 int skyrim_ece_profile_text_fd(int data,const char *language);
 bool skyrim_ece_profile_more_body(int data,SkyrimEceReferenceGroup group, bool (*digest)(const void *,size_t,uint8_t[32]),uint8_t **out,size_t *length);
 bool skyrim_ece_profile_body_assignment(int data_fd, bool (*digest)(const void *, size_t, uint8_t[32]));

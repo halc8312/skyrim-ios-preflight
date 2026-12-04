@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #pragma once
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Data-only experiment for the 1.59 HumanRaces_Slider.ini female head.
@@ -69,10 +70,14 @@ typedef struct {
     char label[ECE_EXTRA_NAME];
     const uint8_t *triples[2];
     float scale[2];
+    unsigned known_sides; /* Negative bit 0, positive bit 1. Known NULL is a no-op. */
 } EceNamedPair;
 /* Ordered records borrow the already authenticated, immutable input bytes.
- * Retain all input buffers until the returned bank is retired. */
+ * Each unavailable or ambiguous pair has null triples. Retain all input
+ * buffers until the returned bank is retired. */
 EceExtraStatus ece_extra_named_bank(const EceExtraInput *,unsigned vertices,EceNamedPair out[ECE_HUMAN_PAIRS]);
+EceExtraStatus ece_extra_named_part_bank(const EceExtraInput *, unsigned sources, bool female,
+                                        unsigned vertices, EceNamedPair out[ECE_HUMAN_PAIRS]);
 typedef enum {
     ECE_HUMAN_CME, ECE_HUMAN_ECE, ECE_HUMAN_RANS, ECE_HUMAN_ECE_CME,
     ECE_HUMAN_STOCK, ECE_HUMAN_DUPLICATE, ECE_HUMAN_ONE_SIDED, ECE_HUMAN_ABSENT,

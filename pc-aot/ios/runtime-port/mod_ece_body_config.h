@@ -19,8 +19,9 @@ static inline bool ece_bits_cover(EceBits b,EceBits need) {
 typedef struct { uint16_t bone; uint8_t expr; bool position; float xyz[3]; } EceBodyRule;
 typedef struct {
     char label[ECE_NAME_BYTES];
-    unsigned id, first, count, sex_mask;
+    unsigned id, first, count, sex_mask, group;
     EceBits required;
+    int minimum, maximum;
 } EceBodyField;
 typedef struct {
     unsigned bones, rules, fields;
@@ -157,20 +158,48 @@ static inline bool ece_parse_field(EceBodyConfig *c,char *line) {
     c->field[c->fields++]=f;
     return true;
 }
+static inline bool ece_position_finite(const EceBodyConfig *c,const EceBodyField *f,int hundredths) {
+    float delta=hundredths/100.f;
+    for (unsigned i=0;i<f->count;++i) {
+        const EceBodyRule *r=&c->rule[f->first+i];
+        float v=ece_eval(r->expr,r->position?delta:1.f+delta);
+        if (!isfinite(v) || (!r->position && v<=0)) return false;
+    }
+    return true;
+}
+static inline void ece_body_config_range(EceBodyConfig *c,unsigned factor) {
+    for(unsigned i=0;i<c->fields;++i) {
+        EceBodyField *f=&c->field[i];
+        int limit=(int)factor*ece_body_limit(f->id);
+        f->minimum=f->maximum=0;
+        while(f->maximum<limit && ece_position_finite(c,f,f->maximum+1)) ++f->maximum;
+        while(-f->minimum<limit && ece_position_finite(c,f,f->minimum-1)) --f->minimum;
+    }
+}
 static inline EceBodyConfig *ece_body_config_parse(const uint8_t *data,size_t n) {
     if (!data || n==0 || n>256*1024 || memchr(data,0,n)) return NULL;
     char *buffer=malloc(n+1);
     EceBodyConfig *c=calloc(1,sizeof *c);
     if (!c || !buffer) {free(c);free(buffer);return NULL;}
     memcpy(buffer,data,n);buffer[n]=0;
+    unsigned group=0;
     for(char *p=buffer;p;) {
         char *next=strchr(p,'\n');
         if(next) *next++=0;
-        if (*ece_strip(p)=='$' && !ece_parse_field(c,p)) {free(c);c=NULL;break;}
+        p=ece_strip(p);
+        if (*p=='[') {
+            group=!strcmp(p,"[$RANs_Arms]")?1u:!strcmp(p,"[$RANs_Breast]")?2u:
+                  !strcmp(p,"[$RANs_Butt]")?3u:!strcmp(p,"[$RANs_Weapon]")?4u:0u;
+        } else if (*p=='$') {
+            unsigned prior=c->fields;
+            if(!ece_parse_field(c,p)) {free(c);c=NULL;break;}
+            if(c->fields>prior) c->field[prior].group=group;
+        }
         p=next;
     }
     free(buffer);
     if(c && !c->fields) {free(c);c=NULL;}
+    if(c) ece_body_config_range(c,1);
     return c;
 }
 static inline bool ece_body_delta(const EceBodySliders *s,unsigned id,float *value,bool *ambiguous) {
@@ -192,7 +221,7 @@ static inline void ece_body_config_pose(const EceBodyConfig *c,const EceBodySlid
         if (!(f->sex_mask&(1u<<sex)) || !ece_bits_cover(seen,f->required)) continue;
         float d=0;bool ambiguous=false;
         bool has=ece_body_delta(s,f->id,&d,&ambiguous);
-        if(ambiguous) continue;
+        if(ambiguous || d<(float)f->minimum/100.f || d>(float)f->maximum/100.f) continue;
         ece_set_bit(available,i);
         if(!has) continue;
         for(unsigned r=0;r<f->count;++r) {
@@ -206,4 +235,3 @@ static inline void ece_body_config_pose(const EceBodyConfig *c,const EceBodySlid
         }
     }
 }
-

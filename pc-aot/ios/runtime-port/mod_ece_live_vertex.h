@@ -19,6 +19,12 @@ static bool vertex_identity(uint32_t actor,uint32_t base,VertexIdentity *out) {
     return out->head!=0;
 }
 
+static uint64_t vertex_clock(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC,&t) || t.tv_sec<0) return 0;
+    return (uint64_t)t.tv_sec*UINT64_C(1000000000)+(uint64_t)t.tv_nsec;
+}
+
 #if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_ECE_QUEST_EDIT_TEST)
 extern bool skyrim_ece_quest_edit_vertices(CPU *,const EceSlotVertices *);
 extern void skyrim_ece_quest_cancel_edit(void);
@@ -33,11 +39,6 @@ static VertexSave vertex_save;
 static pthread_mutex_t vertex_save_lock=PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool vertex_waiting;
 
-static uint64_t vertex_clock(void) {
-    struct timespec t;
-    if (clock_gettime(CLOCK_MONOTONIC,&t) || t.tv_sec<0) return 0;
-    return (uint64_t)t.tv_sec*UINT64_C(1000000000)+(uint64_t)t.tv_nsec;
-}
 static void cancel_vertex_save(void) {
     pthread_mutex_lock(&vertex_save_lock);
     bool attempted=vertex_save.ticket && vertex_save.attempts;
@@ -106,17 +107,16 @@ static bool vertex_record(CPU *c, EceGeometryLease *geometry, EceHeadPart part, 
                           uint32_t entry, const SkyrimEceVertexLifetime *owner, SkyrimEceVertexTarget *t) {
     uint32_t tri, table, count, records, name;
     SkyrimEcePartInfo info = {0};
-    unsigned expected=part.vertices==996 ? 124 : (part.vertices==898 ? 134 : 0);
-    if (!expected || !entry || !w32(entry, 0x2c, &tri) || tri != m.linked_tri ||
+    if (!part.vertices || part.vertices>ECE_VERTEX_MODEL_FEMALE || !entry || !w32(entry, 0x2c, &tri) || tri != m.linked_tri ||
         !skyrim_ece_tri_part_source(c, part.tri_path, entry, tri, &info) ||
-        info.vertices != part.vertices || info.records != expected || !w32(tri, 8, &table) ||
+        info.vertices != part.vertices || !info.records || info.records>ECE_EXTRA_RECORDS || !w32(tri, 8, &table) ||
         !w32(table, 8, &count) || count != info.records || !w32(table, 0, &records) ||
-        !w32(records, (expected-1)*36, &name)) return false;
+        !w32(records, (info.records-1u)*36, &name)) return false;
     char text[sizeof "NoseType33"];
     if (!read_guest(NULL, name, text, sizeof text) || memcmp(text, "NoseType33", sizeof text) ||
         !ece_geometry_current(geometry) || !ece_tri_stock_current(c)) return false;
     *t = (SkyrimEceVertexTarget){owner->actor, owner->face, part.part,
-        part.geometry, part.model_data, tri, records + (expected-1)*36, name};
+        part.geometry, part.model_data, tri, records + (info.records-1u)*36, name};
     return true;
 }
 
@@ -129,13 +129,7 @@ static bool vertex_coordinates(EceGeometryLease *g, uint32_t pos,unsigned n,floa
     return ok;
 }
 
-typedef struct {
-    EceVertexRecord data;
-    bool (*prepare)(void *,const EceHeadPart *,const EceGeometryModel *,const float *,EceVertexRecord *);
-    void (*verified)(void *,const float *);
-} VertexProjection;
-
-static bool visit_vertices(CPU *c, EceGeometryLease *g, const EceVertexRecord *data,VertexProjection *plan,
+static bool visit_vertices(CPU *c, EceGeometryLease *g, const EceVertexRecord *data,
                            const SkyrimEceVertexLifetime *owner, bool *consumed, bool *unlock_failed, uint32_t *held) {
     int head = -1;
     VertexIdentity id;
@@ -158,10 +152,6 @@ static bool visit_vertices(CPU *c, EceGeometryLease *g, const EceVertexRecord *d
     if (!vertex_record(c,g,p,m,entry,owner,&t)) return false;
     float expected[3 * 996];
     if (!vertex_coordinates(g,m.extra_positions,p.vertices,expected,false,unlock_failed)) return false;
-    if (plan) {
-        if (!plan->prepare(owner->context,&p,&m,expected,&plan->data)) return false;
-        data=&plan->data;
-    }
     if (!data || data->vertices!=p.vertices || !isfinite(data->scale) ||
         !data->scale || fabsf(data->scale)>1) return false;
     bool changes = false;
@@ -178,25 +168,24 @@ static bool visit_vertices(CPU *c, EceGeometryLease *g, const EceVertexRecord *d
         return false;
     if (!owner->current(c,owner->context)) return false;
     bool applied=owner->apply(c,&t,data->scale,data->delta,p.vertices,consumed);
-    if (*consumed && !plan) edited_fod(p.geometry,p.model_data,m.extra,m.extra_positions);
+    if (*consumed) edited_fod(p.geometry,p.model_data,m.extra,m.extra_positions);
     if (!applied) return false;
     bool ok=*consumed && owner->current(c,owner->context) &&
         ece_geometry_current(g) && ece_tri_stock_current(c) &&
         vertex_coordinates(g,m.extra_positions,p.vertices,expected,true,unlock_failed);
-    if (ok && plan) plan->verified(owner->context,expected);
     return ok;
 }
 
-static SkyrimEceVertexResult apply_face_record(CPU *c, const SkyrimEceVertexLifetime *owner,
-                                               const EceVertexRecord *data,VertexProjection *plan) {
+SkyrimEceVertexResult skyrim_ece_live_apply_fresh_vertices(CPU *c,const SkyrimEceVertexLifetime *owner,
+                                                           const EceVertexRecord *data) {
     if (!launch.enabled || !c || rt_current_cpu()!=c || !owner || !owner->apply || !owner->current ||
-        (!plan && (!data || !(data->scale>0 && data->scale<=1))) ||
+        (!data || !(data->scale>0 && data->scale<=1)) ||
         ece_nose_edit_must_discard() || !owner->current(c,owner->context))
         return SKYRIM_ECE_VERTEX_REJECTED;
     uint32_t player, base;
     VertexIdentity identity;
     if (!w32(0x1B2E8E4,0,&player) || player!=owner->actor || !w32(player,0x24,&base) || base!=owner->base ||
-        !vertex_identity(player,base,&identity) || (!plan && data->vertices!=identity.n) ||
+        !vertex_identity(player,base,&identity) || data->vertices!=identity.n ||
         !ece_tri_stock_begin(c,read_guest,NULL)) return SKYRIM_ECE_VERTEX_REJECTED;
     EceNoseTarget target={.scope={.actor=player,.base=base}};
     bool matched = parts(c,&target) && target.face==owner->face;
@@ -212,7 +201,7 @@ static SkyrimEceVertexResult apply_face_record(CPU *c, const SkyrimEceVertexLife
     bool consumed = false, unlock_failed = false, ok = false, clean = true;
     if (ece_tri_stock_begin(c,read_guest,NULL)) {
         if (owner->current(c,owner->context))
-            ok = visit_vertices(c,g,data,plan,owner,&consumed,&unlock_failed,&held);
+            ok = visit_vertices(c,g,data,owner,&consumed,&unlock_failed,&held);
         if (unlock_failed) clean = ece_geometry_release(g);
         if (clean && held && !ece_tri_stock_release(c,held)) clean=false;
         if ((!unlock_failed || clean) && !ece_tri_stock_end(c)) {
@@ -224,11 +213,6 @@ static SkyrimEceVertexResult apply_face_record(CPU *c, const SkyrimEceVertexLife
     if (!clean) { (void)ece_nose_edit_discard(); return SKYRIM_ECE_VERTEX_CLEANUP_ERROR; }
     if (ok) return SKYRIM_ECE_VERTEX_VERIFIED;
     return consumed ? SKYRIM_ECE_VERTEX_UNCERTAIN : SKYRIM_ECE_VERTEX_REJECTED;
-}
-
-SkyrimEceVertexResult skyrim_ece_live_apply_fresh_vertices(CPU *c,const SkyrimEceVertexLifetime *owner,
-                                                           const EceVertexRecord *record) {
-    return apply_face_record(c,owner,record,NULL);
 }
 
 static bool confirmed_vertex(CPU *c, const void *ctx) {

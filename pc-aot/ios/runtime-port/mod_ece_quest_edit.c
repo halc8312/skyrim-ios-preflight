@@ -15,7 +15,7 @@ extern bool skse_ece_quest_limited(CPU *);
 extern bool skse_ece_quest_read(CPU *, uint32_t, char *, size_t *);
 extern bool skse_ece_quest_send(CPU *, uint32_t, const char *);
 
-enum QuestEditKind { HAIR, BODY, NAMED, VERTICES };
+enum QuestEditKind { HAIR, BODY, BODY_SCALED, NAMED, VERTICES };
 typedef struct {
     enum QuestEditKind kind;
     uint32_t id;
@@ -113,8 +113,9 @@ static char *merge(const QuestOwner *owner, const QuestChange *change, const cha
         status = ece_quest_face_replace_hair(data, length, change->id, &wire, size);
     else if (change->kind == NAMED)
         status = ece_quest_face_replace_named(data, length, change->id, change->value, &wire, size);
-    else if (change->kind == BODY)
-        status = ece_quest_face_replace_body(data, length, change->id, change->value, &wire, size);
+    else if (change->kind == BODY || change->kind == BODY_SCALED)
+        status = ece_quest_face_replace_body_scaled(data,length,change->id,change->value,
+                                                    change->kind==BODY_SCALED?2:1,&wire,size);
     else
         status = ece_quest_face_replace_vertices(data, length, change->vertices, &wire, size);
     return status == ECE_VERTEX_OK ? wire : NULL;
@@ -188,6 +189,11 @@ bool skyrim_ece_quest_edit_body(CPU *cpu, unsigned id, int value) {
     int limit = ece_body_limit(id);
     return limit && value >= -limit && value <= limit &&
            edit(cpu, &(QuestChange){.kind = BODY, .id = id, .value = value});
+}
+
+bool skyrim_ece_quest_edit_body_scaled(CPU *cpu,unsigned id,int value) {
+    int limit=2*ece_body_limit(id);
+    return limit && value>=-limit && value<=limit && edit(cpu,&(QuestChange){.kind=BODY_SCALED,.id=id,.value=value});
 }
 
 bool skyrim_ece_quest_edit_vertices(CPU *cpu, const EceSlotVertices *vertices) {

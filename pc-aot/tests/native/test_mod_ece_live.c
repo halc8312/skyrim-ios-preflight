@@ -39,7 +39,10 @@ static CPU cpu = {.fs_base = TEB};
 static const uint8_t profile[16] = {17};
 static const char *python, *test;
 static unsigned hashes, stock, lookups;
-static bool active, held, locked, tri_ref;
+static bool active, held, locked;
+static unsigned tri_ref, named_head_calls, named_aux_calls;
+enum { AUX=0x100000, AUX_VERTICES=141, AUX_RECORDS=27 };
+static bool multipart(void) {return strstr(test,"multipart")!=NULL;}
 static SkyrimEceFaceCommit batch;
 #define op (batch.anchor)
 static uint32_t get(uint32_t a) { uint32_t n; memcpy(&n, MEM + a, 4); return n; }
@@ -169,11 +172,18 @@ uint32_t rt_invoke(CPU *c, uint32_t fn, int n, const uint32_t *args) {
 
 bool ece_geometry_acquire(EceGeometryLease *g, CPU *c, uint32_t face, uint32_t list, uint32_t count,
                           EceNoseRead read, void *ctx) {
-    assert(!held && !active && c == &cpu && face == FACE && list == LIST && count == 1 && read && ctx == c);
+    assert(!held && !active && c == &cpu && face == FACE && list == LIST && count == (multipart()?2u:1u) && read && ctx == c);
     g->model_count = g->layout.count = 1;
     g->layout.parts[0] = (EceHeadPart){PART, SHAPE, DATA, PATH, VERTICES};
     g->models[0] = (EceGeometryModel){.part = PART, .geometry = SHAPE, .linked_tri = TRI, .positions = CPU_XYZ,
         .extra = FOD, .extra_positions = OUTPUT, .extra_vertices = VERTICES, .extra_capacity = VERTICES};
+    if (multipart()) {
+        g->model_count=g->layout.count=2;
+        g->layout.parts[1]=(EceHeadPart){AUX+PART,AUX+SHAPE,AUX+DATA,AUX+PATH,AUX_VERTICES};
+        g->models[1]=(EceGeometryModel){.part=AUX+PART,.geometry=AUX+SHAPE,.linked_tri=AUX+TRI,
+            .positions=AUX+CPU_XYZ,.extra=AUX+FOD,.extra_positions=AUX+OUTPUT,.extra_vertices=AUX_VERTICES,
+            .extra_capacity=AUX_VERTICES};
+    }
     held = true;
     return true;
 }
@@ -196,19 +206,22 @@ bool ece_tri_stock_begin(CPU *c, EceNoseRead read, void *ctx) {
 }
 bool ece_tri_stock_current(CPU *c) { assert(c == &cpu && active && !locked); return true; }
 uint32_t ece_tri_stock_lookup(CPU *c, uint32_t path, uint16_t n) {
-    assert(ece_tri_stock_current(c) && !tri_ref && path == PATH && n == VERTICES);
-    tri_ref = true; ++lookups; put(ENTRY, 2);
-    return ENTRY;
+    uint32_t off=path==AUX+PATH?AUX:0;
+    assert(ece_tri_stock_current(c) && path==off+PATH && n==(off?AUX_VERTICES:VERTICES));
+    ++tri_ref; ++lookups; put(off+ENTRY,2);
+    return off+ENTRY;
 }
 bool ece_tri_stock_release(CPU *c, uint32_t entry) {
-    assert(ece_tri_stock_current(c) && tri_ref && entry == ENTRY);
-    tri_ref = false; put(ENTRY, 1);
+    assert(ece_tri_stock_current(c) && tri_ref && (entry==ENTRY || (multipart() && entry==AUX+ENTRY)));
+    --tri_ref; put(entry,1);
     return true;
 }
 bool ece_tri_stock_end(CPU *c) { assert(ece_tri_stock_current(c) && !tri_ref); active = false; return true; }
 uint64_t skyrim_ece_tri_part_source(const CPU *c, uint32_t path, uint32_t entry, uint32_t tri, SkyrimEcePartInfo *out) {
-    assert(c == &cpu && tri_ref && !locked && path == PATH && entry == ENTRY && tri == TRI);
-    *out = (SkyrimEcePartInfo){VERTICES, COUNT, 13, 12};
+    bool aux=path==AUX+PATH;
+    unsigned off=aux?AUX:0;
+    assert(c==&cpu && tri_ref && !locked && path==off+PATH && entry==off+ENTRY && tri==off+TRI);
+    *out=(SkyrimEcePartInfo){aux?AUX_VERTICES:VERTICES,aux?AUX_RECORDS:COUNT,13,12};
     return testing("source") ? 0 : 71;
 }
 
@@ -380,13 +393,17 @@ static void after_dispatch(void) {
 
 static bool apply_test_record(CPU *c, const SkyrimEceVertexTarget *t, float scale,
                               const int16_t *offset, unsigned n, bool *consumed) {
-    assert(c == &cpu && held && active && tri_ref && !locked && n == VERTICES);
-    assert(t->actor == ACTOR && t->part == PART && t->face == FACE && t->tri == TRI &&
-           t->geometry == SHAPE && t->model_data == DATA && t->record == RECORDS + (COUNT-1) * 36);
+    unsigned off=t->part==AUX+PART?AUX:0;
+    unsigned count=off?AUX_RECORDS:COUNT;
+    assert(c==&cpu && held && active && tri_ref && !locked && n==(off?AUX_VERTICES:VERTICES));
+    assert(t->actor==ACTOR && t->part==off+PART && t->face==FACE && t->tri==off+TRI &&
+           t->geometry==off+SHAPE && t->model_data==off+DATA && t->record==off+RECORDS+(count-1)*36);
+    if (off) ++named_aux_calls; else ++named_head_calls;
+    if (off && testing("world_named_multipart_rollback")) return false;
     if (strncmp(test,"world_named",11)) assert(offset[0] > 0 && scale > 0);
     *consumed = true;
     if (!testing("face_vertex_no_write"))
-        for (unsigned i=0; i<3*n; ++i) set_number(OUTPUT+4*i, (float)((double)number(OUTPUT+4*i)+(double)offset[i]*scale));
+        for (unsigned i=0; i<3*n; ++i) set_number(off+OUTPUT+4*i, (float)((double)number(off+OUTPUT+4*i)+(double)offset[i]*scale));
     return true;
 }
 
@@ -458,15 +475,51 @@ static void try_named(void) {
     SkyrimEceNamedControls controls;
     bool listed=skyrim_ece_named_list(get(RACE+0xc),MEM[BASE+0x24]&1,&controls);
     if (testing("world_named_bad_source")) {assert(!listed);return;}
+    unsigned supported=0;
+    for (unsigned k=0;k<ECE_NAMED_COUNT;++k) supported+=controls.rows[k].editable;
+    unsigned expect=(strstr(test,"elf")?57:67)-(VERTICES==898);
+    if (supported!=expect) fprintf(stderr,"expected %u available sliders, got %u\n",expect,supported);
+    assert(listed && supported==expect);
     int i=ece_named_index(field);
     assert(listed && i>=0 && controls.rows[i].id==field && controls.rows[i].editable && controls.rows[i].hundredths==50);
     assert(!strcmp(controls.rows[i].label,VERTICES==996?"$CME_NoseHoleSlope":"$RANs_ForeheadBackForward"));
+    if (multipart()) {
+        put(BASE+0x150,2); put(LIST+4,AUX+PART); put(AUX+PART+0xc,0x55333);
+        put(AUX+ENTRY+0x2c,AUX+TRI); put(AUX+TRI+8,AUX+TABLE); put(AUX+TABLE,AUX+RECORDS);
+        put(AUX+TABLE+8,AUX_RECORDS); put(AUX+RECORDS+36*(AUX_RECORDS-1),FACE_NAMES);
+        strcpy((char *)MEM+AUX+PATH,"actors/character/character assets/mouth/mouthhumanfchargen.tri");
+        SkyrimEceFodEvent extra={.shape=AUX+SHAPE,.model=AUX+DATA,.extra=AUX+FOD,.positions=AUX+OUTPUT};
+        assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodBuilt,0,&extra.anchor));
+    }
     assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodBuilt,0,&birth.anchor));
+    if (multipart()) {
+        assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor)); /* Fetch sources outside lease. */
+        for (unsigned k=0;k<29;++k) assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
+        if (testing("world_named_multipart_tampered") || testing("world_named_multipart_rollback")) {
+            assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
+            for (unsigned i=0;i<3*VERTICES;++i) assert(number(OUTPUT+4*i)==0);
+            for (unsigned i=0;i<3*AUX_VERTICES;++i) assert(number(AUX+OUTPUT+4*i)==0);
+            if (testing("world_named_multipart_rollback")) assert(named_head_calls>=2 && named_aux_calls==1);
+            else assert(!named_head_calls && !named_aux_calls);
+            assert(!ece_nose_edit_must_discard());
+            return;
+        }
+    }
     assert(skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
     FILE *f=fopen("named-expected","rb");
     float expected[3*996];
     size_t bytes=3*VERTICES*sizeof(float);
     assert(f && fread(expected,bytes,1,f)==1 && !memcmp(expected,MEM+OUTPUT,bytes));
+    FILE *aux=multipart()?fopen("mouth-expected","rb"):NULL;
+    float auxdata[3*AUX_VERTICES];
+    if (multipart()) {
+        assert(aux && fread(auxdata,sizeof auxdata,1,aux)==1 && !memcmp(auxdata,MEM+AUX+OUTPUT,sizeof auxdata));
+        for (uint32_t k=1;k<=160;++k) {
+            SkyrimEceFodEvent npc={.shape=0x702000+16*k,.model=0x704000+16*k,
+                .extra=0x706000+16*k,.positions=0x708000+16*k};
+            assert(skyrim_ece_live_notify(&cpu,SkyrimEceFodBuilt,0,&npc.anchor));
+        }
+    }
     assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
     SkyrimEceView view=skyrim_ece_request_snapshot();
     assert(!skyrim_ece_named_request(&view,field,101) && skyrim_ece_named_request(&view,field,-50));
@@ -476,6 +529,10 @@ static void try_named(void) {
     assert(!skyrim_ece_live_notify(&cpu,SkyrimEcePlayerScene,0,&call.anchor));
     assert(skyrim_ece_named_status()==SKYRIM_ECE_NAMED_APPLIED);
     assert(fread(expected,bytes,1,f)==1 && !memcmp(expected,MEM+OUTPUT,bytes));
+    if (aux) {
+        assert(fread(auxdata,sizeof auxdata,1,aux)==1 && !memcmp(auxdata,MEM+AUX+OUTPUT,sizeof auxdata));
+        fclose(aux);
+    }
     fclose(f);
 }
 

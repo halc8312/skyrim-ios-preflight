@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Generate the scoped part visitor from the owned, original Classic bodies."""
+import csv
 import hashlib
+from pathlib import Path
 from stage_slider import function_span
 from stage_ece_nose_witness import DIGESTS
 
@@ -9,6 +11,29 @@ def replace(data, old, new):
     if data.count(old) != 1:
         raise ValueError("Vertex visitor requires a unique, reviewed call")
     return data.replace(old, new, 1)
+
+
+def part_size_filter():
+    """A cheap constructor prefilter. The host proves actual part identity and resource bytes."""
+    inventory = Path(__file__).resolve().parents[2] / "ios/runtime-port/ece_part_identities.h"
+    sizes = {996, 176, 141, 102, 150, 151}  # The six original stock sources.
+    for line in inventory.read_text(encoding="ascii").splitlines():
+        if line.startswith("ECE_EXTRA_PART("):
+            if not line.endswith(")"):
+                raise ValueError("Invalid part identity")
+            row, = csv.reader([line[len("ECE_EXTRA_PART("):-1]], skipinitialspace=True)
+            if len(row) != 12 or not 1 <= int(row[6]) <= 996:
+                raise ValueError("Unsupported geometry size in part inventory")
+            sizes.add(int(row[6]))
+    # A bit test bounds CPU work, including non-player actors. This filter
+    # grants no access to an actor, resource, or geometry object.
+    words = [0] * (max(sizes) // 32 + 1)
+    for n in sizes:
+        words[n // 32] |= 1 << (n % 32)
+    data = ",".join(f"0x{word:08x}u" for word in words)
+    return (f"static inline bool ece_vertex_part_size(uint32_t n) {{\n"
+            f"    static const uint32_t counts[] = {{{data}}};\n"
+            f"    return n <= {max(sizes)}u && ((counts[n >> 5] >> (n & 31u)) & 1u);\n}}\n").encode("ascii")
 
 
 def bodies(gen):
@@ -31,7 +56,7 @@ def bodies(gen):
         v->tri && esi == v->tri && eax && eax == v->record && v->name &&
         M32(eax) == v->name && M32(esp + 0x14u) && M32(M32(esp + 0x14u)) == v->name &&
         v->replacement && v->replacement != eax && M32(v->replacement) == v->name &&
-        (v->vertices == 996 || v->vertices == 898) && !memcmp(MEM + v->name, "NoseType33", sizeof "NoseType33") &&
+        ece_vertex_part_size(v->vertices) && !memcmp(MEM + v->name, "NoseType33", sizeof "NoseType33") &&
         M32(v->replacement + 4u) == 0 && M32(v->replacement + 8u) &&
         M32(v->replacement + 0xCu) == 3u * v->vertices && M32(v->replacement + 0x10u) == 3u * v->vertices &&
         M32(v->replacement + 0x20u) == 0 && M32(v->replacement + 0x18u) == v->vertices && M32(v->replacement + 0x1Cu) == v->vertices) {
@@ -53,9 +78,8 @@ L_5A4070:
 """)
     site = b"M32(esp) = 0x5A4133u; SPILL(); f_5A5B70(c); RELOAD();"
     head = replace(head, site, site.replace(b"f_5A5B70(c)", b"ece_visit_locked_part(c, v)"))
-    from pathlib import Path
     header = Path(__file__).with_name("ece_vertex_visit.h").read_bytes().replace(b"#pragma once", b"")
-    return b'#include <string.h>\n' + header + b'\n' + select + part + head
+    return b'#include <string.h>\n' + header + b'\n' + part_size_filter() + select + part + head
 
 
 def stage_world(root, staged):
@@ -82,7 +106,7 @@ void skyrim_ece_player_scene(CPU *, uint32_t);
                 body=replace(stock,b"L_5A7650:\n",b"    const uint32_t ece_shape = M32(esp + 4u);\nL_5A7650:\n")
                 tail=b"TS32((uint32_t)(ecx + 0x4ACu), (uint32_t)(eax));\n    eax = (uint32_t)(esi);"
                 body=replace(body,tail,tail+b"""
-    if (skyrim_ece_nose_commit_selected && (TL32(esi + 0x14u) == 996u || TL32(esi + 0x14u) == 898u) && TL32(esi + 0xCu)) {
+    if (skyrim_ece_nose_commit_selected && ece_vertex_part_size(TL32(esi + 0x14u)) && TL32(esi + 0xCu)) {
         SPILL(); skyrim_ece_fod_changed(c,ece_shape,esi,true); RELOAD();
     }
 """)
@@ -105,5 +129,5 @@ void skyrim_ece_player_scene(CPU *, uint32_t);
 """)
             target=replace(target,stock,body)
         result[name]=replace(target,b'#include "lift_prelude.h"\n',
-                             b'#include "lift_prelude.h"\n'+declarations)
+                             b'#include "lift_prelude.h"\n'+declarations+(part_size_filter() if name=="exe_68.c" else b""))
     return result

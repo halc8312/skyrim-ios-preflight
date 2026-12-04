@@ -180,8 +180,19 @@ bool skyrim_ece_shortcut_press(enum SkyrimEceEntry button) {
     return press(button, 0);
 }
 
+static atomic_uint slider_scale=1;
+void skyrim_ece_shortcut_set_slider_scale(unsigned scale) {
+    atomic_store(&slider_scale,scale==2?2u:1u);
+}
+unsigned skyrim_ece_shortcut_slider_scale(void) {
+    return atomic_load(&slider_scale);
+}
+static bool valid_height(unsigned percent) {
+    unsigned distance=30u*skyrim_ece_shortcut_slider_scale();
+    return percent>=100u-distance && percent<=100u+distance;
+}
 bool skyrim_ece_shortcut_height(unsigned percent) {
-    return percent >= 70 && percent <= 130 && press(SKYRIM_ECE_ENTRY_JOURNAL, percent);
+    return valid_height(percent) && press(SKYRIM_ECE_ENTRY_JOURNAL, percent);
 }
 
 unsigned skyrim_ece_shortcut_review_height(void) {
@@ -192,7 +203,7 @@ unsigned skyrim_ece_shortcut_review_height(void) {
 }
 
 bool skyrim_ece_shortcut_confirm_height(unsigned percent) {
-    return percent >= 70 && percent <= 130 && press(SKYRIM_ECE_ENTRY_REVIEW, percent);
+    return valid_height(percent) && press(SKYRIM_ECE_ENTRY_REVIEW, percent);
 }
 
 unsigned skyrim_ece_shortcut_frame(void) {

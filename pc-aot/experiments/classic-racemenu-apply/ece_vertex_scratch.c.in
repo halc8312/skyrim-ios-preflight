@@ -6,7 +6,7 @@ static bool ece_vertex_scratch_apply(CPU *c, const SkyrimEceVertexTarget *t,
                                     float scale, const int16_t *deltas, unsigned n, bool *consumed) {
     if (!consumed) return false;
     *consumed = false;
-    if (!c || !t || !deltas || (n != 996 && n != 898) || !isfinite(scale) || scale == 0 || scale < -1 || scale > 1 ||
+    if (!c || !t || !deltas || !ece_vertex_part_size(n) || !isfinite(scale) || scale == 0 || scale < -1 || scale > 1 ||
         !t->name || !t->record || !t->geometry || !t->model_data || !t->tri) return false;
     uint32_t sp = c->r[4];
     uintptr_t slot = (uintptr_t)c->thread;
@@ -15,7 +15,9 @@ static bool ece_vertex_scratch_apply(CPU *c, const SkyrimEceVertexTarget *t,
     uint32_t high = TL32(c->fs_base + 4u);
     if ((sp & 3u) || TL32(c->fs_base + 8u) != low || high > low + GUEST_STACK_SIZE ||
         sp > high || sp < low + 65536u + n * 6u + 64u || !TL32(0x12E3538u)) return false;
-    const uint32_t record = sp - n * 6u - 36u, call = record - 20u;
+    /* An odd vertex count has six trailing bytes modulo four. The original
+     * operand and guest call frame both need word alignment. */
+    const uint32_t record = (sp - n * 6u - 36u) & ~UINT32_C(3), call = record - 20u;
     CPU saved;
     (memmove)(&saved, c, sizeof saved);
     EceVertexVisit v = {.cpu = c, .actor = t->actor, .face = t->face, .part = t->part,

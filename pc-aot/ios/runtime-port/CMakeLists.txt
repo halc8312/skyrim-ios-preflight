@@ -196,7 +196,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_highheel_scene_requests.c"
             "${ece_sources}/ece_nose_witness.c" "${ece_sources}/ece_head_geometry.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_request.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_menu.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_named_editor.m"
+            "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_named_editor.m" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_named_parts.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_live.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_trial.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_quest.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_quest_edit.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_quest_replay.c" "${ece_sources}/ece_quest_face.c"
             "${ece_sources}/ece_extra_preview.c"

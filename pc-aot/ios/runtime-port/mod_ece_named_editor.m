@@ -345,11 +345,12 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
     if (self.source) {
         __weak typeof(self) weak=self;
         detail.editValue=^(int next){
-            const SkyrimEceSlotToken *tokens=weak.tokens.bytes;
+            SKEceNamedList *list=weak;
+            const SkyrimEceSlotToken *tokens=list.tokens.bytes;
             int i=ece_named_index(item.id);
             if (!tokens || i<0 || !tokens[i].editable) return;
-            if ((int)lrintf(tokens[i].value*100)==next) [weak.changes removeObjectForKey:@(item.id)];
-            else weak.changes[@(item.id)]=@(next);
+            if ((int)lrintf(tokens[i].value*100)==next) [list.changes removeObjectForKey:@(item.id)];
+            else list.changes[@(item.id)]=@(next);
         };
     }
     [self.navigationController pushViewController:detail animated:YES];
@@ -366,7 +367,9 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
     for (NSNumber *identifier in ids) {
         SkyrimEceSlotToken t=tokens[ece_named_index(identifier.unsignedIntValue)];
         int value=self.changes[identifier].intValue;
-        if (!t.editable || t.offset>output.length || t.length>output.length-t.offset || value< -100 || value>100) return;
+        if (!t.editable || t.offset>output.length || t.length>output.length-t.offset || value< -100 || value>100) {
+            [self finishedCopy:NO slot:0]; return;
+        }
         int magnitude=abs(value);
         char bytes[8];
         int length=snprintf(bytes,sizeof bytes,"%s%d.%02d",value<0?"-":"",magnitude/100,magnitude%100);
