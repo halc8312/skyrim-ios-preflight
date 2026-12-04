@@ -151,6 +151,27 @@ class HeadMesh(unittest.TestCase):
         self.assertEqual(self.encode(assets,lambda m:setattr(m.shapes[0],'face',False)),(errno.ESTALE,None))
         self.assertEqual(self.encode(assets,lambda m:m.shapes[0].indices.__setitem__(1,0)),(errno.ESTALE,None))
 
+    def test_owned_khajiit_mouths(self):
+        directory=os.environ.get('SKYRIM_TEST_ECE_EXPORT_DATA')
+        if not directory:
+            self.skipTest("Set SKYRIM_TEST_ECE_EXPORT_DATA to the privately extracted original models")
+        for head,eyes,mouth in [('maleheadkhajiit','eyeskhajiit','mouthkhajiit'),
+                                ('femaleheadkhajiit','eyeskhajiitfemale','mouthkhajiitfemale')]:
+            with self.subTest(head=head):
+                assets={name.encode(): (Path(directory)/(name+'.nif')).read_bytes() for name in (head,eyes,mouth)}
+                err,out=self.encode(assets)
+                self.assertEqual(err,0)
+                names,blocks=unpack_nif(out)
+                self.assertEqual(sum(kind=='NiTriShape' for kind,_ in blocks),3)
+                if mouth=='mouthkhajiit':
+                    source_names,source_blocks=unpack_nif(assets[mouth.encode()])
+                    data=next(b for k,b in source_blocks if k=='BSWArray')
+                    index=next(i for i,(k,b) in enumerate(blocks) if k=='BSWArray')
+                    cloned=blocks[index][1]
+                    self.assertEqual(cloned[4:],data[4:])
+                    self.assertEqual(names[struct.unpack_from('<I',cloned)[0]],source_names[struct.unpack_from('<I',data)[0]])
+                    self.assertTrue(any(k=='NiTriShape' and struct.unpack_from('<II',b,4)==(1,index) for k,b in blocks))
+
     def test_owned_five_parts(self):
         directory=os.environ.get('SKYRIM_TEST_ECE_EXPORT_DATA')
         if not directory:

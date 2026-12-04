@@ -171,6 +171,10 @@ struct Clone {
         else if(b.type=="NiAlphaProperty"){base();c.take(3);require(c.at==b.bytes.size());}
         else if(b.type=="NiStringExtraData"){stringref();stringref();require(c.at==b.bytes.size());}
         else if(b.type=="BSXFlags" || b.type=="NiIntegerExtraData"){stringref();c.take(4);require(c.at==b.bytes.size());}
+        else if(b.type=="BSWArray"){
+            // NiExtraData name, then a counted array of uint32 values (no links).
+            stringref();Id count=c.get();c.take(size_t(count)*4);require(c.at==b.bytes.size());
+        }
         else if(b.type=="BSShaderTextureSet"){
             Id n=c.get();require(n<=32);Bytes updated;put(updated,n);
             for(Id i=0;i<n;++i){string path=c.str();if(shape.has_textures && i<9 && shape.textures[i][0]) {
