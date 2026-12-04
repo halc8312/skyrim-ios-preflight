@@ -519,6 +519,7 @@ def summarize(lines):
         overlap = []
         covered = []
         host_covered = []
+        gpu_covered = []
         for s in spans:
             if s['kind'] == 'frame_gap':
                 continue
@@ -532,6 +533,10 @@ def summarize(lines):
                        'same' if f['thread']==s['thread'] else 'different'
             if s['kind'] in SAVE_LIFETIMES:
                 relation = 'handle_lifetime'
+            elif s['kind'] == 'gpu_command_buffer':
+                relation = 'gpu_execution'
+                if not s['failed'] and not s['estimated_end']:
+                    gpu_covered.append(covered[-1])
             overlap.append(dict(kind=s['kind'],thread_relation=relation, overlap_ms=common/1e6,
                 duration_ms=(s['end']-s['start'])/1e6, estimated_endpoint=bool(s['estimated_end']),
                 failed=bool(s['failed']), role=s['role'], source=s['source'], result=s['result']))
@@ -580,6 +585,7 @@ def summarize(lines):
             overlaps=overlap[:12], additional_overlaps=max(0,len(overlap)-12),
             sampled_work_overlap_union_ms=union/1e6,
             sampled_host_operation_overlap_union_ms=interval_union_ns(host_covered)/1e6,
+            sampled_gpu_command_overlap_union_ms=interval_union_ns(gpu_covered)/1e6 if gpu_covered else None,
             frame_interval_without_sampled_work_ms=(f['end']-f['start']-union)/1e6,
             sampling_status='drops_reported' if relevant_drops else
                 'possible_late_drops' if later_drops else
@@ -652,7 +658,8 @@ def summarize(lines):
                  'Unfinished waits and work completing after capture are absent even with zero drops. Missing or empty observations do not prove that a probe was enabled or that its target was reached.',
                  'Save candidates are filename-classified, not proof of autosave; their handle windows include idle time and exclude earlier serialization and later durability.',
                  'Save phases partition a written handle window at the last observed write start and entry to close. The last write can still be in flight at close. Older logs have only the overall window.',
-                 'Display and GPU kinds (display_*, gpu_*) use the Metal media clock, not the host wall clock. Presented times are when the frame was shown; GPU times are what the GPU reported for each command buffer.',
+                 'Display and GPU durations use the Metal media clock. Long presented intervals and completed GPU command intervals can be mapped to the host clock. GPU overlaps refer to execution intervals, not callback delivery or GPU occupancy.',
+                 'A null sampled_gpu_command_overlap_union_ms means no timed GPU buffer sample overlapped the gap. Older logs, short buffers, unavailable clock mapping and recorder drops can all leave it null.',
                  'gpu_frame_busy and gpu_frame_span group command buffers by the presented callback they completed before, not by the drawable they built. gpu_frame_span includes idle gaps between buffers. Neither is a CPU measurement.',
                  'Older logs have no display or GPU kinds; the display block is then absent, not zero.',
                  'Use a separate log for each launch; anonymous thread ordinals restart per process.'])

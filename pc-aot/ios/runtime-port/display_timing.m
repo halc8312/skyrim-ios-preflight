@@ -94,8 +94,14 @@ static id swizzled_next_drawable(id self, SEL command) {
 static void observe_command_buffer(id<MTLCommandBuffer> buffer) {
     if (!buffer) return;
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
-        skyrim_display_gpu_completed(media_ns(done.GPUStartTime), media_ns(done.GPUEndTime),
-                                     done.status == MTLCommandBufferStatusCompleted);
+        const uint64_t start = media_ns(done.GPUStartTime), end = media_ns(done.GPUEndTime);
+        const int ok = done.status == MTLCommandBufferStatusCompleted;
+        uint64_t host_end = 0;
+        if (ok && start && end >= start && end - start >= SKYRIM_PERF_OBSERVE_SPAN_NS) {
+            const uint64_t now_media = media_ns(CACurrentMediaTime());
+            host_end = skyrim_display_to_host_ns(end, now_media, skyrim_perf_now_ns());
+        }
+        skyrim_display_gpu_completed(start, end, ok, host_end);
     }];
 }
 

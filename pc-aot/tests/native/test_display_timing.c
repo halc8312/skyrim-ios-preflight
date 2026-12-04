@@ -90,15 +90,32 @@ static void long_gap_becomes_one_bounded_span(void) {
     assert(count(&w) == 2 && w.max_ns == 250 * MS);
 }
 
+static void long_gpu_buffer_records_execution_before_callback_delivery(void) {
+    drain_all();
+    /* GPU ran from 900 to 1000; completion arrived another 250 ms later. */
+    const uint64_t mapped = skyrim_display_to_host_ns(1000 * MS, 1250 * MS, 8250 * MS);
+    skyrim_display_gpu_completed(900 * MS, 1000 * MS, 1, mapped);
+    skyrim_display_gpu_completed(901 * MS, 1000 * MS, 1, 0);  /* below threshold */
+    skyrim_display_gpu_completed(900 * MS, 1000 * MS, 1, 0);  /* unmapped */
+    skyrim_display_gpu_completed(900 * MS, 1000 * MS, 1, MS); /* before host origin */
+    skyrim_display_gpu_completed(900 * MS, 1000 * MS, 0, mapped);
+    SkyrimPerfStalls s;
+    assert(skyrim_perf_stalls_take(&s) && s.count == 1);
+    assert(s.spans[0].kind == SKYRIM_PERF_GPU_COMMAND_BUFFER);
+    assert(s.spans[0].started_ns == 7900 * MS && s.spans[0].ended_ns == 8000 * MS);
+    SkyrimPerfWindow w = take(SKYRIM_PERF_GPU_COMMAND_BUFFER);
+    assert(count(&w) == 5 && w.failures == 1 && w.total_ns == 399 * MS);
+}
+
 static void gpu_totals_pair_with_the_next_presented_callback(void) {
     drain_all();
     /* Two overlapping buffers: busy time adds up, span does not double-count. */
-    skyrim_display_gpu_completed(1000 * MS, 1006 * MS, 1);
-    skyrim_display_gpu_completed(1004 * MS, 1010 * MS, 1);
-    skyrim_display_gpu_completed(1020 * MS, 1021 * MS, 1);
-    skyrim_display_gpu_completed(1030 * MS, 1031 * MS, 0);    /* Metal error */
-    skyrim_display_gpu_completed(0, 0, 1);                      /* never ran */
-    skyrim_display_gpu_completed(1050 * MS, 1049 * MS, 1);      /* end before start */
+    skyrim_display_gpu_completed(1000 * MS, 1006 * MS, 1, 0);
+    skyrim_display_gpu_completed(1004 * MS, 1010 * MS, 1, 0);
+    skyrim_display_gpu_completed(1020 * MS, 1021 * MS, 1, 0);
+    skyrim_display_gpu_completed(1030 * MS, 1031 * MS, 0, 0);    /* Metal error */
+    skyrim_display_gpu_completed(0, 0, 1, 0);                      /* never ran */
+    skyrim_display_gpu_completed(1050 * MS, 1049 * MS, 1, 0);      /* end before start */
     SkyrimPerfWindow w = take(SKYRIM_PERF_GPU_COMMAND_BUFFER);
     assert(count(&w) == 6 && w.failures == 3);
     assert(w.total_ns == (6 + 6 + 1) * MS);
@@ -120,7 +137,7 @@ static void gpu_totals_pair_with_the_next_presented_callback(void) {
 static void reset_forgets_the_reference(void) {
     drain_all();
     skyrim_display_presented(100 * MS, 0, 100 * MS, 9000 * MS);
-    skyrim_display_gpu_completed(10 * MS, 20 * MS, 1);
+    skyrim_display_gpu_completed(10 * MS, 20 * MS, 1, 0);
     skyrim_display_reset();   /* e.g. app went inactive: no interval across it */
     skyrim_display_presented(60000 * MS, 0, 60000 * MS, 70000 * MS);
     SkyrimPerfWindow w = take(SKYRIM_PERF_DISPLAY_INTERVAL);
@@ -149,7 +166,7 @@ static void observers_accept_only_their_own_kinds(void) {
 static void *gpu_producer(void *arg) {
     (void)arg;
     for (unsigned n = 0; n < 50000; ++n)
-        skyrim_display_gpu_completed((1 + n) * MS, (2 + n) * MS, 1);
+        skyrim_display_gpu_completed((1 + n) * MS, (2 + n) * MS, 1, 0);
     return NULL;
 }
 static void *present_producer(void *arg) {
@@ -176,6 +193,7 @@ static void concurrent_callbacks_do_not_crash_or_lose_buffers(void) {
 
 int main(void) {
     clock_mapping();
+    long_gpu_buffer_records_execution_before_callback_delivery();
     display_intervals_and_drops();
     long_gap_becomes_one_bounded_span();
     gpu_totals_pair_with_the_next_presented_callback();
@@ -185,8 +203,8 @@ int main(void) {
     /* Leave one of each kind for the reporter so the Python test can check the
      * exact lines the app would print: a failed buffer, a latency, a drop. */
     drain_all();
-    skyrim_display_gpu_completed(0, 0, 1);
-    skyrim_display_gpu_completed(10 * MS, 12 * MS, 1);
+    skyrim_display_gpu_completed(0, 0, 1, 0);
+    skyrim_display_gpu_completed(10 * MS, 12 * MS, 1, 0);
     skyrim_display_presented(0, 0, 0, 0);
     skyrim_display_presented(300 * MS, 290 * MS, 300 * MS, 9000 * MS);
     skyrim_perf_log_window();

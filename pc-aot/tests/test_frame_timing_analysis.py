@@ -43,6 +43,20 @@ class FrameTimingAnalysisTests(unittest.TestCase):
         legacy = stalls([], full=1)
         self.assertEqual(analyzer.summarize([legacy, legacy])['dropped_full'], 2)
 
+    def test_overlapping_gpu_execution_is_unioned_and_separate_from_host_work(self):
+        ms = 1_000_000
+        frame = (analyzer.KINDS.index('frame_gap'), 1, 300*ms, 600*ms, 0, 0)
+        gpu = analyzer.KINDS.index('gpu_command_buffer')
+        samples = [(gpu, 1, 250*ms, 400*ms, 0, 0),
+                   (gpu, 2, 350*ms, 480*ms, 0, 0),
+                   (gpu, 2, 600*ms, 710*ms, 0, 0)]
+        gap = analyzer.summarize([stalls([frame, *samples])])['longest_sampled_frame_gaps'][0]
+        self.assertEqual(gap['sampled_gpu_command_overlap_union_ms'], 180)
+        self.assertEqual(gap['sampled_host_operation_overlap_union_ms'], 0)
+        self.assertEqual([s['thread_relation'] for s in gap['overlaps']], ['gpu_execution']*2)
+        historic = analyzer.summarize([stalls([frame]), timing('gpu_command_buffer')])
+        self.assertIsNone(historic['longest_sampled_frame_gaps'][0]['sampled_gpu_command_overlap_union_ms'])
+
     def test_all_long_gaps_distinguish_observed_operations_from_context(self):
         ms = 1_000_000
         def row(kind, start, end):

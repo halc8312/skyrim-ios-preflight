@@ -24,8 +24,11 @@ void skyrim_display_presented(uint64_t presented_media_ns, uint64_t acquired_med
                               uint64_t now_media_ns, uint64_t now_host_ns);
 
 /* One completed command buffer. ok is 0 when Metal reports an error, or when
- * GPUStartTime/GPUEndTime are unusable (a buffer that never ran reports 0). */
-void skyrim_display_gpu_completed(uint64_t gpu_start_media_ns, uint64_t gpu_end_media_ns, int ok);
+ * GPUStartTime/GPUEndTime are unusable (a buffer that never ran reports 0).
+ * end_host_ns is the GPU end mapped to the host clock for long intervals,
+ * or zero when unavailable. The callback delivery time is not the GPU end. */
+void skyrim_display_gpu_completed(uint64_t gpu_start_media_ns, uint64_t gpu_end_media_ns,
+                                  int ok, uint64_t end_host_ns);
 
 /* Map a media-clock instant to the host clock: now_host - (now_media - t).
  * Returns 0 when it cannot be mapped (an instant in the future, or before the

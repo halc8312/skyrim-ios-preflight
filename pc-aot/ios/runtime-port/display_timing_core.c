@@ -38,13 +38,17 @@ static void atomic_max(_Atomic uint64_t *slot, uint64_t value) {
             slot, &old, value, memory_order_relaxed, memory_order_relaxed)) {}
 }
 
-void skyrim_display_gpu_completed(uint64_t start, uint64_t end, int ok) {
+void skyrim_display_gpu_completed(uint64_t start, uint64_t end, int ok, uint64_t end_host_ns) {
     if (!ok || !start || end < start) {
         /* Counted, never folded into the totals: a failed buffer has no span. */
         skyrim_perf_observe(SKYRIM_PERF_GPU_COMMAND_BUFFER, 0, 1);
         return;
     }
-    skyrim_perf_observe(SKYRIM_PERF_GPU_COMMAND_BUFFER, end - start, 0);
+    const uint64_t duration = end - start;
+    if (end_host_ns > duration)
+        skyrim_perf_observe_span(SKYRIM_PERF_GPU_COMMAND_BUFFER, end_host_ns - duration, end_host_ns);
+    else
+        skyrim_perf_observe(SKYRIM_PERF_GPU_COMMAND_BUFFER, duration, 0);
     atomic_fetch_add_explicit(&gpu_busy_ns, end - start, memory_order_relaxed);
     atomic_fetch_add_explicit(&gpu_buffers, 1, memory_order_relaxed);
     atomic_min(&gpu_first_start_ns, start);
