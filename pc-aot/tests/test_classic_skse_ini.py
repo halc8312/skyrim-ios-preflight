@@ -95,14 +95,14 @@ int main(void) {
                             *defines, str(fixture), "-o", str(exe)], check=True, timeout=60)
             subprocess.run([str(exe)], check=True, timeout=10)
 
-    def run_fixture(self, name):
+    def run_fixture(self, name, flags=()):
         classic.prepare(self.vendor, self.stage)
         executable = self.stage.parent / name
         sanitizers = []
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             sanitizers = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
         subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                        *sanitizers, "-I", str(self.stage), "-I", str(PORT),
+                        *sanitizers, *flags, "-I", str(self.stage), "-I", str(PORT),
                         str(ROOT / "tests/native" / (name + ".c")),
                         str(self.stage / "skse_compat_values.c"), "-lm", "-o", str(executable)],
                        check=True, timeout=60)
@@ -167,6 +167,10 @@ int main(void) {
         self.assertEqual(result.stderr.splitlines(), ["IOS_CLASSIC_RELEASE value=48"])
 
     @unittest.skipUnless(os.name == "posix", "needs a POSIX C compiler")
+    def test_face_preset_methods_resolve_the_receiver_and_preserve_shared_defaults(self):
+        for flags in ((), ("-DSKYRIM_IOS_MOD_HOOKS",)):
+            self.run_fixture("test_classic_skse_face_preset", flags)
+
     def test_game_queries_read_loaded_files_and_master_indices(self):
         lines = self.run_fixture("test_classic_skse_mod_list")
         self.assertEqual(len(lines), len(set(lines)))

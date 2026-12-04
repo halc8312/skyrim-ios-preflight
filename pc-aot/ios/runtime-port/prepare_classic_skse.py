@@ -274,6 +274,25 @@ def adapt_skyui_density(name, text):
         "                {\n" + invoke + "\n                }"), name)
 
 
+def adapt_face_presets(name, text):
+    if name == "skse_compat.h":
+        return replace_once(text, " S_METHOD=0x8000",
+                            " S_FACE_PRESET_GET=1350,S_FACE_PRESET_SET,\n S_METHOD=0x8000", name)
+    if name == "skse_compat_values.c":
+        end = "\n#endif\n};\n#undef F"
+        rows = ('\n    F("ActorBase","GetFacePreset",3,1,3,0,0,0,S_METHOD|S_FACE_PRESET_GET),'
+                '\n    F("ActorBase","SetFacePreset",0,2,3,3,0,0,S_METHOD|S_FACE_PRESET_SET),')
+        return replace_once(text, end, rows + end, name)
+    if name == "skse_system.c":
+        include = '#include "classic_skse_control.h"'
+        text = replace_once(text, include, include + '\n#include "classic_skse_face_preset.h"', name)
+        dispatch = "    if (op >= S_MODEVENT_CREATE && op <= S_MODEVENT_RELEASE)"
+        return replace_once(text, dispatch,
+                            "    if (op == S_FACE_PRESET_GET || op == S_FACE_PRESET_SET)\n"
+                            "        return skse_classic_face_preset(c, base, op, args, result);\n" + dispatch, name)
+    return text
+
+
 def adapt_dll_only(text):
     name = "skse_compat.c"
     enabled = "int skse_skyui_enabled(void) {\n"
@@ -313,14 +332,15 @@ def prepare(source, runtime, save_observe=False, load_observe=False):
         events = adapt_mod_event(name, epoch)
         controls = adapt_controls(name, events)
         density = adapt_skyui_density(name, controls)
-        new = adapt_dll_only(density) if name == "skse_compat.c" else density
+        old_overlay = adapt_dll_only(density) if name == "skse_compat.c" else density
+        new = adapt_face_presets(name, old_overlay)
         target = runtime / name
         if target.is_symlink() or target.samefile(source / name):
             raise ValueError(f"{name}: expected an independent staged copy")
         old = target.read_text(encoding="utf-8")
         if old != new:
             stages = [original, previous, adapted, before_input_queries, input_queries, release_logged, int0, values,
-                      epoch, events, controls, density]
+                      epoch, events, controls, density, old_overlay]
             if name == "skse_compat.c":
                 # Earlier stages that already carry the VM generation call.
                 for stage in stages[2:7]:
