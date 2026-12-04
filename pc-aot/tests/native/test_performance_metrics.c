@@ -38,6 +38,10 @@ int main(void) {
         skyrim_perf_take(SKYRIM_PERF_FRAME_GAP, &w);
         assert(count(&w) == 1 && w.buckets[i + 1] == 1 && w.total_ns == limit + 1);
     }
+    skyrim_perf_record(SKYRIM_PERF_FRAME_GAP, UINT64_MAX, 0, 0);
+    skyrim_perf_take(SKYRIM_PERF_FRAME_GAP, &w);
+    assert(count(&w) == 1 && w.buckets[SKYRIM_PERF_BUCKET_COUNT - 1] == 1 &&
+           w.total_ns == UINT64_MAX && w.max_ns == UINT64_MAX);
     skyrim_perf_record(SKYRIM_PERF_COMPUTE_PIPELINE, 5000, 1, 0);
     skyrim_perf_take(SKYRIM_PERF_COMPUTE_PIPELINE, &w);
     assert(count(&w) == 1 && w.failures == 1 && w.max_ns == 5000);

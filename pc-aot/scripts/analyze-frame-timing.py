@@ -43,6 +43,11 @@ LOCK_OPERATIONS = ('unknown', 'd3d9_other', 'd3d9_present', 'audio_other',
                    'audio_destroy', 'com_lookup', 'com_wrap', 'com_forget',
                    'shadow_cleanup', 'bc_cleanup', 'adpcm_decode', 'audio_reset')
 LOCK_FIELDS = 'lock,phase,operation,instance,thread,owner_thread,owner_operation,start_ns,end_ns,cpu_ns,cpu_valid'
+SAVE_LIFETIMES = {'save_candidate_window', 'save_first_to_last_write_start', 'save_last_write_start_to_close'}
+# These spans describe outcomes or elapsed handle lifetimes. They can cover an
+# entire frame even when no instrumented host operation ran in that interval.
+CONTEXT_SPANS = SAVE_LIFETIMES | {'frame_gap', 'pacer_overrun', 'display_interval',
+    'display_dropped', 'display_latency', 'gpu_command_buffer', 'gpu_frame_busy', 'gpu_frame_span'}
 
 
 def unsigned(value):
@@ -300,6 +305,35 @@ def interval_union_ns(intervals):
     return total
 
 
+def sampled_long_gap_summary(spans, lock_spans, drop_windows=()):
+    frames = sorted({(s['end'], s['start'], s['thread']) for s in spans
+                     if s['kind'] == 'frame_gap' and s['end'] - s['start'] > 100_000_000})
+    # For each frame, only spans starting before its end can overlap. Among
+    # those, one ending after its start suffices, including nested spans.
+    events = []
+    if frames:
+        events.extend((s['start'], s['end'], 0) for s in spans if s['kind'] not in CONTEXT_SPANS)
+        events.extend((s['start'], s['end'], 1) for s in lock_spans)
+        events.extend((w['start'], w['end'], 2) for w in drop_windows if w and w['end'] > w['start'])
+        events.sort()
+    latest_end = [0, 0, 0]
+    cursor = host = lock_only = no_match_with_drops = 0
+    for end, start, _thread in frames:
+        while cursor < len(events) and events[cursor][0] < end:
+            _, finish, category = events[cursor]
+            latest_end[category] = max(latest_end[category], finish)
+            cursor += 1
+        if latest_end[0] > start:
+            host += 1
+        elif latest_end[1] > start:
+            lock_only += 1
+        elif latest_end[2] > start:
+            no_match_with_drops += 1
+    return dict(sampled=len(frames), with_host_operation=host, with_lock_only=lock_only,
+                without_sampled_host_or_lock=len(frames)-host-lock_only,
+                without_sampled_host_or_lock_in_drop_window=no_match_with_drops)
+
+
 def summarize(lines):
     aggregate = {}
     shader_reporter_records = {}
@@ -316,6 +350,8 @@ def summarize(lines):
     current_window = None
     timing_origin = None
     invalid = duplicate = dropped_busy = dropped_full = timing_records = stall_records = 0
+    last_stall_end = duplicate_stall_records = 0
+    last_stall_payload = None
     last_end = 0
     current_kinds = set()
     for line in lines:
@@ -420,6 +456,19 @@ def summarize(lines):
                 timing_records += 1
             else:
                 samples, busy, full, window = stalls(tail, include_window=True)
+                if window:
+                    # Schema 3 emits at most one drain per monotonic end time.
+                    # Earlier schemas do not identify drains, so retain them.
+                    end = window['end']
+                    payload = (window['start'], busy, full, [s.copy() for s in samples])
+                    if end < last_stall_end:
+                        raise RuntimeError('stall clock moved backwards; use one unmodified launch log')
+                    if end == last_stall_end:
+                        if payload != last_stall_payload:
+                            raise RuntimeError('conflicting stall records with the same window end')
+                        duplicate_stall_records += 1
+                        continue
+                    last_stall_end, last_stall_payload = end, payload
                 if len(spans)+len(samples) > MAX_SPANS:
                     raise RuntimeError('span bound exceeded; use a shorter single-launch log')
                 if len(sampling_windows) >= MAX_SPANS:
@@ -469,6 +518,7 @@ def summarize(lines):
     for f in frames:
         overlap = []
         covered = []
+        host_covered = []
         for s in spans:
             if s['kind'] == 'frame_gap':
                 continue
@@ -476,9 +526,11 @@ def summarize(lines):
             if common <= 0:
                 continue
             covered.append((max(f['start'],s['start']), min(f['end'],s['end'])))
+            if s['kind'] not in CONTEXT_SPANS:
+                host_covered.append(covered[-1])
             relation = 'unknown' if not f['thread'] or not s['thread'] else \
                        'same' if f['thread']==s['thread'] else 'different'
-            if s['kind'] in ('save_candidate_window', 'save_first_to_last_write_start', 'save_last_write_start_to_close'):
+            if s['kind'] in SAVE_LIFETIMES:
                 relation = 'handle_lifetime'
             overlap.append(dict(kind=s['kind'],thread_relation=relation, overlap_ms=common/1e6,
                 duration_ms=(s['end']-s['start'])/1e6, estimated_endpoint=bool(s['estimated_end']),
@@ -527,6 +579,7 @@ def summarize(lines):
             duration_ms=(f['end']-f['start'])/1e6, estimated_endpoint=bool(f['estimated_end']),
             overlaps=overlap[:12], additional_overlaps=max(0,len(overlap)-12),
             sampled_work_overlap_union_ms=union/1e6,
+            sampled_host_operation_overlap_union_ms=interval_union_ns(host_covered)/1e6,
             frame_interval_without_sampled_work_ms=(f['end']-f['start']-union)/1e6,
             sampling_status='drops_reported' if relevant_drops else
                 'possible_late_drops' if later_drops else
@@ -569,8 +622,12 @@ def summarize(lines):
                                         lead_drops, launch_origin, timing_origin),
         timing_records=timing_records, stall_records=stall_records, invalid_records=invalid, display=display,
         work_contexts=list(contexts.values()), duplicate_context_records=context_duplicates,
-        duplicate_timing_records=duplicate, sampled_spans=len(spans), dropped_busy=dropped_busy,
+        duplicate_timing_records=duplicate, duplicate_stall_records=duplicate_stall_records,
+        sampled_spans=len(spans), dropped_busy=dropped_busy,
         dropped_full=dropped_full, kinds=kinds, longest_sampled_frame_gaps=correlations,
+        sampled_frame_gaps_over_100ms=sampled_long_gap_summary(spans, lock_spans, (
+            rec['window'] for windows in (sampling_windows, lock_windows) for rec in windows
+            if rec['dropped_busy'] or rec['dropped_full'])),
         sampling_windows_with_drops=sum(bool(r['dropped_busy'] or r['dropped_full']) for r in sampling_windows),
         lock_records=len(lock_windows), sampled_lock_spans=len(lock_spans),
         duplicate_lock_records=lock_duplicates,
@@ -579,6 +636,9 @@ def summarize(lines):
         lock_observed_totals={key: sum(r['totals'][i] for r in lock_windows)
             for i, key in enumerate(('wait_count', 'wait_ns', 'hold_count', 'hold_ns', 'work_count', 'work_ns'))},
         caveats=['Histogram windows may straddle concurrent updates; percentiles are bucket ranges.',
+                 'sampled_frame_gaps_over_100ms covers distinct sampled gaps beyond the top 20. Histogram counts can differ when individual spans or histogram records are missing.',
+                 'The drop-window subset counts positive overlap with known or inferred recorder windows reporting drops. Unplaced or later completion-window drops may also hide operations.',
+                 'Host operation overlap includes waits and work on other threads. Display/GPU observations, pacing overruns and save handle lifetimes are context only; the legacy work union also includes these spans.',
                  'Slow spans are incomplete samples; absence of overlap does not exclude a cause.',
                  'Overlapping or nested durations must not be added together.',
                  'Work-overlap union is across recorded threads, not causal attribution or GPU/CPU time. Uncovered time is not proof of guest CPU work.',

@@ -30,6 +30,52 @@ def stalls_v3(items, start, end, busy=0, full=0):
         'estimated_end spans=', 'estimated_end,role,source,result spans=')
 
 class FrameTimingAnalysisTests(unittest.TestCase):
+    def test_explicit_stall_window_replay_does_not_duplicate_gaps_or_drops(self):
+        frame = (0, 1, 1, 150000001, 0, 0, 0, 0, 0)
+        row = stalls_v3([frame], 1, 200000001, full=3)
+        result = analyzer.summarize([row, row])
+        self.assertEqual((result['duplicate_stall_records'], result['stall_records'],
+                          result['sampled_spans'], result['dropped_full']), (1, 1, 1, 3))
+        with self.assertRaisesRegex(RuntimeError, 'conflicting stall'):
+            analyzer.summarize([row, stalls_v3([], 1, 200000001, full=3)])
+        with self.assertRaisesRegex(RuntimeError, 'backwards'):
+            analyzer.summarize([row, stalls_v3([], 1, 180000001)])
+        legacy = stalls([], full=1)
+        self.assertEqual(analyzer.summarize([legacy, legacy])['dropped_full'], 2)
+
+    def test_all_long_gaps_distinguish_observed_operations_from_context(self):
+        ms = 1_000_000
+        def row(kind, start, end):
+            return (analyzer.KINDS.index(kind), 1, start * ms, end * ms, 0, 0)
+        frames = [row('frame_gap', i * 400, i * 400 + 200) for i in range(1, 22)]
+        rows = [stalls([f]) for f in frames]
+        rows += [stalls([frames[0], row('frame_gap', 9000, 9100)]),
+                 stalls([row('display_interval', 400, 600),
+                         row('save_candidate_window', 400, 600),
+                         row('pacer_overrun', 410, 590)]),
+                 stalls([row('texture_load', 350, 400), row('present_host', 600, 660)]),
+                 stalls([row('graphics_pipeline', 8400, 8510), row('mvk_msl_wait', 8420, 8480)])]
+        rows += [stalls_v3([], 450 * ms, 800 * ms, full=2)]
+        result = analyzer.summarize(rows)
+        self.assertEqual(result['sampled_frame_gaps_over_100ms'],
+                         dict(sampled=21, with_host_operation=1, with_lock_only=0,
+                              without_sampled_host_or_lock=20, without_sampled_host_or_lock_in_drop_window=1))
+        self.assertEqual(len(result['longest_sampled_frame_gaps']), 20)
+        gap = result['longest_sampled_frame_gaps'][0]
+        self.assertEqual(gap['sampled_work_overlap_union_ms'], 200)
+        self.assertEqual(gap['sampled_host_operation_overlap_union_ms'], 0)
+        nested = analyzer.summarize([stalls([frames[-1]]), rows[-2]])
+        self.assertEqual(nested['longest_sampled_frame_gaps'][0]['sampled_host_operation_overlap_union_ms'], 110)
+
+    def test_lock_only_summary_includes_nested_and_touching_intervals(self):
+        ms = 1_000_000
+        spans = [dict(kind='frame_gap', thread=3, start=t*ms, end=(t+150)*ms) for t in (100, 300, 600)]
+        spans.append(dict(kind='read_file', thread=4, start=420*ms, end=510*ms))
+        locks = [dict(start=90*ms, end=600*ms), dict(start=150*ms, end=200*ms)]
+        self.assertEqual(analyzer.sampled_long_gap_summary(spans, locks),
+                         dict(sampled=3, with_host_operation=1, with_lock_only=1,
+                              without_sampled_host_or_lock=1, without_sampled_host_or_lock_in_drop_window=0))
+
     def test_public_schema_matches_real_recorder(self):
         source=(ROOT/'ios/runtime-port/performance_metrics.c').read_text()
         bounds=source.split('static const uint64_t upper_ns[SKYRIM_PERF_BUCKET_COUNT] = {',1)[1].split('};',1)[0]

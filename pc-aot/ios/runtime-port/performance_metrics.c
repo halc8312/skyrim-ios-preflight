@@ -245,14 +245,21 @@ uint64_t skyrim_perf_bucket_upper_ns(unsigned bucket) {
     return upper_ns[bucket < SKYRIM_PERF_BUCKET_COUNT ? bucket : SKYRIM_PERF_BUCKET_COUNT - 1];
 }
 
-static void histogram_record(PerfAtomic *p, uint64_t elapsed, int failed, uint64_t sleeps) {
-    unsigned lo = 0, hi = SKYRIM_PERF_BUCKET_COUNT - 1;
-    while (lo < hi) {
-        unsigned mid = lo + (hi - lo) / 2;
-        if (elapsed <= upper_ns[mid]) hi = mid;
-        else lo = mid + 1;
+static unsigned histogram_bucket(uint64_t elapsed) {
+    /* Keep ceil(remaining / 2) candidates on either decision. This makes
+     * the search depth fixed and lets the compiler unroll the comparisons.
+     * For odd widths the lower half keeps one harmless extra candidate. */
+    unsigned first = 0;
+    for (unsigned remaining = SKYRIM_PERF_BUCKET_COUNT; remaining > 1; remaining -= remaining / 2) {
+        unsigned half = remaining / 2;
+        if (elapsed > upper_ns[first + half - 1]) first += half;
     }
-    atomic_fetch_add_explicit(&p->buckets[lo], 1, memory_order_relaxed);
+    return first;
+}
+
+static void histogram_record(PerfAtomic *p, uint64_t elapsed, int failed, uint64_t sleeps) {
+    unsigned bucket = histogram_bucket(elapsed);
+    atomic_fetch_add_explicit(&p->buckets[bucket], 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&p->total_ns, elapsed, memory_order_relaxed);
     if (failed) atomic_fetch_add_explicit(&p->failures, 1, memory_order_relaxed);
     if (sleeps) atomic_fetch_add_explicit(&p->sleep_calls, sleeps, memory_order_relaxed);

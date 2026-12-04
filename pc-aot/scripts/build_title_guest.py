@@ -166,6 +166,8 @@ def main(argv=None):
                         "(fuz_menu, fuz_world, vm_lifecycle, chargen_precache, chargen_slider)")
     p.add_argument("--x87-top-trial", action="store_true",
                    help="Apply patch 0009 only outside verified Classic and MOD units")
+    p.add_argument("--vectorize-trial", action="store_true",
+                   help="Enable Clang loop and SLP vectorization on original numbered guest units in a separate build")
     p.add_argument("--llvm-bin",type=Path,help="Windows LLVM bin directory; defaults to SKYRIM_LLVM_BIN, PATH, or Program Files/LLVM/bin")
     p.add_argument("--darwin-headers",type=Path,help="Windows public any-darwin-any include directory; alternatively set SKYRIM_DARWIN_HEADERS")
     a=p.parse_args(argv)
@@ -207,6 +209,8 @@ def main(argv=None):
         build=build.with_name(f"{build.name}-hooks-{hook_groups}")
     if a.x87_top_trial:
         build=build.with_name(f"{build.name}-x87-top-trial")
+    if a.vectorize_trial:
+        build=build.with_name(f"{build.name}-vectorize-trial")
     objects=build/"objects"
     logs=build/"logs"
     objects.mkdir(parents=True,exist_ok=True)
@@ -247,6 +251,14 @@ def main(argv=None):
                         mod_hook_staged_units=staged_units)
     if trial_evidence:
         contract["x87_top_trial"] = trial_evidence
+    vector_flags = ["-fvectorize", "-fslp-vectorize"]
+    vector_units = set()
+    if a.vectorize_trial:
+        vector_units = {s.name for s in generated_sources
+                        if s.parent == stage/"gen" and re.fullmatch(r"exe_[0-9]+\.c", s.name)}
+        if not vector_units:
+            raise ValueError("No original numbered guest units available for vectorization")
+        contract["vectorize_trial"] = {"flags": vector_flags, "units": sorted(vector_units)}
     contract_file=build/"compile-contract.json"
     if contract_file.exists() and json.loads(contract_file.read_text())!=contract:
         raise ValueError("Compilation settings changed; preserve the old stage")
@@ -268,6 +280,8 @@ def main(argv=None):
                        f"-DPC_GUEST_MOD_HOOKS_COMPILED={hook_groups}u"]
         if trial_evidence and source.name in trial_evidence["changed_units"]:
             options = [*options, "-include", str(trial_header)]
+        if source.name in vector_units:
+            options = [*options, *vector_flags]
         command([tool["clang"],*options,"-c",source,"-o",obj],logs/(source.stem+".log"))
         evidence = {"source_sha256":source_hash, "object_sha256":digest(obj),
                     "seconds":round(time.monotonic()-started,2)}
@@ -330,6 +344,8 @@ def main(argv=None):
         result["x87_top_trial"] = {"patch_sha256":trial_evidence["patch_sha256"],
                                    "changed_units":len(trial_evidence["changed_units"]),
                                    "preserved_units":len(trial_evidence["preserved_units"])}
+    if a.vectorize_trial:
+        result["vectorize_trial"] = {"flags": vector_flags, "units": len(vector_units)}
     (build/"result.json").write_text(json.dumps(result,indent=2)+"\n")
     print(json.dumps(result),flush=True)
 

@@ -251,6 +251,28 @@ class BuildTests(unittest.TestCase):
             self.build()
         self.assertEqual(self.calls,[])
 
+    def test_vector_trial_preserves_baseline_and_reuses_its_own_objects(self):
+        (self.stage/"gen/exe_table.c").write_text("/* synthetic table */")
+        self.build()
+        baseline = self.stage/"arm64-ios/compile-contract.json"
+        original = baseline.read_bytes()
+        self.assertNotIn("vectorize_trial", json.loads(original))
+        self.assertFalse(any("-fvectorize" in cmd for cmd in self.calls))
+        args = [str(self.stage), "--vectorize-trial", "--jobs", "1"]
+        self.calls.clear()
+        builder.main(args)
+        commands = {Path(cmd[cmd.index("-c") + 1]).name: cmd for cmd in self.calls if "-c" in cmd}
+        self.assertEqual(set(commands), {"exe_0.c", "exe_table.c", "pc_guest_library.c"})
+        for name, cmd in commands.items():
+            for flag in ("-fvectorize", "-fslp-vectorize"):
+                self.assertEqual(flag in cmd, name == "exe_0.c")
+        evidence = json.loads((self.stage/"arm64-ios-vectorize-trial/compile-contract.json").read_text())
+        self.assertEqual(evidence["vectorize_trial"]["units"], ["exe_0.c"])
+        self.calls.clear()
+        builder.main(args)
+        self.assertFalse(any("-c" in cmd for cmd in self.calls))
+        self.assertEqual(baseline.read_bytes(), original)
+
     def test_classic_variant_uses_separate_objects_bindings_and_framework_identity(self):
         with mock.patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
             import classic_skse_guest as classic
@@ -359,7 +381,14 @@ class BuildTests(unittest.TestCase):
                 (self.abi / name).write_bytes(b"/* test */")
             with mock.patch.dict(hooks.STAGES, {"chargen_precache": lambda root: {"exe_7.c": b"/* gate */"}}, clear=True):
                 builder.main([str(self.stage), "--jobs", "1", "--classic-skse", "--mod-hooks", "chargen_precache"])
-        compiled = {Path(cmd[cmd.index("-c") + 1]).name: cmd for cmd in self.calls if "-c" in cmd}
+                baseline_calls = list(self.calls)
+                (gen / "exe_8.c").write_bytes(b"/* original guest unit */")
+                self.calls.clear()
+                builder.main([str(self.stage), "--jobs", "1", "--classic-skse", "--mod-hooks",
+                              "chargen_precache", "--vectorize-trial"])
+                self.assertEqual([Path(cmd[cmd.index("-c")+1]).name for cmd in self.calls if "-fvectorize" in cmd],
+                                 ["exe_8.c"])
+        compiled = {Path(cmd[cmd.index("-c") + 1]).name: cmd for cmd in baseline_calls if "-c" in cmd}
         self.assertEqual(set(compiled), {"exe_0.c", "exe_7.c", "exe_table.c", "pc_guest_library.c",
                                          "pc_guest_skse_library.c", "pc_guest_mod_hooks_library.c"})
         for name, cmd in compiled.items():
