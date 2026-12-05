@@ -900,7 +900,9 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self checkJournalEditConfirmation:base];
     [self reopenECE:base stage:@"-ECETrialFace" arabic:YES];
     XCTAssertTrue([self.app.staticTexts[@"اختر إعدادًا مسبقًا لتطبيق ملامح الوجه القياسية المسجّلة فيه."] waitForExistenceWithTimeout:8]);
-    [self tapECEAction:@"تفاصيل الوجه في ECE"];
+    // The back button is also labelled with the live editor's title.
+    // This case exercises the preset list's own details row.
+    [[self findRow:@"تفاصيل الوجه في ECE"] tap];
     XCUIElement *ear = self.app.cells[@"ece-named-51"];
     XCTAssertTrue([ear waitForExistenceWithTimeout:8]);
     [ear tap];
