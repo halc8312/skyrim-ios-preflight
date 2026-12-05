@@ -16,7 +16,7 @@ typedef struct {
     uint64_t profile_generation, menu_generation;
 } SkyrimEceScope;
 
-typedef enum { SKYRIM_ECE_IMPORTED = 1, SKYRIM_ECE_BUNDLED } SkyrimEcePresetKind;
+typedef enum { SKYRIM_ECE_IMPORTED = 1, SKYRIM_ECE_BUNDLED, SKYRIM_ECE_VERTEX_DRAFT } SkyrimEcePresetKind;
 typedef struct {
     SkyrimEcePresetKind kind;
     unsigned index; /* Imported 1..40, bundled 0..9 */
@@ -61,6 +61,10 @@ SkyrimEceView skyrim_ece_request_snapshot(void);
 bool skyrim_ece_request_select(const SkyrimEceView *seen, SkyrimEceWhen when,
                                const SkyrimEceChoice *choice, SkyrimEceView *selected);
 bool skyrim_ece_request_confirm(const SkyrimEceView *selected);
+/* Explicit Apply in the editor. Retain the exact bytes only for this live request.
+ * The engine takes ownership once, after claiming on the menu thread. */
+bool skyrim_ece_request_apply_vertex_draft(const SkyrimEceView *seen, const SkyrimEceChoice *choice,
+                                          const void *bytes, size_t length);
 bool skyrim_ece_request_cancel(uint64_t serial);
 
 struct CPU;
@@ -69,6 +73,7 @@ typedef struct {
     const struct CPU *cpu;
     uint32_t menu, actor, base;
 } SkyrimEceOwner;
+uint8_t *skyrim_ece_request_take_vertex_draft(const SkyrimEceOwner *owner, uint64_t serial, size_t *length);
 
 /* Trusted host only. Open once per instance, never every frame. Call
  * again on recreation, even at the same address. Close on destruction.

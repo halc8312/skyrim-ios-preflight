@@ -578,6 +578,37 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         XCTAssertEqualObjects(mirror.value,@"1");
         XCTAssertEqualObjects(area.value,@"1");
     }
+
+    [self.app terminate];
+    self.app.launchArguments=@[@"-AppleLanguages",@"(en)",@"-AppleLocale",@"en_US",
+        @"-mobile-settings-v1",@"{language = 0;}",@"-TestECESculptEditor"];
+    [self.app launch];
+    XCUIElement *tool=self.app.buttons[@"ece-sculpt-tool"];
+    XCTAssertTrue([tool waitForExistenceWithTimeout:8]);
+    XCTAssertEqualObjects(tool.label,@"Vertex editing");
+    [tool tap];
+    XCTAssertEqualObjects(tool.label,@"Brush");
+    XCUIElement *point=self.app.buttons[@"ece-fixture-point"];
+    [point tap];
+    XCUIElement *apply=self.app.buttons[@"ece-apply-vertices"], *undo=self.app.buttons[@"ece-undo"];
+    XCUIElement *plus=self.app.buttons[@"ece-plus-vertex-0"];
+    XCTAssertFalse(apply.enabled);
+    [plus tap];
+    XCTAssertTrue(apply.enabled && undo.enabled);
+    [undo tap];
+    XCTAssertFalse(apply.enabled || undo.enabled);
+    [tool tap];
+    XCTAssertTrue([self.app.switches[@"ece-sculpt-mirror"] waitForExistenceWithTimeout:4]);
+    [point tap]; // Return to the axes with the same point selected.
+    [plus tap];
+    [apply tap];
+    XCTAssertTrue([self.app.buttons[@"ece-fixture-applied"] waitForExistenceWithTimeout:8]);
+    [self.app.buttons[@"ece-choose-part"] tap];
+    [self.app.buttons[@"Nose"] tap];
+    [self.app.buttons[@"ece-plus-12"] tap];
+    [tool tap];
+    XCTAssertFalse(apply.enabled);
+    XCTAssertTrue(self.app.navigationBars.buttons[@"ece-save-copy"].enabled);
 }
 - (void)openTrialPresetsInArabic:(BOOL)arabic {
     [[self findRow:arabic ? @"إدارة التعديلات" : @"MODの管理"] tap];
@@ -604,6 +635,36 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     } while(until.timeIntervalSinceNow>0);
     XCTFail(@"Camera menu item %@ was unavailable. %@", title, self.app.debugDescription);
 }
+- (void)checkDirectLiveNamedEditor {
+    XCUIElement *list=self.app.tables[@"ece-named-list"];
+    XCTAssertTrue([list waitForExistenceWithTimeout:8]);
+    XCUIElement *ear=list.cells[@"ece-named-51"];
+    XCTAssertTrue([ear waitForExistenceWithTimeout:8]);
+    [ear tap];
+    XCUIElement *slider=self.app.sliders.firstMatch, *apply=self.app.buttons[@"ece-named-apply"];
+    XCTAssertTrue([apply waitForExistenceWithTimeout:8]);
+    XCTAssertFalse(apply.enabled);
+    NSString *original=[slider.value description];
+    [slider adjustToNormalizedSliderPosition:.22];
+    NSString *selected=[slider.value description];
+    XCTAssertNotEqualObjects(selected,original);
+    XCTAssertTrue(apply.enabled);
+    [apply tap];
+    XCUIElement *entry=self.app.buttons[@"ece-game-entry"];
+    XCTNSPredicateExpectation *closed=[[XCTNSPredicateExpectation alloc] initWithPredicate:
+        [NSPredicate predicateWithFormat:@"exists == NO"] object:apply];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[closed] timeout:8],XCTWaiterResultCompleted);
+    XCTNSPredicateExpectation *playable=[[XCTNSPredicateExpectation alloc] initWithPredicate:
+        [NSPredicate predicateWithFormat:@"exists == YES AND hittable == YES"] object:entry];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[playable] timeout:8],XCTWaiterResultCompleted);
+    [entry tap];
+    XCTAssertTrue([ear waitForExistenceWithTimeout:8]);
+    [ear tap];
+    XCTAssertTrue([slider waitForExistenceWithTimeout:8]);
+    XCTAssertEqualObjects([slider.value description],selected);
+    XCTAssertFalse(apply.enabled);
+    [self goBackFrom:@"حدّة طرف الأذن"];
+}
 - (void)checkCharacterCamera:(XCUIElement *)entry {
     NSArray *actions=@[
         @[@"إضاءة الشخصية",@"أبيض · قريب",@"camera-0-3"],
@@ -611,8 +672,13 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         @[@"اتجاه الكاميرا",@"انظر إلى اليسار",@"camera-3--5"],
         @[@"تقريب الكاميرا",@"مجال الرؤية",@"camera-2-57"]
     ];
+    XCUIElement *options=self.app.buttons[@"ece-appearance-options"];
+    XCTAssertTrue(canHit(options));
+    XCTAssertEqualObjects(options.label,@"خيارات المظهر");
+    XCTAssertGreaterThanOrEqual(options.frame.size.width,44.0);
+    XCTAssertFalse(CGRectIntersectsRect(options.frame,entry.frame));
     for(NSArray<NSString *> *action in actions) {
-        [entry tap];
+        [options tap];
         [self tapCameraMenuItem:action[0]];
         [self tapCameraMenuItem:action[1]];
         if([action[2] isEqualToString:@"camera-2-57"]) {
@@ -627,6 +693,20 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         XCTAssertEqual([XCTWaiter waitForExpectations:@[delivered] timeout:6],XCTWaiterResultCompleted);
     }
 }
+- (void)checkJournalEditConfirmation:(NSArray<NSString *> *)base {
+    [self.app terminate];
+    self.app.launchArguments=[base arrayByAddingObjectsFromArray:@[@"-ECETrialCopy",@"-TestECEJournalShortcut"]];
+    [self.app launch];
+    XCUIElement *edit=self.app.buttons[@"ece-game-entry"], *options=self.app.buttons[@"ece-appearance-options"];
+    XCTAssertTrue([edit waitForExistenceWithTimeout:8] && canHit(edit) && canHit(options));
+    [edit tap];
+    NSString *run=@"تنفيذ \u2066showracemenu\u2069";
+    XCUIElement *review=self.app.alerts[run];
+    XCTAssertTrue([review waitForExistenceWithTimeout:10]);
+    XCTAssertTrue(review.buttons[run].exists);
+    [review.buttons[@"إلغاء"] tap];
+    XCTAssertFalse(self.app.navigationBars.buttons[@"ece-open-presets"].exists);
+}
 - (void)reopenECE:(NSArray<NSString *> *)arguments stage:(NSString *)stage arabic:(BOOL)arabic {
     [self.app terminate];
     self.app.launchArguments = [arguments arrayByAddingObject:stage];
@@ -637,7 +717,10 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         XCTAssertTrue(arabic);
         [self checkCharacterCamera:entry];
         [entry tap];
-        [self tapCameraMenuItem:@"تعديل المظهر"];
+        [self checkDirectLiveNamedEditor];
+        XCUIElement *presets=self.app.buttons[@"ece-open-presets"];
+        XCTAssertTrue([presets waitForExistenceWithTimeout:8]);
+        [presets tap];
     } else {
         XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:10]);
         [self openTrialPresetsInArabic:arabic];
@@ -779,13 +862,23 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"#1"];
     [self tapECEAction:jaCreate];
     [self chooseECEAlert:jaCreate action:@"キャンセル"];
-    [self tapECEAction:jaCreate];
-    XCTAssertTrue([self.app.alerts[jaCreate] waitForExistenceWithTimeout:8]);
-    [self capture:@"ece-trial-create-japanese"];
-    [self chooseECEAlert:jaCreate action:@"作成"];
     [self goBackFrom:@"Enhanced Character Edit"];
     [self goBackFrom:@"MODの機能"];
+    NSString *setup=@"Enhanced Character Editの初期設定", *pick=@"ECEで使うセーブを選択";
+    [[self findRow:setup] tap];
+    XCTAssertTrue([self.app.alerts[setup] waitForExistenceWithTimeout:8]);
+    [self capture:@"ece-trial-create-japanese"];
+    [self chooseECEAlert:setup action:pick];
+    [[self findRow:@"Authored Face"] tap];
+    [[self findRow:@"ECE"] tap];
+    [self chooseECEAlert:@"セーブをコピーしました" action:@"OK"];
+    [self goBackFrom:@"セーブのコピー先"];
+    [self goBackFrom:pick];
     XCTAssertTrue([self findRow:@"ECE"].exists);
+    [[self findRow:setup] tap];
+    XCTAssertTrue(self.app.alerts[setup].staticTexts[@"再起動すると、作成済みの「ECE」に切り替わります。そこで使うセーブを選んでコピーできます。"].exists);
+    [self chooseECEAlert:setup action:pick];
+    [self goBackFrom:pick]; /* verify-ece requires exactly one trial and just the chosen save */
 
     [self reopenECE:base stage:@"-ECETrialCopy" arabic:NO];
     NSString *choose = @"プリセットを選ぶと、その鼻の高さだけを反映できます。";
@@ -804,6 +897,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"MODの機能"];
     [self goBackFrom:@"MOD"];
     [self chooseECELanguage:@"العربية" fromRow:@"アプリの言語"];
+    [self checkJournalEditConfirmation:base];
     [self reopenECE:base stage:@"-ECETrialFace" arabic:YES];
     XCTAssertTrue([self.app.staticTexts[@"اختر إعدادًا مسبقًا لتطبيق ملامح الوجه القياسية المسجّلة فيه."] waitForExistenceWithTimeout:8]);
     [self tapECEAction:@"تفاصيل الوجه في ECE"];

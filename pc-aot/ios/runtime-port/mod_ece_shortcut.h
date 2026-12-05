@@ -8,6 +8,8 @@ enum SkyrimEceEntry {
 };
 enum SkyrimEceEntry skyrim_ece_shortcut_entry(void);
 bool skyrim_ece_shortcut_press(enum SkyrimEceEntry button);
+/* One-shot handoff only after this confirmed command actually opened RaceSexMenu. */
+bool skyrim_ece_shortcut_take_editor(uint64_t profile_generation);
 /* Percent of the stock player reference scale. Commands are constructed
  * internally; a review can only submit the value it displayed. */
 void skyrim_ece_shortcut_set_slider_scale(unsigned scale);

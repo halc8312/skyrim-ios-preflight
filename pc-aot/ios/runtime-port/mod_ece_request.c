@@ -6,6 +6,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -19,6 +20,14 @@ static SkyrimEceOwner owner;
 enum { READY_TO_FINISH = -1 };
 static int expected;
 static uint64_t serial, started;
+static uint8_t *vertex_draft;
+static size_t vertex_draft_length;
+
+static void discard_draft(void) {
+    free(vertex_draft);
+    vertex_draft = NULL;
+    vertex_draft_length = 0;
+}
 
 static bool nonzero(const uint8_t *bytes, size_t n) {
     for (size_t i = 0; i < n; ++i) if (bytes[i]) return true;
@@ -34,7 +43,8 @@ static bool same_scope(const SkyrimEceScope *s) {
 static bool valid_choice(const SkyrimEceChoice *c) {
     if (!c || !nonzero(c->digest, sizeof c->digest) ||
         !((c->kind == SKYRIM_ECE_IMPORTED && c->index >= 1 && c->index <= 40) ||
-          (c->kind == SKYRIM_ECE_BUNDLED && c->index < SKYRIM_ECE_BUNDLED_COUNT))) return false;
+          (c->kind == SKYRIM_ECE_BUNDLED && c->index < SKYRIM_ECE_BUNDLED_COUNT) ||
+          (c->kind == SKYRIM_ECE_VERTEX_DRAFT && !c->index && c->save_vertices))) return false;
     if (c->save_vertices && !c->preview_vertices) return false;
     if (c->preview_vertices && (!view.vertex_preview || !c->face.present || c->draft_fields)) return false;
     if (c->draft_fields & ~c->face.present) return false;
@@ -65,11 +75,13 @@ static bool dispatched(void) {
 }
 
 static void quarantine(SkyrimEceStatus status) {
+    discard_draft();
     view.quarantined = true;
     view.status = status;
 }
 
 static void invalidate(SkyrimEceStatus reason) {
+    discard_draft();
     if (dispatched()) quarantine(SKYRIM_ECE_UNCONFIRMED);
     else if (pending()) view.status = reason;
 }
@@ -143,23 +155,48 @@ SkyrimEceView skyrim_ece_request_snapshot(void) {
     return copy;
 }
 
-bool skyrim_ece_request_select(const SkyrimEceView *seen, SkyrimEceWhen when,
-                               const SkyrimEceChoice *choice, SkyrimEceView *selected) {
-    enter();
+static bool select_locked(const SkyrimEceView *seen, SkyrimEceWhen when,
+                          const SkyrimEceChoice *choice, SkyrimEceView *selected) {
     if (view.status==SKYRIM_ECE_VERTEX_SAVING || !seen || !selected || !valid_choice(choice) || !view.enabled || view.quarantined ||
         !same_scope(&seen->scope) || seen->menu_open != view.menu_open ||
-        when != (view.menu_open ? SKYRIM_ECE_LIVE_MENU : SKYRIM_ECE_NEXT_OPEN)) return leave(false);
+        when != (view.menu_open ? SKYRIM_ECE_LIVE_MENU : SKYRIM_ECE_NEXT_OPEN)) return false;
     if (pending()) {
         invalidate(SKYRIM_ECE_COLLISION);
-        return leave(false);
+        return false;
     }
     if (seen->serial != view.serial || seen->status != view.status ||
-        serial == UINT64_MAX || !monotonic(&started)) return leave(false);
+        serial == UINT64_MAX || !monotonic(&started)) return false;
+    discard_draft();
     view.serial = ++serial;
     view.choice = *choice;
     view.when = when;
     view.status = SKYRIM_ECE_SELECTED;
     *selected = view;
+    return true;
+}
+
+bool skyrim_ece_request_select(const SkyrimEceView *seen, SkyrimEceWhen when,
+                               const SkyrimEceChoice *choice, SkyrimEceView *selected) {
+    enter();
+    return leave(choice && choice->kind != SKYRIM_ECE_VERTEX_DRAFT && select_locked(seen,when,choice,selected));
+}
+
+bool skyrim_ece_request_apply_vertex_draft(const SkyrimEceView *seen, const SkyrimEceChoice *choice,
+                                          const void *bytes, size_t length) {
+    if (!choice || choice->kind != SKYRIM_ECE_VERTEX_DRAFT || !bytes || !length || length > SKYRIM_ECE_SLOT_LIMIT)
+        return false;
+    uint8_t *copy = malloc(length);
+    if (!copy) return false;
+    memcpy(copy,bytes,length);
+    SkyrimEceView selected;
+    enter();
+    if (!select_locked(seen,SKYRIM_ECE_LIVE_MENU,choice,&selected)) {
+        free(copy);
+        return leave(false);
+    }
+    vertex_draft = copy;
+    vertex_draft_length = length;
+    view.status = SKYRIM_ECE_CONFIRMED;
     return leave(true);
 }
 
@@ -177,6 +214,7 @@ bool skyrim_ece_request_cancel(uint64_t id) {
     enter();
     if (!id || view.serial != id || !pending() || dispatched()) return leave(false);
     view.status = SKYRIM_ECE_CANCELLED;
+    discard_draft();
     return leave(true);
 }
 
@@ -247,6 +285,23 @@ bool skyrim_ece_request_claim(const SkyrimEceOwner *o, SkyrimEceView *out) {
     return leave(true);
 }
 
+uint8_t *skyrim_ece_request_take_vertex_draft(const SkyrimEceOwner *o, uint64_t id, size_t *length) {
+    enter();
+    uint8_t *result = NULL;
+    if (length) {
+        *length = 0;
+        if (id && view.serial == id && view.status == SKYRIM_ECE_CLAIMED &&
+            view.choice.kind == SKYRIM_ECE_VERTEX_DRAFT && owns(o)) {
+            result = vertex_draft;
+            *length = vertex_draft_length;
+            vertex_draft = NULL;
+            vertex_draft_length = 0;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return result;
+}
+
 static bool current(const SkyrimEceOwner *o, uint64_t id) {
     return id && view.serial == id && (view.status == SKYRIM_ECE_CLAIMED || dispatched()) && owns(o);
 }
@@ -282,6 +337,7 @@ bool skyrim_ece_request_report(const SkyrimEceOwner *o, uint64_t id, SkyrimEceRe
     }
     if ((event == SKYRIM_ECE_REPORT_REFUSED || event == SKYRIM_ECE_REPORT_UNCHANGED) &&
         view.status != SKYRIM_ECE_GEOMETRY_VERIFIED) {
+        discard_draft();
         view.status = event == SKYRIM_ECE_REPORT_UNCHANGED ? SKYRIM_ECE_UNCHANGED : SKYRIM_ECE_REFUSED;
         return leave(true);
     }

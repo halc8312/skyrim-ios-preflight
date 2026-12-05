@@ -11,3 +11,6 @@ UIViewController *skyrim_ece_editor(NSString *title, NSData *source, SkyrimEceSt
 typedef void (^SKEceApply)(NSData *bytes);
 UIViewController *skyrim_ece_editor_with_apply(NSString *title, NSData *source, SkyrimEceStockFace face,
                                                NSString *deployedData, SKEcePublish publish, SKEceApply apply);
+UIViewController *skyrim_ece_editor_with_actions(NSString *title, NSData *source, SkyrimEceStockFace face,
+                                                 NSString *deployedData, SKEcePublish publish,
+                                                 SKEceApply applyFace, SKEceApply applyVertices);

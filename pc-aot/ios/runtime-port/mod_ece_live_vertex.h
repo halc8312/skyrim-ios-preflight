@@ -331,9 +331,15 @@ static bool preview_vertices(CPU *c, const SkyrimEceVertexCommit *op) {
     uint8_t *bytes = NULL; size_t n = 0;
     EceSlotVertices vertices;
     EceVertexRecord record;
-    int err = choice.kind == SKYRIM_ECE_IMPORTED
-        ? skyrim_mod_read_ece_slot(launch.profile_fd, choice.index, &bytes, &n)
-        : skyrim_mod_read_ece_bundled(launch.data_fd, choice.index, &bytes, &n);
+    int err;
+    if (choice.kind == SKYRIM_ECE_VERTEX_DRAFT) {
+        bytes = skyrim_ece_request_take_vertex_draft(&live.owner,live.op.ticket,&n);
+        err = bytes ? 0 : EINVAL;
+    } else {
+        err = choice.kind == SKYRIM_ECE_IMPORTED
+            ? skyrim_mod_read_ece_slot(launch.profile_fd, choice.index, &bytes, &n)
+            : skyrim_mod_read_ece_bundled(launch.data_fd, choice.index, &bytes, &n);
+    }
     bool ready = !err && choice.preview_vertices && op->apply && verify_choice(bytes,n,&choice) &&
         ece_slot_vertices((const char *)bytes,n,&vertices) == ECE_VERTEX_OK &&
         ece_vertex_record_encode(&vertices,live.claimed.player_female ? ECE_VERTEX_MODEL_FEMALE : ECE_VERTEX_MODEL_MALE,&record) == ECE_VERTEX_OK;

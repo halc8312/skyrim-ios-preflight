@@ -16,7 +16,8 @@ static unsigned scale_percent;
 static uint32_t blockers[16];
 static unsigned blocker_count;
 static bool overflow;
-static uint64_t generation, deadline;
+static uint64_t generation, deadline, editor_generation, editor_deadline;
+static bool command_opened_face;
 static atomic_uint held;
 static atomic_bool active;
 static atomic_bool hair_pending;
@@ -89,13 +90,14 @@ int skyrim_ece_hair_result(void) {
  * a player's previous console line must never be submitted by a timer. */
 static void stop(void) {
     phase = IDLE;
+    editor_generation = 0;
+    command_opened_face = false;
     scale_percent = 0;
     atomic_store(&held, 0);
     atomic_store(&active, false);
 }
 
 void skyrim_ece_shortcut_cancel(void) {
-    if (!atomic_load(&active)) return;
     pthread_mutex_lock(&lock);
     stop();
     pthread_mutex_unlock(&lock);
@@ -112,10 +114,14 @@ void skyrim_ece_shortcut_event(unsigned menu, bool opening, unsigned open) {
         phase = TYPE_COMMAND;
         frame = command_index = 0;
         atomic_store(&held, 0);
-    } else if (!scale_percent && (phase == SUBMIT || phase == EXIT_CONSOLE) &&
-               menu == CLASSIC_MENU_CHARGEN && opening && (open & CLASSIC_MENU_CONSOLE)) {
-        /* RaceSexMenu may open before the console is dismissed. */
-    } else if (phase != IDLE) {
+    } else if (!scale_percent && ((phase == SUBMIT && frame >= 2) || phase == EXIT_CONSOLE) &&
+               menu == CLASSIC_MENU_CHARGEN && opening && open == (CLASSIC_MENU_CHARGEN | CLASSIC_MENU_CONSOLE)) {
+        command_opened_face = true;
+    } else if (command_opened_face && menu == CLASSIC_MENU_CONSOLE && !opening && open == CLASSIC_MENU_CHARGEN) {
+        stop();
+        editor_generation = generation;
+        editor_deadline = deadline;
+    } else if (phase != IDLE || editor_generation) {
         stop();
     }
     pthread_mutex_unlock(&lock);
@@ -149,6 +155,15 @@ enum SkyrimEceEntry skyrim_ece_shortcut_entry(void) {
     enum SkyrimEceEntry result = entry();
     pthread_mutex_unlock(&lock);
     return result;
+}
+
+bool skyrim_ece_shortcut_take_editor(uint64_t owner) {
+    pthread_mutex_lock(&lock);
+    bool ready = owner && owner == editor_generation && entry() == SKYRIM_ECE_ENTRY_FACE &&
+        skyrim_mobile_now() < editor_deadline;
+    editor_generation = 0;
+    pthread_mutex_unlock(&lock);
+    return ready;
 }
 
 static bool press(enum SkyrimEceEntry button, unsigned percent) {

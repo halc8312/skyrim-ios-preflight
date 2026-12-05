@@ -78,6 +78,21 @@ static void height_choices(unsigned scale) {
     journal();
 }
 
+static void request_editor(void) {
+    open_console();
+    type_command();
+    assert(skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_REVIEW));
+    assert(!skyrim_ece_shortcut_frame());
+    assert(skyrim_ece_shortcut_frame()=='\r');
+    skyrim_ece_shortcut_event(CLASSIC_MENU_CHARGEN,true,CLASSIC_MENU_CHARGEN|CLASSIC_MENU_CONSOLE);
+    bool closed = false;
+    for (unsigned i=0;i<20;++i) if (skyrim_ece_shortcut_frame()=='`') { closed=true; break; }
+    assert(closed);
+    skyrim_ece_shortcut_event(CLASSIC_MENU_CONSOLE,false,CLASSIC_MENU_CHARGEN);
+    assert(skyrim_ece_shortcut_entry()==SKYRIM_ECE_ENTRY_FACE && !skyrim_ece_shortcut_held());
+
+}
+
 int main(void) {
     journal();
     assert(!skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_JOURNAL));
@@ -110,17 +125,21 @@ int main(void) {
     skyrim_ece_shortcut_other(63,false);
     assert(!skyrim_ece_shortcut_entry());
     skyrim_ece_shortcut_other(42,false);
-    open_console();
-    type_command();
-    assert(skyrim_ece_shortcut_press(SKYRIM_ECE_ENTRY_REVIEW));
-    assert(!skyrim_ece_shortcut_frame());
-    assert(skyrim_ece_shortcut_frame()=='\r');
-    skyrim_ece_shortcut_event(CLASSIC_MENU_CHARGEN,true,CLASSIC_MENU_CHARGEN|CLASSIC_MENU_CONSOLE);
-    bool closed = false;
-    for (unsigned i=0;i<20;++i) if (skyrim_ece_shortcut_frame()=='`') { closed=true; break; }
-    assert(closed);
-    skyrim_ece_shortcut_event(CLASSIC_MENU_CONSOLE,false,CLASSIC_MENU_CHARGEN);
-    assert(skyrim_ece_shortcut_entry()==SKYRIM_ECE_ENTRY_FACE && !skyrim_ece_shortcut_held());
+    for (unsigned scenario=0; scenario<5; ++scenario) {
+        journal(); request_editor();
+        switch(scenario){
+            case 1: skyrim_ece_shortcut_cancel(); break;
+            case 2: skyrim_ece_shortcut_other(42,true); skyrim_ece_shortcut_other(42,false); break;
+            case 3: ++view.scope.profile_generation; break;
+            case 4: now+=UINT64_C(16000000000); break;
+        }
+        assert(skyrim_ece_shortcut_take_editor(view.scope.profile_generation)==(scenario==0));
+        assert(!skyrim_ece_shortcut_take_editor(view.scope.profile_generation));
+    }
+    journal(); open_console(); type_command();
+    skyrim_ece_shortcut_cancel();
+    skyrim_ece_shortcut_event(CLASSIC_MENU_CHARGEN,true,CLASSIC_MENU_CHARGEN);
+    assert(!skyrim_ece_shortcut_take_editor(view.scope.profile_generation));
 
     journal(); open_console();
     assert(!skyrim_ece_shortcut_frame()); assert(skyrim_ece_shortcut_frame()=='s');

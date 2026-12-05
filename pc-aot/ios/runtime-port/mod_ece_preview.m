@@ -253,9 +253,13 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
     _vertexMarker = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 12)];
     _vertexMarker.hidden = YES;
     _vertexMarker.userInteractionEnabled = NO;
-    _vertexMarker.backgroundColor = UIColor.systemBlueColor;
+    _vertexMarker.backgroundColor = UIColor.clearColor;
     _vertexMarker.layer.cornerRadius = 6;
     _vertexMarker.layer.borderColor = UIColor.whiteColor.CGColor;
+    _vertexMarker.layer.shadowColor = UIColor.blackColor.CGColor;
+    _vertexMarker.layer.shadowOpacity = 1;
+    _vertexMarker.layer.shadowOffset = CGSizeZero;
+    _vertexMarker.layer.shadowRadius = 2;
     _vertexMarker.layer.borderWidth = 2;
     [_mesh addSubview:_vertexMarker];
     _angles = [[UISegmentedControl alloc] initWithItems:@[T(@"Front view", @"正面"), T(@"Side view", @"横顔")]];
@@ -351,8 +355,11 @@ static SKEceRenderedHead *Render(SKEcePreviewSource *source, SkyrimEceStockFace 
 }
 - (void)updateVertexMarker {
     NSUInteger limit = _reference.vertices == ECE_VERTEX_MODEL_MALE ? ECE_VERTEX_IDS : ECE_VERTEX_FEMALE_EDITABLE;
+    // Anchor to the image actually on screen while the next drag sample renders.
+    // Picking a new point still requires the latest hit map.
     if (!_vertexEditing || _selectedVertex < 0 || (NSUInteger)_selectedVertex >= limit ||
-        ![self hasCurrentRender] || _mesh.hidden) {
+        !_rendered || !CGSizeEqualToSize(_rendered.size, _mesh.bounds.size) || _mesh.hidden ||
+        (NSUInteger)_selectedVertex >= _rendered.points.length / sizeof(EcePreviewPoint)) {
         _vertexMarker.hidden = YES;
         return;
     }

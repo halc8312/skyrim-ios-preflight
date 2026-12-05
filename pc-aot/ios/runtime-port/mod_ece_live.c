@@ -17,6 +17,7 @@
 #include "ece_tri_file.h"
 #include "mod_ece_named.h"
 #include <math.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdatomic.h>
 #include <time.h>

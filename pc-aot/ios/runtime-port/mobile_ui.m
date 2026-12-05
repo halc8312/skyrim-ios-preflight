@@ -803,6 +803,8 @@ static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 @property(nonatomic,strong) UIButton *menuPadButton;
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 @property(nonatomic,strong) UIButton *appearanceButton;
+@property(nonatomic,strong) UIButton *appearanceOptions;
+@property(nonatomic) uint64_t appearanceReviewGeneration;
 @property(nonatomic) enum SkyrimEceEntry appearanceEntry;
 #ifdef SKYRIM_ECE_CAMERA_UI
 @property(nonatomic) SkyrimEceView cameraMenuOwner;
@@ -1630,7 +1632,9 @@ static int customDimensionText(NSString *text) {
     if (symbol) [b setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
     b.tintColor=UIColor.whiteColor; b.accessibilityLabel=label;
     b.backgroundColor=[UIColor colorWithWhite:.1 alpha:.75]; b.layer.cornerRadius=10;
-    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside]; [self addSubview:b]; return b;
+    if(action) [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:b];
+    return b;
 }
 - (void)refreshLanguage {
     [self updateControllerOverlay];
@@ -1702,6 +1706,10 @@ static int customDimensionText(NSString *text) {
         self.appearanceButton.titleLabel.numberOfLines=2;
         self.appearanceButton.titleLabel.textAlignment=NSTextAlignmentCenter;
         self.appearanceButton.accessibilityIdentifier=@"ece-game-entry";
+        self.appearanceOptions=[self utility:@"ellipsis.circle" label:L(@"Appearance options", @"外見のオプション") action:NULL];
+        self.appearanceOptions.accessibilityIdentifier=@"ece-appearance-options";
+        self.appearanceOptions.showsMenuAsPrimaryAction=YES;
+        self.appearanceOptions.hidden=YES;
 #endif
         [self refreshLanguage];
         self.hud=[UILabel new]; self.hud.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
@@ -1789,8 +1797,15 @@ static int customDimensionText(NSString *text) {
     self.notice.frame=CGRectMake(area.origin.x+area.size.width*.22,compact ? CGRectGetMidY(area)-26 : CGRectGetMaxY(area)-64,area.size.width*.56,52);
     if (compact) [self placeMenuControls:area];
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-    CGFloat entryWidth=MIN(MAX(100,[self.appearanceButton sizeThatFits:CGSizeMake(180,44)].width+16),area.size.width*.28);
-    self.appearanceButton.frame=CGRectMake(CGRectGetMinX(area)+110,y,entryWidth,44);
+    CGFloat start=CGRectGetMinX(area)+(compact ? 6 : 110);
+    CGFloat width=MIN(158,MAX(44,CGRectGetMinX(area)+area.size.width*.43-start-50));
+    BOOL icon=width<82;
+    if(icon!= (self.appearanceButton.currentImage!=nil)) {
+        [self.appearanceButton setImage:icon ? [UIImage systemImageNamed:@"person.crop.circle"] : nil forState:UIControlStateNormal];
+        [self.appearanceButton setTitle:icon ? nil : self.appearanceButton.accessibilityLabel forState:UIControlStateNormal];
+    }
+    self.appearanceButton.frame=CGRectMake(start,y,width,44);
+    self.appearanceOptions.frame=CGRectMake(CGRectGetMaxX(self.appearanceButton.frame)+4,y,44,44);
 #endif
     [self logLayout];
 }
@@ -1837,6 +1852,7 @@ static int customDimensionText(NSString *text) {
 - (void)message:(NSString *)text {self.notice.text=text;self.noticeUntil=mobileTime()+7;self.notice.hidden=NO;}
 - (void)resignActive:(NSNotification *)note {
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    self.appearanceReviewGeneration=0;
     skyrim_ece_shortcut_cancel();
 #endif
     skyrim_benchmark_cancel(skyrim_mobile_now()); skyrim_lifecycle_request(0); [self clearInput]; skyrim_pipeline_checkpoint_foreground_permission(0); skyrim_ios_metrics_active(0); preparePipelineCacheCheckpoint();
@@ -1928,26 +1944,38 @@ static int customDimensionText(NSString *text) {
     enum SkyrimEceEntry entry = self.editing || skyrim_benchmark_active() ? SKYRIM_ECE_ENTRY_NONE : skyrim_ece_shortcut_entry();
     if (entry && !skyrim_mod_ece_shortcut_available()) entry=SKYRIM_ECE_ENTRY_NONE;
     self.appearanceButton.hidden = entry==SKYRIM_ECE_ENTRY_NONE;
+    if(!entry) self.appearanceOptions.hidden=YES;
+    BOOL offerReview=NO;
+    SkyrimEceView faceOwner={0};
+    if(entry==SKYRIM_ECE_ENTRY_FACE) faceOwner=skyrim_ece_request_snapshot();
+    if(entry==SKYRIM_ECE_ENTRY_REVIEW && self.appearanceReviewGeneration) {
+        SkyrimEceView v=skyrim_ece_request_snapshot();
+        offerReview=v.enabled && !v.quarantined && v.scope.profile_generation==self.appearanceReviewGeneration &&
+            !skyrim_ece_shortcut_review_height() && !self.window.rootViewController.presentedViewController;
+        self.appearanceReviewGeneration=0;
+    } else if(entry==SKYRIM_ECE_ENTRY_FACE && self.appearanceEntry==entry && !self.window.rootViewController.presentedViewController) {
+        if(faceOwner.enabled && faceOwner.menu_open && !faceOwner.quarantined &&
+           skyrim_ece_shortcut_take_editor(faceOwner.scope.profile_generation))
+            [self openAppearance];
+    }
+    if(entry==SKYRIM_ECE_ENTRY_FACE || entry==SKYRIM_ECE_ENTRY_JOURNAL)
+        self.appearanceReviewGeneration=0;
 #ifdef SKYRIM_ECE_CAMERA_UI
     if(entry==SKYRIM_ECE_ENTRY_FACE) {
-        SkyrimEceView owner=skyrim_ece_request_snapshot(), old=self.cameraMenuOwner;
+        SkyrimEceView owner=faceOwner, old=self.cameraMenuOwner;
         if(entry==self.appearanceEntry && owner.scope.menu_generation==old.scope.menu_generation &&
            owner.scope.profile_generation==old.scope.profile_generation && owner.player_race==old.player_race &&
            owner.player_female==old.player_female && owner.menu_open==old.menu_open) return;
         self.cameraMenuOwner=owner;
     } else
 #endif
-    if (entry==self.appearanceEntry) return;
+    if (entry==self.appearanceEntry && !offerReview) return;
     self.appearanceEntry=entry;
     NSString *label=entry==SKYRIM_ECE_ENTRY_REVIEW ? L(@"Run showracemenu", @"showracemenu を実行") : L(@"Edit appearance", @"外見を編集");
     if (entry==SKYRIM_ECE_ENTRY_REVIEW && skyrim_ece_shortcut_review_height())
         label=L(@"Confirm player height", @"身長の変更を確認");
     if (entry==SKYRIM_ECE_ENTRY_JOURNAL) {
         __weak typeof(self) weakSelf=self;
-        UIAction *face=[UIAction actionWithTitle:L(@"Open character creation", @"キャラクター作成を開く")
-            image:[UIImage systemImageNamed:@"person.crop.circle"] identifier:nil handler:^(__unused UIAction *action) {
-                if (skyrim_ece_shortcut_entry()==SKYRIM_ECE_ENTRY_JOURNAL) [weakSelf openAppearance];
-            }];
         UIAction *height=[UIAction actionWithTitle:L(@"Player height", @"プレイヤーの身長")
             image:[UIImage systemImageNamed:@"ruler"] identifier:nil handler:^(__unused UIAction *action) {
                 [weakSelf editPlayerHeight];
@@ -1956,7 +1984,7 @@ static int customDimensionText(NSString *text) {
             image:[UIImage systemImageNamed:@"eyedropper"] identifier:nil handler:^(__unused UIAction *action) {
                 [weakSelf editPlayerHairColor];
             }];
-        NSMutableArray<UIMenuElement *> *actions=[@[face,hair,height] mutableCopy];
+        NSMutableArray<UIMenuElement *> *actions=[@[hair,height] mutableCopy];
 #ifdef SKYRIM_IOS_MOD_HOOKS
         SkyrimEceBodyView body=skyrim_ece_body_view();
         NSArray *labels=@[L(@"Head size",@"頭の大きさ"),L(@"Head position",@"頭の上下位置"),L(@"Leg length",@"脚の長さ"),
@@ -1990,22 +2018,21 @@ static int customDimensionText(NSString *text) {
         }
         if (joints.count) [actions addObject:[UIMenu menuWithTitle:L(@"Body proportions",@"体型の調整") children:joints]];
 #endif
-        self.appearanceButton.menu=[UIMenu menuWithTitle:@"" children:actions];
+        self.appearanceOptions.menu=[UIMenu menuWithTitle:@"" children:actions];
 #ifdef SKYRIM_ECE_CAMERA_UI
     } else if(entry==SKYRIM_ECE_ENTRY_FACE) {
-        __weak typeof(self) weakSelf=self;
-        UIAction *edit=[UIAction actionWithTitle:label image:[UIImage systemImageNamed:@"person.crop.circle"]
-            identifier:nil handler:^(__unused UIAction *a){ [weakSelf openAppearance]; }];
-        self.appearanceButton.menu=[UIMenu menuWithTitle:@"" children:@[edit,[self characterLightMenu],
+        self.appearanceOptions.menu=[UIMenu menuWithTitle:@"" children:@[[self characterLightMenu],
             [self characterZoomMenu],[self characterOrbitMenu]]];
 #endif
     } else {
-        self.appearanceButton.menu=nil;
+        self.appearanceOptions.menu=nil;
     }
-    self.appearanceButton.showsMenuAsPrimaryAction=self.appearanceButton.menu!=nil;
+    self.appearanceOptions.hidden=self.appearanceOptions.menu==nil;
+    self.appearanceOptions.accessibilityLabel=L(@"Appearance options", @"外見のオプション");
     self.appearanceButton.accessibilityLabel=label;
-    [self.appearanceButton setTitle:label forState:UIControlStateNormal];
+    [self.appearanceButton setTitle:self.appearanceButton.currentImage ? nil : label forState:UIControlStateNormal];
     [self setNeedsLayout];
+    if (offerReview) [self openAppearance];
 }
 #ifdef SKYRIM_ECE_CAMERA_UI
 - (UIAction *)cameraAction:(NSString *)title control:(SkyrimEceCameraControl)kind value:(int)value {
@@ -2228,17 +2255,20 @@ static int customDimensionText(NSString *text) {
     [self clearInput];
     if (entry==SKYRIM_ECE_ENTRY_FACE) {
         __weak typeof(self) weak = self;
-        UIViewController *presets=skyrim_mod_ece_presets_controller(^{ [weak closeAppearance]; });
-        if (!presets) return;
-        UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:presets];
+        void (^finish)(void)=^{ [weak closeAppearance]; };
+        (void)skyrim_ece_shortcut_take_editor(skyrim_ece_request_snapshot().scope.profile_generation);
+        UIViewController *editor=skyrim_mod_ece_current_editor(finish) ?: skyrim_mod_ece_presets_controller(finish);
+        if (!editor) return;
+        UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:editor];
         nav.modalPresentationStyle=UIModalPresentationFullScreen;
         SKApplyMenuLanguage(nav);
-        presets.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Done",@"完了")
+        editor.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Done",@"完了")
             style:UIBarButtonItemStyleDone target:self action:@selector(closeAppearance)];
         skyrim_mobile_menu_pause(SKYRIM_MENU_PAUSE_MODS, 1);
         [root presentViewController:nav animated:YES completion:nil];
     } else if (entry==SKYRIM_ECE_ENTRY_JOURNAL) {
-        skyrim_ece_shortcut_press(entry);
+        if(skyrim_ece_shortcut_press(entry))
+            self.appearanceReviewGeneration=skyrim_ece_request_snapshot().scope.profile_generation;
     } else if (entry==SKYRIM_ECE_ENTRY_REVIEW) {
         unsigned percent=skyrim_ece_shortcut_review_height();
         NSString *title=L(@"Run showracemenu", @"showracemenu を実行");
@@ -2265,6 +2295,7 @@ static int customDimensionText(NSString *text) {
 #endif
 - (void)openSettings {
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    self.appearanceReviewGeneration=0;
     skyrim_ece_shortcut_cancel();
 #endif
     [self clearInput];

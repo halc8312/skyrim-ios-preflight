@@ -19,6 +19,7 @@ enum { VertexPart = SKEceFacePartJaw + 1, FirstAxis = SKYRIM_ECE_STOCK_FIELDS };
 typedef struct {
     SkyrimEceStockFace face;
     EceSlotVertices vertices;
+    NSInteger part, selectedVertex;
 } EceDraft;
 
 static bool DifferentOffset(EceVertexOffset a, EceVertexOffset b) {
@@ -33,7 +34,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
 @property(nonatomic, copy) NSData *source;
 @property(nonatomic, copy) NSString *dataPath;
 @property(nonatomic, copy) SKEcePublish publish;
-@property(nonatomic, copy) SKEceApply apply;
+@property(nonatomic, copy) SKEceApply apply, applyVertices;
 @property(nonatomic) SkyrimEceStockFace initial;
 @property(nonatomic) SkyrimEceReference reference;
 @property(nonatomic) unsigned editableVertices;
@@ -47,7 +48,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
 @property(nonatomic) UIStackView *panes, *controls, *modelPanel;
 @property(nonatomic) UISegmentedControl *compare;
 @property(nonatomic) UITableView *table;
-@property(nonatomic) UIButton *choosePart, *undoButton, *swapButton, *applyButton;
+@property(nonatomic) UIButton *sculptTool, *choosePart, *undoButton, *swapButton, *applyButton;
 @property(nonatomic) UIBarButtonItem *saveButton, *detailsButton;
 @property(nonatomic) NSLayoutConstraint *previewWidth, *previewHeight;
 @property(nonatomic) uint32_t changed;
@@ -144,7 +145,17 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
                       identifier:@"ece-undo" action:@selector(undo)];
     self.swapButton = [self icon:@"arrow.left.arrow.right" label:T(@"Switch control side", @"操作パネルを左右切替")
                       identifier:@"ece-swap-panes" action:@selector(swapPanes)];
-    UIStackView *toolbar = [[UIStackView alloc] initWithArrangedSubviews:@[self.choosePart, self.undoButton, self.swapButton]];
+    self.sculptTool = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.sculptTool.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    self.sculptTool.titleLabel.adjustsFontForContentSizeCategory = YES;
+    self.sculptTool.titleLabel.numberOfLines = 2;
+    self.sculptTool.accessibilityIdentifier = @"ece-sculpt-tool";
+    [self.sculptTool addTarget:self action:@selector(openSculptTool) forControlEvents:UIControlEventTouchUpInside];
+    NSLayoutConstraint *toolWidth = [self.sculptTool.widthAnchor constraintGreaterThanOrEqualToConstant:44];
+    toolWidth.priority = 999;
+    toolWidth.active = YES;
+    UIStackView *toolbar = [[UIStackView alloc] initWithArrangedSubviews:@[self.choosePart, self.sculptTool, self.undoButton, self.swapButton]];
+    toolbar.spacing = 3;
     self.choosePart.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
     [self.choosePart.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
     self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
@@ -154,12 +165,13 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     self.table.estimatedRowHeight = 87;
     self.applyButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.applyButton.accessibilityIdentifier = @"ece-apply-draft";
+    self.applyButton.titleLabel.numberOfLines = 0;
     [self.applyButton setTitle:T(@"Use this face", @"この顔を使う") forState:UIControlStateNormal];
     [self.applyButton addTarget:self action:@selector(applyDraft) forControlEvents:UIControlEventTouchUpInside];
     NSLayoutConstraint *applyHeight = [self.applyButton.heightAnchor constraintGreaterThanOrEqualToConstant:44];
     applyHeight.priority = 999;
     applyHeight.active = YES;
-    self.applyButton.hidden = self.apply == nil;
+    self.applyButton.hidden = !self.apply && !self.applyVertices;
     self.controls = [self column:@[toolbar, self.table, self.applyButton]];
     self.saveButton = [[UIBarButtonItem alloc] initWithTitle:T(@"Save copy", @"コピーを保存")
         style:UIBarButtonItemStylePlain target:self action:@selector(saveCopy)];
@@ -231,7 +243,10 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     if (self.vertexPreset && self.preview.vertexEditingAvailable) [available addIndex:VertexPart];
     if (part == VertexPart && [available containsIndex:VertexPart] && self.selectedVertex >= 0)
         for (unsigned axis = 0; axis < 3; ++axis) [fields addObject:@(FirstAxis + axis)];
-    if (available.count && ![available containsIndex:part]) return;
+    if (available.count && ![available containsIndex:part]) {
+        [self selectPart:(NSInteger)available.firstIndex];
+        return;
+    }
     self.part = part;
     self.fields = fields;
     NSString *name = self.partNames[part];
@@ -250,12 +265,22 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
         [actions addObject:action];
     }];
     self.choosePart.menu = [UIMenu menuWithTitle:@"" children:actions];
+    self.sculptTool.hidden = ![available containsIndex:VertexPart];
+    [self.sculptTool setTitle:part == VertexPart ? T(@"Brush", @"ブラシ") : self.partNames[VertexPart]
+                     forState:UIControlStateNormal];
     self.preview.vertexEditing = part == VertexPart;
     self.preview.selectedVertex = self.selectedVertex;
     [self.table reloadData];
     [self.table setContentOffset:CGPointZero animated:NO];
     [self updateActions];
     [self updatePreview];
+}
+- (void)openSculptTool {
+    if (self.dragging || self.working || !self.vertexPreset || !self.preview.vertexEditingAvailable) return;
+    if (self.part != VertexPart) { [self selectPart:VertexPart]; return; }
+    NSInteger row = MAX((NSInteger)self.fields.count, 1);
+    [self.table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]
+                      atScrollPosition:UITableViewScrollPositionTop animated:!UIAccessibilityIsReduceMotionEnabled()];
 }
 - (void)selectVertex:(NSUInteger)vertex {
     if (self.part != VertexPart || vertex >= self.editableVertices || self.working || self.dragging) return;
@@ -270,6 +295,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     return MAX((NSInteger)self.fields.count, 1) + (self.part==VertexPart);
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
+    if (self.part == VertexPart && self.applyVertices) return nil;
     if (self.part == VertexPart) return T(@"Save a preset copy to keep your vertex edits.", @"頂点の調整を残すにはプリセットのコピーを保存してください。");
     if (!self.initial.other_rows) return nil;
     return [NSString stringWithFormat:T(@"Other preset entries: %u", @"その他のプリセット項目数：%u"), self.initial.other_rows];
@@ -405,6 +431,8 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
 }
 - (void)remember {
     if (self.history.count >= 100) [self.history removeObjectAtIndex:0];
+    _draft.part = self.part;
+    _draft.selectedVertex = self.selectedVertex;
     [self.history addObject:[NSData dataWithBytes:&_draft length:sizeof _draft]];
 }
 - (BOOL)prepareStroke {
@@ -487,9 +515,9 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
         changedVertices += DifferentOffset(_draft.vertices.offset[i], _initialVertices.offset[i]);
     self.changedVertices = changedVertices;
     self.compare.selectedSegmentIndex = 1;
-    [self.table reloadData];
-    [self updateActions];
-    [self updatePreview];
+    BOOL restoreTool = _draft.part != VertexPart || (self.vertexPreset && self.preview.vertexEditingAvailable);
+    self.selectedVertex = _draft.selectedVertex;
+    [self selectPart:restoreTool ? _draft.part : self.part];
 }
 - (void)compareChanged {
     [self updateActions];
@@ -507,9 +535,17 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     self.detailsButton.enabled = !self.working && !self.dragging && !changed;
     self.undoButton.enabled = self.history.count && !self.working && !self.dragging;
     self.compare.enabled = changed;
-    self.applyButton.hidden = !self.apply || !self.reference.stock_head || self.part == VertexPart || self.changedVertices != 0;
-    self.applyButton.enabled = !self.applyButton.hidden && showingDraft && self.initial.present &&
-                               !self.working && !self.dragging;
+    BOOL sculpt = self.part == VertexPart;
+    BOOL verified = self.vertexPreset && self.preview.vertexEditingAvailable;
+    self.applyButton.hidden = sculpt ? !(self.applyVertices && verified)
+                                     : !self.apply || !self.reference.stock_head || self.changedVertices != 0;
+    self.applyButton.accessibilityIdentifier = sculpt ? @"ece-apply-vertices" : @"ece-apply-draft";
+    BOOL mixed = self.changed && self.changedVertices;
+    NSString *action = sculpt ? T(@"Apply and record vertices", @"頂点を反映して記録") : T(@"Use this face", @"この顔を使う");
+    if (sculpt && mixed) action = T(@"Use Save copy to keep both edits.", @"両方の変更を残すには「コピーを保存」を使ってください。");
+    if (![self.applyButton.currentTitle isEqualToString:action]) [self.applyButton setTitle:action forState:UIControlStateNormal];
+    self.applyButton.enabled = !self.applyButton.hidden && !mixed && showingDraft &&
+                               (sculpt ? self.changedVertices != 0 : self.initial.present != 0) && !self.working && !self.dragging;
     self.view.userInteractionEnabled = !self.working;
 }
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
@@ -525,6 +561,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
     if (apply ? !self.applyButton.enabled : !self.saveButton.enabled) return;
     self.working = YES;
     [self updateActions];
+    SKEceApply liveAction = self.part == VertexPart ? self.applyVertices : self.apply;
     NSData *source = self.source;
     SkyrimEceStockFace draft = _draft.face;
     uint32_t changed = self.changed;
@@ -567,7 +604,7 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
             if (apply) {
                 self.working = NO;
                 [self updateActions];
-                self.apply(output);
+                liveAction(output);
             } else {
                 self.publish(output, ^(int error, unsigned slot) { [self finishSave:error slot:slot]; });
             }
@@ -590,16 +627,23 @@ static NSData *VertexBytes(const EceSlotVertices *vertices) {
 }
 @end
 
-UIViewController *skyrim_ece_editor_with_apply(NSString *title, NSData *source, SkyrimEceStockFace face,
-                                               NSString *deployedData, SKEcePublish publish, SKEceApply apply) {
+UIViewController *skyrim_ece_editor_with_actions(NSString *title, NSData *source, SkyrimEceStockFace face,
+                                                 NSString *deployedData, SKEcePublish publish,
+                                                 SKEceApply applyFace, SKEceApply applyVertices) {
     SKEceEditor *controller = [[SKEceEditor alloc] init];
     controller.title = title;
     controller.source = source;
     controller.initial = face;
     controller.dataPath = deployedData;
     controller.publish = publish;
-    controller.apply = apply;
+    controller.apply = applyFace;
+    controller.applyVertices = applyVertices;
     return controller;
+}
+
+UIViewController *skyrim_ece_editor_with_apply(NSString *title, NSData *source, SkyrimEceStockFace face,
+                                               NSString *deployedData, SKEcePublish publish, SKEceApply apply) {
+    return skyrim_ece_editor_with_actions(title, source, face, deployedData, publish, apply, nil);
 }
 
 UIViewController *skyrim_ece_editor(NSString *title, NSData *source, SkyrimEceStockFace face,

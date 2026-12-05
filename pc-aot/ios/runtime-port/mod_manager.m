@@ -321,10 +321,29 @@ static BOOL EceTrialUsable(NSDictionary *p) {
     if (fd>=0) close(fd);
     return clear;
 }
+static BOOL EceTrialFrom(NSDictionary *profile, NSString *sourceID) {
+    return EceTrialProfile(profile) && [profile[@"eceSourceId"] isEqual:sourceID];
+}
+static NSDictionary *ExistingEceTrial(NSString *sourceID) {
+    if (EceTrialFrom(SelectedProfile(),sourceID) && EceTrialUsable(SelectedProfile())) return SelectedProfile();
+    for (NSDictionary *profile in Profiles())
+        if (EceTrialFrom(profile,sourceID) && EceTrialUsable(profile)) return profile;
+    return nil;
+}
 static BOOL CreateEceTrial(NSString *sourceID) {
     NSDictionary *source=ProfileById(sourceID);
-    if (!source || ![sourceID isEqual:activeProfile] || ![sourceID isEqual:SelectedProfile()[@"id"]] ||
-        EceTrialProfile(source) || IsBenchmarkProfile(sourceID)) return NO;
+    NSDictionary *selected=SelectedProfile();
+    if (!source || ![sourceID isEqual:activeProfile] || EceTrialProfile(source) || IsBenchmarkProfile(sourceID) ||
+        (![sourceID isEqual:selected[@"id"]] && !EceTrialFrom(selected,sourceID))) return NO;
+    NSDictionary *existing=ExistingEceTrial(sourceID);
+    if (existing) {
+        if ([selected[@"id"] isEqual:existing[@"id"]]) return YES;
+        id old=state[@"next"];
+        state[@"next"]=existing[@"id"];
+        if (!SaveState()) { state[@"next"]=old; return NO; }
+        [NSNotificationCenter.defaultCenter postNotificationName:@"SKModsChanged" object:nil];
+        return YES;
+    }
     NSMutableDictionary *p=CreateProfileFrom(source,@"ECE");
     if (!p) return NO;
     p[@"eceTrialId"]=p[@"id"]; p[@"eceSourceId"]=sourceID;
@@ -2579,17 +2598,22 @@ static NSSet<NSString *> *LoadedPluginSet(void) {
     return loaded;
 }
 static NSArray<NSDictionary *> *SaveChecks(NSUInteger limit) { return SaveChecksIn(SavesDir(), LoadedPluginSet(), limit); }
-/* Any thread: only reads files. */
-static NSArray<NSDictionary *> *SaveChecksIn(NSString *dir, NSSet<NSString *> *loaded, NSUInteger limit) {
+/* List all saves once; a copy picker needs names and dates only. */
+static NSArray<NSDictionary *> *SaveNamesIn(NSString *dir) {
     NSMutableArray *saves = [NSMutableArray array];
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:NULL]) {
         if (![name.pathExtension.lowercaseString isEqualToString:@"ess"]) continue;
         NSDictionary *a = [NSFileManager.defaultManager attributesOfItemAtPath:[dir stringByAppendingPathComponent:name] error:NULL];
-        if (a[NSFileModificationDate]) [saves addObject:@{@"name":name, @"date":a[NSFileModificationDate]}];
+        if ([a[NSFileType] isEqual:NSFileTypeRegular] && a[NSFileModificationDate])
+            [saves addObject:@{@"name":name, @"date":a[NSFileModificationDate]}];
     }
     [saves sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) { return [y[@"date"] compare:x[@"date"]]; }];
+    return saves;
+}
+/* Any thread: only reads files. */
+static NSArray<NSDictionary *> *SaveChecksIn(NSString *dir, NSSet<NSString *> *loaded, NSUInteger limit) {
     NSMutableArray *out = [NSMutableArray array];
-    for (NSDictionary *save in saves) {
+    for (NSDictionary *save in SaveNamesIn(dir)) {
         if (out.count >= limit) break;
         char *names = NULL; unsigned count = 0;
         NSString *path = [dir stringByAppendingPathComponent:save[@"name"]];
@@ -2867,6 +2891,7 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 
 @interface SKSaveCopyProfiles : UITableViewController
 @property(nonatomic, copy) NSString *sourceID, *saveName;
+@property(nonatomic, copy) NSString *eceTargetID;
 @property(nonatomic, copy) NSArray<NSURL *> *restoreFiles;
 @property(nonatomic, copy) NSArray<NSDictionary *> *targets;
 @end
@@ -2882,7 +2907,7 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
     for (NSDictionary *profile in Profiles()) {
         ++number;
         NSString *pid = profile[@"id"];
-        if ([pid isEqual:self.sourceID]) continue;
+        if ([pid isEqual:self.sourceID] || (self.eceTargetID && ![pid isEqual:self.eceTargetID])) continue;
         NSString *name = ProfileName(profile);
         [names addObject:name];
         [targets addObject:[@{@"id":pid, @"name":name, @"number":@(number)} mutableCopy]];
@@ -2935,6 +2960,10 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
     NSDictionary *source = ProfileById(self.sourceID), *target = ProfileById(targetID);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
     if (EceTrialProfile(source)) { [self reportCopy:EPERM side:0 profile:nil]; return; }
+    if (self.eceTargetID && (!EceTrialFrom(target,self.sourceID) || ![targetID isEqual:SelectedProfile()[@"id"]])) {
+        [self reportCopy:ESTALE side:0 profile:nil];
+        return;
+    }
 #endif
     NSString *sourcePath = RelativeSavesDir(source), *targetPath = RelativeSavesDir(target);
     if (![self.sourceID isEqual:activeProfile] || [targetID isEqual:activeProfile] || !sourcePath || !targetPath) {
@@ -2979,6 +3008,7 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 @property(nonatomic, copy) NSString *companionDirectory;
 @property(nonatomic) BOOL checkingCompanion;
 @property(nonatomic) BOOL chooseEceSave;
+@property(nonatomic, copy) NSString *eceCopyTargetID;
 #endif
 @end
 @implementation SKSaves
@@ -2988,15 +3018,21 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
         style:UIBarButtonItemStylePlain target:self action:@selector(chooseRestore)];
     self.sourceProfileID = activeProfile;
     NSString *dir = SavesDir(); NSSet *loaded = LoadedPluginSet();
+    BOOL namesOnly = NO;
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
     self.companionDirectory = CanonicalSupportPath(dir);
     if (self.chooseEceSave) {
         self.title = T(@"Create preset from a save", @"セーブからプリセットを作成");
         self.navigationItem.rightBarButtonItem = nil;
     }
+    if (self.eceCopyTargetID) {
+        namesOnly = YES;
+        self.title = T(@"Choose a save for ECE", @"ECEで使うセーブを選択");
+        self.navigationItem.rightBarButtonItem = nil;
+    }
 #endif
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSArray *saves = SaveChecksIn(dir, loaded, 50);
+        NSArray *saves = namesOnly ? SaveNamesIn(dir) : SaveChecksIn(dir, loaded, 50);
         dispatch_async(dispatch_get_main_queue(), ^{ self.saves = saves; [self.tableView reloadData]; });
     });
 }
@@ -3091,6 +3127,9 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
     (void)t; (void)s;
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+    if (self.eceCopyTargetID)
+        return T(@"Select your save, then tap the ECE profile to copy it. For a new game, simply restart SkyrimIOS.",
+                 @"セーブを選び、次の画面でECEのプロファイルをタップするとコピーできます。ニューゲームで始める場合は、このままSkyrimIOSを再起動してください。");
     if (self.chooseEceSave)
         return T(@"Choose a save to copy its 18 standard face settings into a new preset in this profile.",
                  @"セーブを選ぶと、顔の標準18項目をこのプロファイルの空きスロットにコピーします。");
@@ -3113,6 +3152,11 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
         c.selectionStyle = UITableViewCellSelectionStyleDefault;
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
+    if (self.eceCopyTargetID) {
+        c.detailTextLabel.text = [NSDateFormatter localizedStringFromDate:save[@"date"]
+            dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle];
+        return c;
+    }
 #endif
     NSArray *missing = save[@"missing"];
     c.detailTextLabel.text = [save[@"unreadable"] boolValue] ? T(@"Could not read this save", @"このセーブは読めませんでした") :
@@ -3124,7 +3168,7 @@ static NSString *SaveCopyMessage(int error, int side, NSString *profile) {
     if (saveCopyTargetID || self.preparingBackup || ![self.sourceProfileID isEqual:activeProfile] ||
         (NSUInteger)item.row >= self.saves.count) return nil;
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
-    if (self.checkingCompanion || self.chooseEceSave) return nil;
+    if (self.checkingCompanion || self.chooseEceSave || self.eceCopyTargetID) return nil;
 #endif
     NSString *name = self.saves[item.row][@"name"];
     UIContextualAction *copy = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
@@ -3239,6 +3283,14 @@ static NSString *CompanionResult(SkseInspectStatus status, const SkseInspectInfo
     if (saveCopyTargetID || self.preparingBackup || !self.companionDirectory || self.checkingCompanion ||
         (NSUInteger)indexPath.row >= self.saves.count) return;
     if (self.chooseEceSave) { [self exportEcePreset:self.saves[indexPath.row][@"name"]]; return; }
+    if (self.eceCopyTargetID) {
+        SKSaveCopyProfiles *targets=[[SKSaveCopyProfiles alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        targets.sourceID=self.sourceProfileID;
+        targets.eceTargetID=self.eceCopyTargetID;
+        targets.saveName=self.saves[indexPath.row][@"name"];
+        [self.navigationController pushViewController:targets animated:YES];
+        return;
+    }
     self.checkingCompanion = YES;
     NSString *directory = self.companionDirectory;
     NSString *name = self.saves[indexPath.row][@"name"];
@@ -3271,6 +3323,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
     UITableViewCell *c = [t dequeueReusableCellWithIdentifier:@"SKModCell"];
     if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"SKModCell"];
     c.textLabel.text = nil; c.detailTextLabel.text = nil; c.imageView.image = nil;
+    c.accessibilityIdentifier = nil;
     c.textLabel.numberOfLines = 1; c.detailTextLabel.numberOfLines = 1; c.textLabel.enabled = YES;
     c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     c.accessoryView = nil; c.accessoryType = UITableViewCellAccessoryNone;
@@ -3932,6 +3985,7 @@ static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListContr
                     return;
                 }
                 void (^applyDraft)(NSData *) = nil;
+                void (^applyVertices)(NSData *) = nil;
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
                 __block __weak UIViewController *weakEditor = nil;
                 SkyrimEceView seen = skyrim_ece_request_snapshot();
@@ -3951,11 +4005,36 @@ static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListContr
                                 choice.draft_fields |= 1u << j;
                         EceConfirmChoice(presenter, pid, name, choice, seen);
                     };
+                    if (seen.vertex_preview) {
+                        applyVertices = ^(NSData *draft) {
+                            UIViewController *presenter = weakEditor;
+                            if (!presenter || presenter.navigationController.topViewController != presenter) return;
+                            SkyrimEceView now = skyrim_ece_request_snapshot();
+                            SkyrimEceChoice choice = {.kind = SKYRIM_ECE_VERTEX_DRAFT, .preview_vertices = true, .save_vertices = true};
+                            if (![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] ||
+                                now.scope.profile_generation != seen.scope.profile_generation ||
+                                now.scope.menu_generation != seen.scope.menu_generation || EceFaceAwaitingGame(&now) ||
+                                skyrim_ece_slot_face_preview(draft.bytes,draft.length,&choice.face) != SKYRIM_ECE_SLOT_OK ||
+                                !EceDigest(draft.bytes,draft.length,choice.digest) ||
+                                !skyrim_ece_request_apply_vertex_draft(&now,&choice,draft.bytes,draft.length)) {
+                                Notice(T(@"The preset was not applied. Reopen character creation and try again.",
+                                         @"プリセットを反映できませんでした。キャラクター作成画面を開き直してください。"));
+                                return;
+                            }
+                            if (current.eceReturnToCharacterMenu) {
+                                current.eceReturnToCharacterMenu();
+                            } else {
+                                [presenter.navigationController popViewControllerAnimated:YES];
+                                Notice(T(@"Close Settings to apply. Return here to see the result.",
+                                         @"設定を閉じると反映します。結果はこの画面で確認できます。"));
+                            }
+                        };
+                    }
                 }
 #endif
-                UIViewController *editor = skyrim_ece_editor_with_apply(name, source, face, data, ^(NSData *copy, void (^completion)(int,unsigned)) {
+                UIViewController *editor = skyrim_ece_editor_with_actions(name, source, face, data, ^(NSData *copy, void (^completion)(int,unsigned)) {
                     PublishEditedEceSlot(pid,copy,completion);
-                }, applyDraft);
+                }, applyDraft, applyVertices);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
                 weakEditor = editor;
 #endif
@@ -4057,12 +4136,16 @@ static void EceVertexAction(NSMutableArray *lines, NSMutableDictionary *actions,
 }
 static void EceCreateAlert(SKListController *screen,NSString *pid) {
     if (!screen || screen.navigationController.topViewController!=screen || screen.presentedViewController) return;
+    NSDictionary *existing=ExistingEceTrial(pid);
+    NSString *message=existing ? [NSString stringWithFormat:
+        T(@"Use your existing profile “%@” after restart. You can choose a save to copy there.",
+          @"再起動すると、作成済みの「%@」に切り替わります。そこで使うセーブを選んでコピーできます。"),ProfileName(existing)] :
+        T(@"Copies the current MOD setup into a new profile named ECE. Saves are kept separate. Restart to switch.",
+          @"現在のMOD構成を「ECE」という新しいプロファイルにコピーします。セーブは別管理です。再起動で切り替わります。");
     UIAlertController *a=[UIAlertController alertControllerWithTitle:T(@"Create ECE test profile",@"ECE試験用プロファイルを作成")
-        message:T(@"Copies the current MOD setup into a new profile named ECE. Saves are kept separate. Restart to switch.",
-                  @"現在のMOD構成を「ECE」という新しいプロファイルにコピーします。セーブは別管理です。再起動で切り替わります。")
-        preferredStyle:UIAlertControllerStyleAlert];
+        message:message preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:T(@"Cancel",@"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:T(@"Create",@"作成") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [a addAction:[UIAlertAction actionWithTitle:existing ? T(@"OK",@"OK") : T(@"Create",@"作成") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         skyrim_mobile_show_notice(CreateEceTrial(pid)?
             T(@"Saved for the next launch.",@"次回起動から反映するよう保存しました。"):
             T(@"Could not save the setting.",@"設定を保存できませんでした。"));
@@ -4505,6 +4588,27 @@ UIViewController *skyrim_mod_ece_presets_controller(void (^returnToCharacterMenu
     presets.eceReturnToCharacterMenu = returnToCharacterMenu;
     return presets;
 }
+
+UIViewController *skyrim_mod_ece_current_editor(void (^returnToCharacterMenu)(void)) {
+    if (!skyrim_mod_ece_shortcut_available()) return nil;
+    SkyrimEceView seen = skyrim_ece_request_snapshot();
+    if (!seen.menu_open || !seen.stock_face) return nil;
+    UIViewController *editor = skyrim_ece_named_editor_returning(seen,returnToCharacterMenu);
+    [editor loadViewIfNeeded];
+    __weak UIViewController *weak = editor;
+    UIAction *open = [UIAction actionWithTitle:T(@"ECE preset", @"ECEプリセット") image:nil identifier:nil
+        handler:^(__unused UIAction *action) {
+            UIViewController *current = weak;
+            if (!current || current.navigationController.topViewController != current) return;
+            UIViewController *presets = skyrim_mod_ece_presets_controller(returnToCharacterMenu);
+            if (presets) [current.navigationController pushViewController:presets animated:YES];
+        }];
+    UIBarButtonItem *presets = [[UIBarButtonItem alloc] initWithPrimaryAction:open menu:nil];
+    presets.accessibilityIdentifier = @"ece-open-presets";
+    UIBarButtonItem *refresh = editor.navigationItem.rightBarButtonItem;
+    editor.navigationItem.rightBarButtonItems = refresh ? @[presets,refresh] : @[presets];
+    return editor;
+}
 #endif
 
 static NSURL *ModInboxURL(void) {
@@ -4580,6 +4684,7 @@ static BOOL ModInboxArchive(NSURL *url) {
 @property(nonatomic, strong) NSDictionary<NSString *, NSDictionary *> *packages;
 @property(nonatomic, strong) NSDictionary<NSString *, NSString *> *summaries;   /* computed once per reload */
 @property(nonatomic) BOOL pickingGenerated;
+@property(nonatomic) BOOL showsEceSetup;
 @end
 /* ---- mesh optimization (an app-generated package built from the player's own game files) ---------- */
 /* The player's own BSA archives are read (never changed) and an optimized copy of the meshes is written as a MOD
@@ -5235,6 +5340,46 @@ enum {
     HubToolCount
 };
 @implementation SKModHub
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+- (BOOL)hasEceSetupSource {
+    NSDictionary *source=ProfileById(activeProfile), *selected=SelectedProfile();
+    if (!(pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) ||
+        !source || EceTrialProfile(source) || IsBenchmarkProfile(activeProfile) ||
+        (![selected[@"id"] isEqual:activeProfile] && !EceTrialFrom(selected,activeProfile))) return NO;
+    for (NSDictionary *row in source[@"packages"]) {
+        if (![row[@"on"] boolValue]) continue;
+        for (NSString *plugin in self.packages[row[@"id"]][@"plugins"])
+            if ([plugin isKindOfClass:NSString.class] &&
+                ([plugin caseInsensitiveCompare:@"EnhancedCharacterEdit.esp"] == NSOrderedSame ||
+                 [plugin caseInsensitiveCompare:@"CharacterMakingExtender.esp"] == NSOrderedSame)) return YES;
+    }
+    return NO;
+}
+- (void)openEceSetup {
+    if (self.presentedViewController || ![self hasEceSetupSource]) return;
+    NSString *source=activeProfile;
+    NSDictionary *existing=ExistingEceTrial(source);
+    NSString *message=existing ? [NSString stringWithFormat:
+        T(@"Use your existing profile “%@” after restart. You can choose a save to copy there.",
+          @"再起動すると、作成済みの「%@」に切り替わります。そこで使うセーブを選んでコピーできます。"),ProfileName(existing)] :
+        T(@"Copies the current MOD setup into a new profile named ECE. Saves are kept separate. Restart to switch.",
+          @"現在のMOD構成を「ECE」という新しいプロファイルにコピーします。セーブは別管理です。再起動で切り替わります。");
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:
+        T(@"Set up Enhanced Character Edit", @"Enhanced Character Editの初期設定") message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:T(@"Cancel", @"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:T(@"Choose a save for ECE", @"ECEで使うセーブを選択")
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        if (![source isEqual:activeProfile] || ![self hasEceSetupSource] || !CreateEceTrial(source)) {
+            skyrim_mobile_show_notice(T(@"Could not save the setting.", @"設定を保存できませんでした。"));
+            return;
+        }
+        SKSaves *saves=[[SKSaves alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        saves.eceCopyTargetID=SelectedProfile()[@"id"];
+        [self.navigationController pushViewController:saves animated:YES];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+#endif
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = T(@"MOD", @"MOD");
     (void)ModInboxURL();
@@ -5270,6 +5415,9 @@ enum {
         summaries[p[@"id"]] = [bits componentsJoinedByString:@"\n"];
     }
     self.packages = byId; self.summaries = summaries;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    self.showsEceSetup=[self hasEceSetupSource];
+#endif
     /* Available packages are displayed off before the user chooses them. */
     NSDictionary *profile = SelectedProfile();
     for (NSString *pid in byId)
@@ -5303,6 +5451,7 @@ enum {
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s {
     (void)t;
     switch (s) {
+    case HubProfile: return self.showsEceSetup ? 2 : 1;
     case HubMods: return self.rows.count ? (NSInteger)self.rows.count : 1;
     case HubAdd: return 5;
     case HubTools: return HubToolCount;
@@ -5339,6 +5488,13 @@ enum {
     c.textLabel.numberOfLines = 2; c.detailTextLabel.numberOfLines = 3;
     switch (p.section) {
     case HubProfile: {
+        if (p.row==1) {
+            c.textLabel.text=T(@"Set up Enhanced Character Edit", @"Enhanced Character Editの初期設定");
+            c.imageView.image=[UIImage systemImageNamed:@"person.crop.circle.badge.plus"];
+            c.accessibilityIdentifier=@"mod-ece-setup";
+            c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+            break;
+        }
         NSDictionary *pr = SelectedProfile();
         c.textLabel.text = [pr[@"id"] isEqual:@"default"] ? T(@"Default", @"標準") : pr[@"name"];
         c.imageView.image = [UIImage systemImageNamed:@"person.crop.square"];
@@ -5513,6 +5669,13 @@ enum {
         }
     }
     [self changed:nil];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    BOOL show=[self hasEceSetupSource];
+    if (self.showsEceSetup!=show) {
+        self.showsEceSetup=show;
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:HubProfile] withRowAnimation:UITableViewRowAnimationNone];
+    }
+#endif
 }
 - (void)meshChanged { [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:HubMesh] withRowAnimation:UITableViewRowAnimationNone]; }
 - (void)meshMergeToggled:(UISwitch *)toggle {
@@ -5886,7 +6049,12 @@ enum {
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p {
     [t deselectRowAtIndexPath:p animated:YES];
     switch (p.section) {
-    case HubProfile: [self.navigationController pushViewController:[[SKProfiles alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES]; break;
+    case HubProfile:
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        if (p.row==1) { [self openEceSetup]; break; }
+#endif
+        [self.navigationController pushViewController:[[SKProfiles alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
+        break;
     case HubMods: {
         if (!self.rows.count) break;
         NSDictionary *pkg = self.packages[self.rows[p.row][@"id"]];

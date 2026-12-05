@@ -7,6 +7,7 @@
 #include <sched.h>
 #include <stdatomic.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -403,6 +404,38 @@ static void failure(const char *fault) {
     assert(v.quarantined && !skyrim_ece_request_select(&v, SKYRIM_ECE_NEXT_OPEN, &slot, &v));
 }
 
+static void edited_vertices(void) {
+    SkyrimEceOwner o;
+    SkyrimEceView v, selected;
+    assert(skyrim_ece_request_bind(profile));
+    v = skyrim_ece_request_snapshot();
+    assert(skyrim_ece_request_open(&v.scope,&cpu,MENU,ACTOR,BASE,true,&o));
+    skyrim_ece_request_vertex_available(&o,true);
+    v = skyrim_ece_request_snapshot();
+    SkyrimEceChoice draft = {.kind=SKYRIM_ECE_VERTEX_DRAFT,.digest={1},.preview_vertices=true,.save_vertices=true,
+                             .face={.present=1}};
+    uint8_t original[] = {1,2,3};
+    assert(!skyrim_ece_request_select(&v,SKYRIM_ECE_LIVE_MENU,&draft,&selected));
+    assert(!skyrim_ece_request_apply_vertex_draft(&v,&draft,original,SKYRIM_ECE_SLOT_LIMIT+1));
+    assert(skyrim_ece_request_apply_vertex_draft(&v,&draft,original,sizeof original));
+    original[0] = 9;
+    v = skyrim_ece_request_snapshot();
+    size_t length = 1;
+    assert(!skyrim_ece_request_take_vertex_draft(&o,v.serial,&length) && !length);
+    assert(skyrim_ece_request_claim(&o,&selected));
+    assert(!skyrim_ece_request_take_vertex_draft(&o,selected.serial+1,&length) && !length);
+    uint8_t *copy = skyrim_ece_request_take_vertex_draft(&o,selected.serial,&length);
+    assert(copy && length == 3 && copy[0] == 1 && copy[2] == 3);
+    free(copy);
+    assert(!skyrim_ece_request_take_vertex_draft(&o,selected.serial,&length) && !length);
+    assert(skyrim_ece_request_cancel(selected.serial));
+    v = skyrim_ece_request_snapshot();
+    assert(skyrim_ece_request_apply_vertex_draft(&v,&draft,original,sizeof original));
+    assert(skyrim_ece_request_close(&o));
+    assert(!skyrim_ece_request_apply_vertex_draft(&v,&draft,original,sizeof original));
+    assert(!skyrim_ece_request_take_vertex_draft(&o,selected.serial,&length));
+}
+
 int main(int argc, char **argv) {
     if (argc == 2) failure(argv[1]);
     else {
@@ -412,6 +445,7 @@ int main(int argc, char **argv) {
         expiry();
         completion();
         races();
+        edited_vertices();
     }
     return 0;
 }

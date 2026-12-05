@@ -182,9 +182,12 @@ def fixtures(directory):
             preset = package / "Data/meshes/CharacterMakingExtender/Presets/Nordpreset1.slot"
             preset.parent.mkdir(parents=True)
             preset.write_bytes(header + b"# version: 2.0\n12, " + value + b"\n13, 0.375\n")
-            (package / "package.json").write_text(json.dumps({
-                "id": mid, "name": f"Face {i}", "files": 1, "bytes": preset.stat().st_size,
-            }), encoding="utf-8")
+            metadata = {"id": mid, "name": f"Face {i}", "files": 1, "bytes": preset.stat().st_size}
+            if i == 1 and os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1":
+                plugin = package / "Data/EnhancedCharacterEdit.esp"
+                plugin.write_bytes(plugin_header + plugin_body)
+                metadata.update(plugins=[plugin.name], files=2, bytes=metadata["bytes"] + plugin.stat().st_size)
+            (package / "package.json").write_text(json.dumps(metadata), encoding="utf-8")
             packages.append({"id": mid, "on": True})
         state["profiles"].append({"id": pid, "name": "ECE Test", "dir": f"Profiles/{pid}",
                                   "packages": packages, "plugins": []})
@@ -633,7 +636,10 @@ if __name__ == "__main__":
             assert (copied / ".ece-edit-pending").is_file()
             assert (copied / "ECE Exports/Authored Head.nif").read_bytes() == (opts.assets / "Authored Head.nif").read_bytes()
             assert not (base / "Profiles" / trial["id"] / "ECE Exports").exists()
-            assert not any(copied.rglob("*.slot")) and not any(copied.rglob("*.ess")) and not any(copied.rglob("*.skse"))
+            assert not any(copied.rglob("*.slot")) and not any(copied.rglob("*.skse"))
+            chosen, = copied.rglob("*.ess")
+            assert chosen.relative_to(copied).as_posix() == "Documents/My Games/Skyrim/Saves/Authored Face.ess"
+            assert chosen.read_bytes() == (opts.assets / chosen.name).read_bytes()
             print("Verified edited and save-derived slots, original bytes, profile isolation, trial selection and interruption fallback.")
         else:
             assert not any(folder.rglob("*.slot")) and not any(folder.rglob("*.ess"))

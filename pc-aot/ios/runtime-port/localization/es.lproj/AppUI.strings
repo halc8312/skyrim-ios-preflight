@@ -1033,3 +1033,10 @@
 "Return to the game briefly, then reopen this page to share the head." = "Vuelve al juego un momento y abre de nuevo esta página para compartir la cabeza.";
 "Head export is waiting for the player model." = "La exportación está esperando a que se cargue el modelo del personaje.";
 "This head could not be exported. Its model or material may be unsupported." = "No se ha podido exportar esta cabeza. Es posible que el modelo o el material no sean compatibles.";
+"Brush" = "Pincel";
+"Appearance options" = "Opciones de apariencia";
+"Use Save copy to keep both edits." = "Usa «Guardar copia» para conservar ambos cambios.";
+"Set up Enhanced Character Edit" = "Configurar Enhanced Character Edit";
+"Choose a save for ECE" = "Elegir una partida para ECE";
+"Use your existing profile “%@” after restart. You can choose a save to copy there." = "Al reiniciar se usará tu perfil «%@». Puedes elegir una partida para copiarla allí.";
+"Select your save, then tap the ECE profile to copy it. For a new game, simply restart SkyrimIOS." = "Elige tu partida y toca el perfil de ECE para copiarla. Para empezar una partida nueva, solo tienes que reiniciar SkyrimIOS.";

@@ -20,6 +20,7 @@
 #include "mod_ece_head_export.h"
 #endif
 #include "mod_ece_editor.h"
+#include "mod_ece_preview.h"
 #include "mod_ece_shortcut.h"
 #include "loading_menu.h"
 #include "mod_ece_trial.h"
@@ -223,16 +224,22 @@ uint32_t pc_guest_mod_hooks_compiled(void) {
         ? PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT : 0;
 }
 #include "mod_ece_named.h"
+#include <stdatomic.h>
+static _Atomic int fixtureEar;
 bool skyrim_ece_named_list(uint32_t race,unsigned sex,SkyrimEceNamedControls *out) {
     if (!out || race!=0x13746 || sex!=1) return false;
     *out=(SkyrimEceNamedControls){.limit=100,.step=10};
-    out->rows[0]=(SkyrimEceNamedControl){.id=51,.label="ear",.sides=3,.editable=true};
+    out->rows[0]=(SkyrimEceNamedControl){.id=51,.label="ear",.sides=3,.editable=true,.hundredths=atomic_load(&fixtureEar)};
     out->rows[1]=(SkyrimEceNamedControl){.id=52,.label="earheight",.hundredths=10};
     return true;
 }
 static SkyrimEceNamedStatus named_status;
 bool skyrim_ece_named_request(const SkyrimEceView *v,unsigned id,int value) {
-    if (!v || !v->menu_open || id!=51 || value < -100 || value > 100) return false;
+    SkyrimEceView liveView=skyrim_ece_request_snapshot();
+    if (!v || !v->menu_open || !liveView.menu_open || !liveView.enabled || liveView.quarantined ||
+        v->scope.profile_generation!=liveView.scope.profile_generation || v->scope.menu_generation!=liveView.scope.menu_generation ||
+        memcmp(v->scope.profile,liveView.scope.profile,sizeof v->scope.profile) || id!=51 || value < -100 || value > 100) return false;
+    atomic_store(&fixtureEar,value);
     named_status=SKYRIM_ECE_NAMED_QUEUED;
     return true;
 }
@@ -269,7 +276,7 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
         [NSException raise:NSInternalInconsistencyException format:@"Cannot bind fixture profile"];
     SkyrimEceView current = skyrim_ece_request_snapshot();
     SkyrimEceOwner owner;
-    if (!skyrim_ece_request_open(&current.scope, (const struct CPU *)&token, 0x10000, 0x20000, 0x30000, face, &owner))
+    if (!eceStage(@"-TestECEJournalShortcut") && !skyrim_ece_request_open(&current.scope, (const struct CPU *)&token, 0x10000, 0x20000, 0x30000, face, &owner))
         [NSException raise:NSInternalInconsistencyException format:@"Cannot open fixture menu"];
     __weak UIWindow *weakWindow = window;
     [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
@@ -314,7 +321,58 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
 @interface UIViewController (SculptControlFixture)
 - (UITableViewCell *)brushCell;
 - (void)setTable:(UITableView *)table;
+@property(nonatomic, strong) SKEceInlinePreview *preview;
+@property(nonatomic, readonly) UIStackView *modelPanel;
 @end
+// Only the geometry source and final game callback are simulated. Use the real
+// editor, brush, selection callbacks, undo history and slot serializer.
+@interface SKAuthoredHeadPreview : SKEceInlinePreview @end
+@implementation SKAuthoredHeadPreview
+- (BOOL)vertexEditingAvailable { return YES; }
+- (BOOL)prepareSculpt:(EceSculptStroke *)stroke face:(SkyrimEceStockFace)face vertices:(const EceSlotVertices *)vertices
+              selected:(unsigned)idNumber area:(unsigned)area falloff:(EceSculptFalloff)falloff mirror:(BOOL)mirror {
+    const float xyz[]={-1,0,0, 1,0,0, 0,1,0};
+    EceSculptMap map={.count=3,.mirror={1,0,-1}};
+    return ece_sculpt_stroke(&map,xyz,9,idNumber,area,falloff,mirror,stroke);
+}
+- (void)pickPoint { if (self.vertexEditing && self.vertexSelected) self.vertexSelected(1); }
+@end
+
+static UIViewController *sculptEditorFixture(void) {
+    NSString *slot=@"# CharacterMakingExtender face data\n# version: 2.0\n# SkyrimIOS race: NordRace\n# SkyrimIOS sex: 1\n"
+                    @"# 'uniqueID, value' pair\n-800,996\n800,0\n12, 0.2500\n# preserve this line\n";
+    NSData *data=[slot dataUsingEncoding:NSUTF8StringEncoding];
+    SkyrimEceStockFace face={0};
+    if (skyrim_ece_slot_face_preview(data.bytes,data.length,&face)!=SKYRIM_ECE_SLOT_OK || !face.present)
+        [NSException raise:NSInternalInconsistencyException format:@"Invalid authored ECE slot"];
+    SKAuthoredHeadPreview *preview=[[SKAuthoredHeadPreview alloc] initWithFrame:CGRectZero];
+    UIButton *point=[UIButton buttonWithType:UIButtonTypeSystem];
+    [point setTitle:@"Fixture point" forState:UIControlStateNormal];
+    point.accessibilityIdentifier=@"ece-fixture-point";
+    [point addTarget:preview action:@selector(pickPoint) forControlEvents:UIControlEventTouchUpInside];
+    point.translatesAutoresizingMaskIntoConstraints=NO;
+    [preview addSubview:point];
+    [NSLayoutConstraint activateConstraints:@[[point.centerXAnchor constraintEqualToAnchor:preview.centerXAnchor],
+        [point.centerYAnchor constraintEqualToAnchor:preview.centerYAnchor]]];
+    UIViewController *editor=skyrim_ece_editor_with_actions(@"Test face",data,face,nil,
+        ^(NSData *bytes,void (^done)(int,unsigned)){ done(0,2); },nil,^(NSData *bytes) {
+            EceSlotVertices edited={0};
+            if (ece_slot_vertices(bytes.bytes,bytes.length,&edited)!=ECE_VERTEX_OK || edited.offset[1].x!=1 ||
+                ![[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] containsString:@"# preserve this line"])
+                [NSException raise:NSInternalInconsistencyException format:@"Wrong edited vertex data"];
+            point.accessibilityIdentifier=@"ece-fixture-applied";
+        });
+    [editor loadViewIfNeeded];
+    SKEceInlinePreview *old=editor.preview;
+    preview.vertexAvailabilityChanged=old.vertexAvailabilityChanged;
+    preview.vertexSelected=old.vertexSelected;
+    old.vertexAvailabilityChanged=nil;
+    [old removeFromSuperview];
+    editor.preview=preview;
+    [editor.modelPanel insertArrangedSubview:preview atIndex:0];
+    preview.vertexAvailabilityChanged(YES);
+    return [[UINavigationController alloc] initWithRootViewController:editor];
+}
 @interface SKSculptControlsFixture : UITableViewController
 @property(nonatomic, strong) UIViewController *editor;
 @end
@@ -342,6 +400,12 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     (void)session; (void)options;
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    if (eceStage(@"-TestECESculptEditor")) {
+        self.window=[[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+        self.window.rootViewController=sculptEditorFixture();
+        [self.window makeKeyAndVisible];
+        return;
+    }
     if (eceStage(@"-TestECESculptControls")) {
         self.window=[[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
         self.window.rootViewController=[[SKSculptControlsFixture alloc] initWithStyle:UITableViewStyleInsetGrouped];
@@ -496,15 +560,34 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
             headDestination=[destination URLByAppendingPathComponent:@"Authored Head.nif"];
         }
 #endif
-        if (eceStage(@"-ECETrialFace")) {
+        BOOL journal=eceStage(@"-TestECEJournalShortcut");
+        if (eceStage(@"-ECETrialFace") || journal) {
             /* Authored observation in place of the game; exercise the actual overlay entry. */
-            skyrim_ece_shortcut_event(CLASSIC_MENU_CHARGEN,true,CLASSIC_MENU_CHARGEN);
+            unsigned menu=journal ? CLASSIC_MENU_JOURNAL : CLASSIC_MENU_CHARGEN;
+            skyrim_ece_shortcut_event(menu,true,menu);
             UIView *root=self.window.rootViewController.view;
             SKOverlay *pad=[[SKOverlay alloc] initWithFrame:root.bounds];
             cameraPad=pad;
             [NSNotificationCenter.defaultCenter removeObserver:pad];
             [root addSubview:pad];
             [pad updateAppearanceEntry];
+            if(journal) {
+                __weak SKOverlay *weakPad=pad;
+                __block unsigned menuState=CLASSIC_MENU_JOURNAL;
+                [NSTimer scheduledTimerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer){
+                    unsigned key=skyrim_ece_shortcut_frame();
+                    if(key==27 && menuState==CLASSIC_MENU_JOURNAL) {
+                        menuState=0;
+                        skyrim_ece_shortcut_event(CLASSIC_MENU_JOURNAL,false,menuState);
+                    } else if(key=='`' && !menuState) {
+                        menuState=CLASSIC_MENU_CONSOLE;
+                        skyrim_ece_shortcut_event(menuState,true,menuState);
+                    }
+                    BOOL review=skyrim_ece_shortcut_entry()==SKYRIM_ECE_ENTRY_REVIEW;
+                    [weakPad updateAppearanceEntry];
+                    if(review || !weakPad) [timer invalidate];
+                }];
+            }
         }
     }
 #endif

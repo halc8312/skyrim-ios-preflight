@@ -181,6 +181,7 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
 @property(nonatomic) UIButton *apply;
 @property(nonatomic) BOOL submitted;
 @property(nonatomic,copy) void (^editValue)(int value);
+@property(nonatomic,copy) void (^returnToGame)(void);
 @end
 @implementation SKEceNamedDetail
 - (void)viewDidLoad {
@@ -261,6 +262,7 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
               skyrim_ece_named_request(&seen,self.item.id,(int)self.stepper.value);
     self.note.text=ResultText(sent? SKYRIM_ECE_NAMED_QUEUED : SKYRIM_ECE_NAMED_REFUSED);
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,self.note.text);
+    if (sent && self.returnToGame) self.returnToGame();
 }
 @end
 
@@ -270,6 +272,7 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
 @property(nonatomic,copy) NSString *deployedData;
 @property(nonatomic) SkyrimEceReference reference;
 @property(nonatomic,copy) SKEcePublish publish;
+@property(nonatomic,copy) void (^returnToGame)(void);
 @property(nonatomic) NSMutableDictionary<NSNumber *,NSNumber *> *changes;
 @property(nonatomic) NSArray<NSNumber *> *sectionGroups;
 @property(nonatomic) BOOL saving;
@@ -422,6 +425,7 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
     SkyrimEceNamedControl item=[self itemAt:index];
     if (!item.editable) return;
     SKEceNamedDetail *detail=[SKEceNamedDetail new]; detail.owner=self.owner; detail.item=item;
+    detail.returnToGame=self.returnToGame;
     const SkyrimEceNamedControls *controls=self.model.bytes;
     detail.limit=controls->limit; detail.increment=controls->step;
     if (self.source) {
@@ -491,8 +495,13 @@ static NSString *ResultText(SkyrimEceNamedStatus status) {
 @end
 
 UIViewController *skyrim_ece_named_editor(SkyrimEceView owner) {
+    return skyrim_ece_named_editor_returning(owner,nil);
+}
+
+UIViewController *skyrim_ece_named_editor_returning(SkyrimEceView owner,void (^returnToGame)(void)) {
     SKEceNamedList *list=[[SKEceNamedList alloc] initWithStyle:UITableViewStyleInsetGrouped];
     list.owner=owner;
+    list.returnToGame=returnToGame;
     return list;
 }
 

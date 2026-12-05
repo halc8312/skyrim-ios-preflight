@@ -200,7 +200,7 @@ class EceLiveTests(unittest.TestCase):
                     self.assertEqual(records,[f"IOS_ECE_EDIT schema=1 status={expected}"])
                 for rec in records:
                     self.assertRegex(rec,r"^IOS_ECE_EDIT schema=1 status=(?:[6-9]|1[0-7])$")
-                if case == "face_vertex_save":
+                if case in ("face_vertex_save","face_vertex_save_draft"):
                     self.assertEqual(records, ["IOS_ECE_EDIT schema=1 status=16", "IOS_ECE_EDIT schema=1 status=17"])
                 self.assertEqual(marker.exists(), mode == "discard" or case == "existing")
                 self.assertEqual(bundled.read_bytes(), SLOT.replace(b"0.75", b"0.750"))
@@ -253,7 +253,8 @@ class EceLiveTests(unittest.TestCase):
         self.run_cases("world","world_named_step")
 
     def test_vertex_save_requires_quest_readback_in_same_scope(self):
-        self.run_cases("vertex", "face_vertex_save face_vertex_save_reset face_vertex_save_other_player")
+        self.run_cases("vertex", "face_vertex_save face_vertex_save_draft face_vertex_save_draft_mismatch "
+                                 "face_vertex_save_reset face_vertex_save_other_player")
 
     def test_scoped_vertex_preview(self):
         self.run_cases("vertex", "face_vertex face_vertex_wrong_record face_vertex_no_write face_vertex_failed_after_write face_vertex_cannot_verify")

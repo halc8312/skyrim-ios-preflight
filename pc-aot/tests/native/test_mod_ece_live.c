@@ -683,8 +683,21 @@ static void try_face(const uint8_t digest[32]) {
         choice.face.value[0] = -0.25f;
         if (testing("face_tamper")) choice.face.value[2] = -0.5f;
     }
-    assert(skyrim_ece_request_select(&v, SKYRIM_ECE_LIVE_MENU, &choice, &selected));
-    assert(skyrim_ece_request_confirm(&selected));
+    bool damaged_draft = testing("face_vertex_save_draft_mismatch");
+    if (testing("face_vertex_save_draft") || damaged_draft) {
+        choice.kind = SKYRIM_ECE_VERTEX_DRAFT;
+        choice.index = 0;
+        /* Distinct bytes that exist only in the editor. The guest must rehash these. */
+        assert(n < sizeof bytes);
+        bytes[n++] = '\n';
+        assert(hash_bytes(bytes,n,choice.digest));
+        if (damaged_draft) choice.digest[0] ^= 1;
+        assert(skyrim_ece_request_apply_vertex_draft(&v,&choice,bytes,n));
+        memset(bytes,0,n);
+    } else {
+        assert(skyrim_ece_request_select(&v, SKYRIM_ECE_LIVE_MENU, &choice, &selected));
+        assert(skyrim_ece_request_confirm(&selected));
+    }
     if (vertex) {
         assert(v.vertex_preview && notify(tick) && notify(SkyrimEceCommitVertexRequested));
         if (!testing("face_vertex_wrong_record")) {
@@ -695,6 +708,10 @@ static void try_face(const uint8_t digest[32]) {
         assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitVertex,MENU,&request.anchor));
         assert(!stock && !held && !active && !tri_ref && !locked && !marked());
         SkyrimEceView seen=skyrim_ece_request_snapshot();
+        if (damaged_draft) {
+            assert(seen.status == SKYRIM_ECE_REFUSED && number(OUTPUT) == base_position && !quest_polls);
+            return;
+        }
         if (choice.save_vertices) {
             assert(seen.status==SKYRIM_ECE_VERTEX_SAVING && seen.vertex_preview);
             assert(skyrim_ece_live_notify(&cpu,SkyrimEceCommitTaskQueue,0,NULL) && quest_polls==1);
