@@ -804,6 +804,7 @@ static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 @property(nonatomic,strong) UIButton *appearanceButton;
 @property(nonatomic,strong) UIButton *appearanceOptions;
+@property(nonatomic,weak) UINavigationController *appearanceNavigation;
 @property(nonatomic) uint64_t appearanceReviewGeneration;
 @property(nonatomic) enum SkyrimEceEntry appearanceEntry;
 #ifdef SKYRIM_ECE_CAMERA_UI
@@ -2240,10 +2241,11 @@ static int customDimensionText(NSString *text) {
     [root presentViewController:dialog animated:YES completion:nil];
 }
 - (void)closeAppearance {
-    UIViewController *root = self.window.rootViewController;
-    UIViewController *presented = root.presentedViewController;
-    if (!presented || presented.isBeingDismissed) return;
-    [root dismissViewControllerAnimated:YES completion:^{
+    // A full-screen presentation can detach the overlay from its window.
+    UINavigationController *nav = self.appearanceNavigation;
+    if (!nav.presentingViewController || nav.isBeingDismissed) return;
+    [nav dismissViewControllerAnimated:YES completion:^{
+        self.appearanceNavigation = nil;
         skyrim_mobile_menu_pause(SKYRIM_MENU_PAUSE_MODS, 0);
     }];
 }
@@ -2260,6 +2262,7 @@ static int customDimensionText(NSString *text) {
         UIViewController *editor=skyrim_mod_ece_current_editor(finish) ?: skyrim_mod_ece_presets_controller(finish);
         if (!editor) return;
         UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:editor];
+        self.appearanceNavigation=nav;
         nav.modalPresentationStyle=UIModalPresentationFullScreen;
         SKApplyMenuLanguage(nav);
         editor.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Done",@"完了")
