@@ -18,7 +18,7 @@ typedef struct {
     union { const uint8_t *folder_record; const char *name; };
     uint32_t size, offset;
 } Entry;
-struct SkyrimBsa { int fd; uint32_t flags; Entry *e; size_t n; char *paths; };
+struct SkyrimBsa { int fd; uint32_t flags; Entry *e; size_t n; char *paths; uint64_t data_start; };
 
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
@@ -84,6 +84,7 @@ static int open_archive(int fd, size_t metadata_limit, SkyrimBsa **out) {
     /* folder records (16 bytes each), then per folder: name (length byte + chars) and its file records (16 bytes each) */
     const size_t table_len = (size_t)nfolders * 16 + (size_t)nfiles * 16 + (size_t)nfolders + folder_names;
     const size_t total = table_len + file_names;
+    a->data_start = (uint64_t)folder_offset + total;
     if ((uint64_t)folder_offset + total > (uint64_t)st.st_size) { skyrim_bsa_close(a); return -4; }
     uint8_t *t = malloc(total ? total : 1);
     if (!t || pread_all(a->fd, t, total, folder_offset)) { free(t); skyrim_bsa_close(a); return -4; }
@@ -228,4 +229,62 @@ int skyrim_bsa_read_limited(const SkyrimBsa *a, size_t i, size_t limit, uint8_t 
 
 int skyrim_bsa_read(const SkyrimBsa *a, size_t i, uint8_t **out, size_t *size) {
     return skyrim_bsa_read_limited(a, i, 0x7FFFFFFFu, out, size);
+}
+
+static bool unchanged_regular(const struct stat *before, const struct stat *after) {
+#ifdef __APPLE__
+    const struct timespec m = before->st_mtimespec, c = before->st_ctimespec;
+    const struct timespec am = after->st_mtimespec, ac = after->st_ctimespec;
+#else
+    const struct timespec m = before->st_mtim, c = before->st_ctim;
+    const struct timespec am = after->st_mtim, ac = after->st_ctim;
+#endif
+    return S_ISREG(before->st_mode) && S_ISREG(after->st_mode) &&
+           before->st_dev == after->st_dev && before->st_ino == after->st_ino &&
+           before->st_size == after->st_size && m.tv_sec == am.tv_sec && m.tv_nsec == am.tv_nsec &&
+           c.tv_sec == ac.tv_sec && c.tv_nsec == ac.tv_nsec;
+}
+
+bool skyrim_bsa_matches_open_member(int profile_fd, int stream_fd, const char *name,
+                                    uint32_t offset, uint32_t size, bool compressed,
+                                    size_t metadata_limit, size_t payload_limit,
+                                    const uint8_t expected[32],
+                                    bool (*sha256)(const void *, size_t, uint8_t[32])) {
+    struct stat before, actual;
+    if (!name || !*name || !expected || !sha256 || !size || size > payload_limit ||
+        fstat(profile_fd, &before) || fstat(stream_fd, &actual) || !unchanged_regular(&before, &actual)) return false;
+    SkyrimBsa *archive = NULL;
+    if (open_archive(fcntl(stream_fd, F_DUPFD_CLOEXEC, 0), metadata_limit, &archive)) return false;
+    bool match = false;
+    uint8_t *payload = NULL;
+    size_t found = SIZE_MAX;
+    /* Stream origin for archives with an embedded pathname has not been
+     * verified on LE. It cannot be inferred from the outer record offset. */
+    if ((archive->flags & 0x100u) || offset < archive->data_start) goto done;
+    for (size_t i = 0; i < archive->n; ++i) {
+        if (strcmp(archive->e[i].name, name)) continue;
+        if (found != SIZE_MAX) goto done;
+        found = i;
+    }
+    if (found == SIZE_MAX) goto done;
+    const Entry *entry = &archive->e[found];
+    const bool stored_compressed = !!(archive->flags & 4u) != !!(entry->size & 0x40000000u);
+    const uint64_t end = (uint64_t)offset + (entry->size & 0x3fffffffu);
+    if (entry->offset != offset || stored_compressed != compressed || end <= offset ||
+        end > (uint64_t)before.st_size || skyrim_bsa_unpacked_size(archive, found) != size) goto done;
+    for (size_t i = 0; i < archive->n; ++i) {
+        if (i == found) continue;
+        const Entry *other = &archive->e[i];
+        const uint64_t length = other->size & 0x3fffffffu;
+        if (length && other->offset < end && (uint64_t)other->offset + length > offset) goto done;
+    }
+    size_t actual_size;
+    uint8_t digest[32];
+    if (skyrim_bsa_read_limited(archive, found, payload_limit, &payload, &actual_size) ||
+        actual_size != size || !sha256(payload, size, digest) || memcmp(digest, expected, 32)) goto done;
+    match = !fstat(stream_fd, &actual) && unchanged_regular(&before, &actual);
+done:
+    free(payload);
+    skyrim_bsa_close(archive);
+    return match;
 }

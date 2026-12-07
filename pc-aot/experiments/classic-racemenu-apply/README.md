@@ -490,3 +490,18 @@ The live trial still refuses these four recipients. Their heads use
 the meshes BSA. The installed ECE trial authenticates a loose file opened
 by the guest; the archive stream identity, additional attached face parts,
 and real player save/reload require separate checks.
+
+The `test_beast_archive_open` experiment verifies the female Argonian
+CharGen member using the original Classic compressed stream's Open function
+and the owner's original meshes BSA. Its hosted file backend retains the
+descriptor from which Open reads the member header. The matcher compares
+that descriptor with the archive selected by the profile resolver, checks
+the full canonical path, physical start, compression, expanded size and
+SHA-256, and rejects overlapping entries, ambiguous names and file changes.
+The male Argonian entry has the same expanded size and fails this check.
+
+The experiment supplies the file backend and entry metadata. The iPhone
+runtime still needs a witnessed association between the live guest stream
+and its backing descriptor, including buffered or prefetched reads, before
+it can use this evidence during character editing. Another open by filename
+or a matching length alone cannot supply that association.
