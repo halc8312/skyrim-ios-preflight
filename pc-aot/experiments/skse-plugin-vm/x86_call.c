@@ -2083,7 +2083,7 @@ static void branch(Vm *vm, uint32_t address, bool tail) {
 }
 
 typedef enum {
-    VECTOR_LOAD, VECTOR_STORE, VECTOR_FROM_GPR, VECTOR_TO_GPR,
+    VECTOR_LOAD, VECTOR_STORE, VECTOR_FROM_GPR, VECTOR_TO_GPR, VECTOR_INT_TO_DOUBLE,
     VECTOR_AND, VECTOR_OR, VECTOR_XOR, VECTOR_EQUAL, VECTOR_SIGN_BITS, VECTOR_SHUFFLE, VECTOR_UNPACK_LOW,
     VECTOR_WIDEN_FLOAT, VECTOR_NARROW_FLOAT, VECTOR_WIDEN_PAIR, VECTOR_NARROW_PAIR,
     VECTOR_COMPARE_FLOAT, VECTOR_ADD_FLOAT, VECTOR_MULTIPLY_FLOAT
@@ -2310,7 +2310,7 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
     bool aligned_access = false;
     bool zero_upper = false;
     bool memory_only = false;
-    if (prefix == SCALAR_DOUBLE && opcode != 0x10 && opcode != 0x11 && opcode != 0x5a) return false;
+    if (prefix == SCALAR_DOUBLE && opcode != 0x10 && opcode != 0x11 && opcode != 0x2a && opcode != 0x5a) return false;
     switch (opcode) {
     case 0x10:
     case 0x11:
@@ -2330,6 +2330,10 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
         if (prefix == REPEAT) return false;
         operation = opcode == 0x28 ? VECTOR_LOAD : VECTOR_STORE;
         aligned_access = true;
+        break;
+    case 0x2a: // CVTSI2SD xmm, r/m32
+        if (prefix != SCALAR_DOUBLE) return false;
+        operation = VECTOR_INT_TO_DOUBLE;
         break;
     case 0x2e: // 66 0F 2E is UCOMISD. Bare 0F 2E/2F compare binary32.
     case 0x2f:
@@ -2440,11 +2444,17 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
         return true;
     }
     uint8_t *xmm = vm->xmm[(modrm >> 3) & 7];
-    if (operation == VECTOR_FROM_GPR) {
+    if (operation == VECTOR_FROM_GPR || operation == VECTOR_INT_TO_DOUBLE) {
         uint32_t value = read_operand(vm, rm, 4);
         if (vm->status != SKSE_X86_OK) return true;
-        memset(xmm, 0, 16);
-        for (unsigned i = 0; i < 4; ++i) xmm[i] = (uint8_t)(value >> (i * 8));
+        if (operation == VECTOR_INT_TO_DOUBLE) {
+            /* Every signed dword is exact in binary64. Preserve the high quadword. */
+            uint16_t status = 0;
+            write_bits(xmm, 8, ext_to_binary(ext_from_integer((int32_t)value), 8, &status));
+        } else {
+            memset(xmm, 0, 16);
+            write_bits(xmm, 4, value);
+        }
         return true;
     }
     if (operation == VECTOR_TO_GPR) {

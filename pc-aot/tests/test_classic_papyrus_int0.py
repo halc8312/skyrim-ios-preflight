@@ -276,6 +276,14 @@ class ClassicInt0StagingTests(unittest.TestCase):
             numbers = json.loads(saved.read_bytes())["floatList"]["numbers"]
             self.assertEqual(numbers, expected)
             self.assertTrue(all(type(value) is int for value in numbers[:2]))
+        self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "json-lists", "float-mixed-write", "unused")
+        mixed = saved.with_name("mixednumbers.json")
+        original = mixed.read_bytes()
+        values = json.loads(original)["floatList"]["numbers"]
+        self.assertEqual(values, [-17, 42, -3.5, 0, 4095])
+        self.assertEqual([type(value) for value in values], [int, int, float, int, int])
+        self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "json-lists", "float-mixed-reload", "unused")
+        self.assertEqual(mixed.read_bytes(), original)
         decimal = saved.with_name("decimalzero.json")
         decimal.touch(mode=0o600)
         decimal.write_bytes(b'{"floatList":{"numbers":[0.0,-0.0]}}')

@@ -466,6 +466,27 @@ static void float_member_call(SkseSettingsMethod method, uint32_t bits, bool opt
     }
 }
 
+static void check_float_list_get(unsigned index, uint32_t expected) {
+    argument(2, 3, index);
+    assert(json_call(SKSE_SETTINGS_FLOAT_LIST_GET) && M32(RESULT) == 4 && M32(RESULT + 4) == expected);
+}
+
+static void check_mixed_float_list(bool write) {
+    /* Numeric tokens emitted by the DLL: -17, 42, -3.5, 0, 4095. */
+    static const uint32_t values[] = {0xc1880000u, 0x42280000u, 0xc0600000u, 0, 0x457ff000u};
+    strcpy(GPTR(FILE_TEXT), "Sample/mixednumbers");
+    strcpy(GPTR(KEY_TEXT), "numbers");
+    if (write) {
+        for (unsigned i = 0; i < sizeof values / sizeof *values; ++i)
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, values[i], false, i);
+        argument(1, 5, 0);
+        assert(json_call(SKSE_SETTINGS_SAVE) && M32(RESULT + 4) == 1);
+    } else {
+        assert(json_call(SKSE_SETTINGS_LOAD) && M32(RESULT + 4) == 1);
+        for (unsigned i = 0; i < sizeof values / sizeof *values; ++i) check_float_list_get(i, values[i]);
+    }
+}
+
 static void check_float_members(const char *phase) {
     const uint32_t negative_zero = UINT32_C(0x80000000), negative = UINT32_C(0xc0600000); /* -3.5 */
     strcpy(GPTR(FILE_TEXT), "Sample/floatmembers");
@@ -504,6 +525,8 @@ static void check_float_members(const char *phase) {
             float_member_call(SKSE_SETTINGS_FLOAT_LIST_REMOVE, 0, true, 2);
             return;
         }
+        check_float_list_get(0, 0);
+        check_float_list_get(1, 0);
         /* JsonUtil saves exact zero as an integer token. Its value lookup
          * distinguishes these reloaded integers from floating-point zero. */
         float_member_call(SKSE_SETTINGS_FLOAT_LIST_HAS, 0, false, 0);
@@ -541,7 +564,10 @@ void check_staged_json_lists(SkseClassicSettings *settings, uint64_t epoch, cons
     argument(0, 2, FILE_TEXT);
     argument(1, 2, KEY_TEXT);
     if (!strncmp(phase, "float-", 6)) {
-        check_float_members(phase);
+        if (!strcmp(phase, "float-mixed-write") || !strcmp(phase, "float-mixed-reload"))
+            check_mixed_float_list(!strcmp(phase, "float-mixed-write"));
+        else
+            check_float_members(phase);
         assert(skse_classic_values_retire(FIXTURE_EPOCH));
         return;
     }
