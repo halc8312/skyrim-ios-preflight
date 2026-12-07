@@ -68,7 +68,7 @@ class ModOptimizeTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix="mod-opt-")
         cls.dir = Path(cls.tmp.name)
         cls.bin = cls.dir / "driver"
-        flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror"]
+        flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread"]
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
         subprocess.run([cc, *flags, "-I", str(PORT), "-isystem", str(VENDOR / "bcdec"), "-isystem", str(VENDOR / "stb"),
