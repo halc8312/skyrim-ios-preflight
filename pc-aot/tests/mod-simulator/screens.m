@@ -496,10 +496,9 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 
 - (void)testBareEnbPresetImport {
-    // An accessibility identifier query is limited to 128 characters. Match
-    // the complete user-facing explanation by its label on both detail pages.
+    // Match the complete localized explanation by label on both detail pages.
     NSPredicate *reportText = [NSPredicate predicateWithFormat:@"label == %@",
-        @"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer."];
+        @"Color LUT changes the game and HUD colors. This preset’s shaders and weather lighting are unsupported."];
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-StartAtEnbModSection"];
     [self launchEnbHub];
     XCUIElement *report = [self.app.staticTexts matchingPredicate:reportText].firstMatch;
@@ -507,8 +506,18 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self pick:@"00 AuthoredEnb.zip" folder:NO showing:self.app.tables[@"mod-hub"].staticTexts[@"00 AuthoredEnb"]];
     [self openModDetails:@"00 AuthoredEnb"];
     XCTAssertTrue([report waitForExistenceWithTimeout:10]);
+    XCUIElement *empty = self.app.staticTexts[@"No color table selected from this preset."];
+    XCUIElement *selected = self.app.staticTexts[@"enbseries/color/Fixture.png is selected for this profile."];
+    XCTAssertTrue([empty waitForExistenceWithTimeout:8]);
     [self.app.buttons[@"Color LUT"] tap];
     [self.app.buttons[@"enbseries/color/Fixture.png"] tap];
+    XCTAssertTrue([selected waitForExistenceWithTimeout:8]);
+    [self.app.buttons[@"Color LUT"] tap];
+    [self.app.buttons[@"Use display settings"] tap];
+    XCTAssertTrue([empty waitForExistenceWithTimeout:8]);
+    [self.app.buttons[@"Color LUT"] tap];
+    [self.app.buttons[@"enbseries/color/Fixture.png"] tap];
+    XCTAssertTrue([selected waitForExistenceWithTimeout:8]);
     [self capture:@"enb-preset-archive"];
     [self goBackFrom:@"00 AuthoredEnb"];
 
@@ -516,6 +525,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self pick:@"01 AuthoredEnbFolder" folder:YES showing:self.app.tables[@"mod-hub"].staticTexts[@"01 AuthoredEnbFolder"]];
     [self openModDetails:@"01 AuthoredEnbFolder"];
     XCTAssertTrue([report waitForExistenceWithTimeout:10]);
+    XCTAssertTrue([empty waitForExistenceWithTimeout:8]);
     [self capture:@"enb-preset-folder"];
 
     [self.app terminate];
@@ -524,6 +534,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self findRow:@"00 AuthoredEnb"];
     [self findRow:@"01 AuthoredEnbFolder"];
     [self capture:@"enb-preset-restart"];
+    [self openModDetails:@"00 AuthoredEnb"];
+    XCTAssertTrue([selected waitForExistenceWithTimeout:8]);
     [self.app terminate];
     self.app.launchArguments = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US", @"-StartAtDisplayGrade"];
     [self.app launch];

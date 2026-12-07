@@ -8,6 +8,8 @@
 
 ENBを有効にしたホストでは「設定 → MOD → 取り込んだENBプリセットの詳細 → 色調LUT」で横一列のRGB LUT画像を選び、MODを有効にしてアプリを完全に起動し直すと、通常のDXVK描画で色調を適用します。対応するPNGと通常版ゲーム本体で試せます。色はゲームのHUDにも掛かり、UIKitの操作ボタンは元の色のままです。対応レイアウト、ゲーム内の明るさとの順序、GPUでの失敗時の復帰と検証は[描画試験](../experiments/d3d9-present-grade/README.md)にあります。
 
+プリセットの詳細には、現在のプロファイルで選んだ画像のファイル名が表示されます。「色調LUT → 画面の色調設定に戻す」で選択を解除できます。
+
 今回の起動記録は `IOS_ENB_LAUNCH schema=2 status=… fx=0 lut=…` です。`lut` は0が選択なし・無効、1がホストに画像を引き渡し済み、2が読み込み・受付の失敗です。実際のGPU上の生成は起動記録の後になります。`fx` はプリセットのシェーダー本体をゲーム中に実行したかを区別します。旧バージョンの診断は下記の書式で読めます。
 
 Azurean ENBの作者指定はSE用ENBとENB Helper SEを使います。天候連動、深度効果、最終画像のHUD前への挿入は本編では未確認です。Azurite Weathers LiteのLE版にはDawnguardとDragonbornが必要です。自作のLE天候プラグインではマスター不足時の判定、WTHRと空のテクスチャの配置、元データの保持をPCで試験しています。[Azurean ENB](https://www.nexusmods.com/skyrimspecialedition/mods/53119)、[Azurite Weathers Lite LE](https://www.nexusmods.com/skyrim/mods/110802)。

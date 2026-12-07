@@ -1145,7 +1145,6 @@
 "Detected in this profile. No switch for running this DLL in the game." = "Détecté dans ce profil. Aucune option ne permet de lancer cette DLL dans le jeu.";
 "Open the package details to inspect compatible .jslot face presets. Only the listed face controls can be applied." = "Ouvrez les détails du paquet pour examiner les préréglages de visage .jslot compatibles. Seuls les réglages indiqués peuvent être appliqués.";
 "The file check describes this package. Open Plugin order to see which plugins loaded and which masters are missing." = "L’inspection porte sur ce paquet. Consultez l’ordre des extensions pour voir celles qui ont été chargées et les fichiers maîtres manquants.";
-"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer." = "Ouvrez ce mod et choisissez « Table de couleurs » pour appliquer une table compatible au jeu et à son interface. Les shaders ENB et l’éclairage selon la météo nécessitent un autre moteur de rendu.";
 "The selected color LUT could not be loaded. Open its MOD to choose again." = "Impossible de charger la table de couleurs choisie. Ouvrez le mod pour en sélectionner une autre.";
 "This build cannot render ENB presets." = "Cette version ne peut pas afficher les préréglages ENB.";
 "Color LUT" = "Table de couleurs";
@@ -1154,3 +1153,6 @@
 "Color selection saved. Enable the MOD and fully restart the app to apply." = "Choix des couleurs enregistré. Activez le mod, quittez entièrement l’app et relancez-la.";
 "No compatible horizontal RGB LUT PNG in this preset." = "Ce préréglage ne contient pas de PNG compatible de table RVB horizontale.";
 "For comparisons, change one option at a time, save in the game and restart the app. Preparation can affect startup time and temperature. The game pauses in Settings. Incompatible caches are rebuilt." = "Pour comparer les résultats, modifiez une option à la fois, sauvegardez dans le jeu et redémarrez l’app. La préparation peut modifier la durée de démarrage et la température de l’appareil. Le jeu se met en pause dans les réglages. Les caches incompatibles sont recréés.";
+"Color LUT changes the game and HUD colors. This preset’s shaders and weather lighting are unsupported." = "La table de couleurs modifie les couleurs du jeu et du HUD. Les shaders et l’éclairage météo de ce préréglage ne sont pas pris en charge.";
+"%@ is selected for this profile." = "%@ est sélectionnée pour ce profil.";
+"No color table selected from this preset." = "Aucune table de couleurs de ce préréglage n’est sélectionnée.";

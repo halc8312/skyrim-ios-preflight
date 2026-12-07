@@ -447,8 +447,8 @@ static NSArray<NSDictionary *> *EffectivePlugins(NSDictionary *profile) {
 static BOOL IsEnbPresetPackage(NSDictionary *package) { return [package[@"enbPresetOnly"] isEqual:@YES]; }
 static NSString *EnbPresetGuidance(void) {
 #ifdef SKYRIM_IOS_ENB
-    return T(@"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer.",
-             @"このMODを開き、「色調LUT」で対応する色テーブルを選ぶとゲーム画面とHUDに反映します。ENBシェーダーや天候別の照明には別途描画対応が必要です。");
+    return T(@"Color LUT changes the game and HUD colors. This preset’s shaders and weather lighting are unsupported.",
+             @"「色調LUT」でゲーム画面とHUDの色を変えられます。プリセット独自のシェーダーと天候別の照明は未対応です。");
 #else
     return T(@"This build cannot render ENB presets.", @"このビルドはENBプリセットの描画に対応していません。");
 #endif
@@ -3992,10 +3992,15 @@ static NSString *PapyrusCallStatusText(SkyrimPapyrusCallStatus status) {
 }
 @end
 
-/* Report lines shown for a package, most serious first (the first line is
- * also shown in the MOD list). Warnings only; nothing is blocked. */
 #ifdef SKYRIM_IOS_ENB
-static UIBarButtonItem *EnbColorButton(NSString *packageId, NSString *profileId) {
+static NSString *SelectedEnbColorFile(NSString *packageId, NSString *profileId) {
+    NSDictionary *saved = ProfileById(profileId)[@"enbColorLut"];
+    if (![saved isKindOfClass:NSDictionary.class] || ![saved[@"package"] isEqual:packageId]) return nil;
+    NSString *file = saved[@"file"];
+    return [file isKindOfClass:NSString.class] && file.length ? file : nil;
+}
+
+static UIBarButtonItem *EnbColorButton(NSString *packageId, NSString *profileId, void (^selectionChanged)(void)) {
     NSString *root = [PackageDir(packageId) stringByAppendingPathComponent:@"EnbPreset"];
     UIDeferredMenuElement *choices = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -4011,9 +4016,7 @@ static UIBarButtonItem *EnbColorButton(NSString *packageId, NSString *profileId)
             [files sortUsingSelector:@selector(localizedStandardCompare:)];
             dispatch_async(dispatch_get_main_queue(), ^{
                 NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
-                NSDictionary *saved = ProfileById(profileId)[@"enbColorLut"];
-                NSString *active = [saved isKindOfClass:NSDictionary.class] && [saved[@"package"] isEqual:packageId]
-                    ? saved[@"file"] : nil;
+                NSString *active = SelectedEnbColorFile(packageId, profileId);
                 void (^choose)(NSString *) = ^(NSString *file) {
                     NSMutableDictionary *profile = SelectedProfile();
                     if (![profile[@"id"] isEqual:profileId]) return;
@@ -4025,6 +4028,7 @@ static UIBarButtonItem *EnbColorButton(NSString *packageId, NSString *profileId)
                         Notice(T(@"Could not save this profile.", @"プロファイルを保存できませんでした。"));
                         return;
                     }
+                    selectionChanged();
                     Notice(T(@"Color selection saved. Enable the MOD and fully restart the app to apply.",
                              @"色調の選択を保存しました。MODを有効にしてアプリを完全終了し、起動し直すと反映します。"));
                 };
@@ -4097,6 +4101,7 @@ static void UpdateInstalledFileReport(NSString *pid, void (^completion)(NSDictio
     });
 }
 
+/* The first finding also appears in the MOD list. */
 static NSArray<NSString *> *ReportLines(NSDictionary *package, NSDictionary *r) {
     if (IsEnbPresetPackage(package)) return @[EnbPresetGuidance()];
     NSDictionary *o = package[@"optimized"];
@@ -6805,8 +6810,20 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         detail.lines = lines; detail.title = pkg[@"name"];
         if ([pkg[@"plugins"] count]) detail.footer=T(@"The file check describes this package. Open Plugin order to see which plugins loaded and which masters are missing.", @"ファイル検査はこのパッケージが対象です。実際に読み込まれたプラグインと不足している必須ファイルは「プラグインの並び」で確認できます。");
 #ifdef SKYRIM_IOS_ENB
-        if (IsEnbPresetPackage(pkg) && ValidId(pkg[@"id"]))
-            detail.navigationItem.rightBarButtonItem = EnbColorButton(pkg[@"id"], SelectedProfile()[@"id"]);
+        if (IsEnbPresetPackage(pkg) && ValidId(pkg[@"id"])) {
+            NSString *packageId = pkg[@"id"], *profileId = SelectedProfile()[@"id"];
+            __weak SKListController *weakDetail = detail;
+            void (^showSelection)(void) = ^{
+                SKListController *screen = weakDetail;
+                NSString *file = SelectedEnbColorFile(packageId, profileId);
+                screen.footer = file
+                    ? [NSString stringWithFormat:T(@"%@ is selected for this profile.", @"このプロファイルでは %@ を選択中です。"), file]
+                    : T(@"No color table selected from this preset.", @"このプリセットの色調テーブルは選択されていません。");
+                if (screen.isViewLoaded) [screen.tableView reloadData];
+            };
+            showSelection();
+            detail.navigationItem.rightBarButtonItem = EnbColorButton(packageId, profileId, showSelection);
+        }
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
         if (ValidId(pkg[@"id"]) && !IsEnbPresetPackage(pkg)) detail.callsPackage = pkg[@"id"];

@@ -1145,7 +1145,6 @@
 "Detected in this profile. No switch for running this DLL in the game." = "Detectado en este perfil. No hay un interruptor para ejecutar esta DLL en el juego.";
 "Open the package details to inspect compatible .jslot face presets. Only the listed face controls can be applied." = "Abre los detalles del paquete para inspeccionar los preajustes de rostro .jslot compatibles. Solo se pueden aplicar los controles indicados.";
 "The file check describes this package. Open Plugin order to see which plugins loaded and which masters are missing." = "La inspección describe este paquete. Abre Orden de plugins para ver cuáles se cargaron y qué archivos maestros faltan.";
-"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer." = "Abre este MOD y elige «Tabla de color» para aplicar una tabla compatible al juego y a su interfaz. Los shaders ENB y la iluminación por clima requieren un renderizador aparte.";
 "The selected color LUT could not be loaded. Open its MOD to choose again." = "No se pudo cargar la tabla de color seleccionada. Abre su MOD y elige otra.";
 "This build cannot render ENB presets." = "Esta versión no puede renderizar ajustes predefinidos de ENB.";
 "Color LUT" = "Tabla de color";
@@ -1154,3 +1153,6 @@
 "Color selection saved. Enable the MOD and fully restart the app to apply." = "Selección de color guardada. Activa el MOD, cierra la aplicación por completo y vuelve a abrirla.";
 "No compatible horizontal RGB LUT PNG in this preset." = "Este ajuste no incluye un PNG compatible con una tabla RGB horizontal.";
 "For comparisons, change one option at a time, save in the game and restart the app. Preparation can affect startup time and temperature. The game pauses in Settings. Incompatible caches are rebuilt." = "Para comparar resultados, cambia una opción cada vez, guarda la partida y reinicia la app. La preparación puede influir en el tiempo de inicio y la temperatura. El juego se pausa al abrir los ajustes. Las cachés incompatibles se vuelven a crear.";
+"Color LUT changes the game and HUD colors. This preset’s shaders and weather lighting are unsupported." = "La tabla de color cambia los colores del juego y del HUD. Los sombreadores y la iluminación meteorológica de este preajuste no son compatibles.";
+"%@ is selected for this profile." = "%@ está seleccionada para este perfil.";
+"No color table selected from this preset." = "No se ha seleccionado ninguna tabla de color de este preajuste.";

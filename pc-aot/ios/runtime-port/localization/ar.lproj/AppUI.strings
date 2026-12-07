@@ -1145,7 +1145,6 @@
 "Detected in this profile. No switch for running this DLL in the game." = "عُثر عليه في هذا الملف الشخصي. لا يتوفر مفتاح لتشغيل مكتبة DLL هذه داخل اللعبة.";
 "Open the package details to inspect compatible .jslot face presets. Only the listed face controls can be applied." = "افتح تفاصيل الحزمة لمعاينة إعدادات الوجه ‎.jslot المتوافقة. يمكن تطبيق عناصر التحكم المعروضة فقط.";
 "The file check describes this package. Open Plugin order to see which plugins loaded and which masters are missing." = "يصف فحص الملفات محتوى هذه الحزمة. افتح ترتيب الإضافات لمعرفة ما تم تحميله وأي ملفات رئيسية مفقودة.";
-"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer." = "افتح هذا التعديل واختر «جدول الألوان» لتطبيق جدول متوافق على اللعبة وواجهة اللعب. تتطلب مؤثرات ENB والإضاءة الخاصة بكل طقس مسار عرض منفصلًا.";
 "The selected color LUT could not be loaded. Open its MOD to choose again." = "تعذّر تحميل جدول الألوان المحدد. افتح التعديل واختر جدولًا آخر.";
 "This build cannot render ENB presets." = "هذا الإصدار لا يدعم عرض إعدادات ENB المسبقة.";
 "Color LUT" = "جدول الألوان";
@@ -1154,3 +1153,6 @@
 "Color selection saved. Enable the MOD and fully restart the app to apply." = "حُفظ اختيار الألوان. فعّل التعديل ثم أغلق التطبيق وأعد فتحه لتطبيق الاختيار.";
 "No compatible horizontal RGB LUT PNG in this preset." = "لا يحتوي هذا الإعداد المسبق على صورة PNG متوافقة لجدول ألوان RGB أفقي.";
 "For comparisons, change one option at a time, save in the game and restart the app. Preparation can affect startup time and temperature. The game pauses in Settings. Incompatible caches are rebuilt." = "للمقارنة، غيّر خيارًا واحدًا في كل مرة، ثم احفظ من داخل اللعبة وأعد تشغيل التطبيق. قد يؤثر التحضير في مدة بدء التشغيل وحرارة الجهاز. تتوقف اللعبة مؤقتًا عند فتح الإعدادات. يُعاد إنشاء ملفات التخزين المؤقت غير المتوافقة.";
+"Color LUT changes the game and HUD colors. This preset’s shaders and weather lighting are unsupported." = "يغيّر جدول الألوان ألوان اللعبة وواجهة اللعب. لا يدعم التطبيق مظللات هذا الإعداد المسبق أو إضاءته الخاصة بالطقس.";
+"%@ is selected for this profile." = "تم اختيار %@ لهذا الملف التعريفي.";
+"No color table selected from this preset." = "لم يتم اختيار جدول ألوان من هذا الإعداد المسبق.";
