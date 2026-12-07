@@ -15,6 +15,10 @@
 #include "d3d9_surface.h"
 #include "grade_trial_blitter.h"
 #include "../d3d9-postprocess/postprocess.h"
+#ifdef SKYRIM_TEST_PRESET_LUT
+#include "../../ios/runtime-port/enb_color_lut.h"
+extern "C" void skyrim_test_fail_next_lut_upload();
+#endif
 
 namespace {
 using namespace dxvk;
@@ -451,10 +455,115 @@ void check_staged_host(Rendering &r) {
     std::puts("staged_host=verified select-on select-off unknown-off latched-at-creation "
               "device-present chain-present");
 }
+#ifdef SKYRIM_TEST_PRESET_LUT
+void check_preset_lut() {
+    constexpr unsigned n = 4;
+    std::array<uint8_t, n*n*n*4> image{};
+    for (unsigned g = 0; g < n; ++g)
+        for (unsigned b = 0; b < n; ++b)
+            for (unsigned red = 0; red < n; ++red) {
+                size_t i = 4*(g*n*n + b*n + red);
+                image[i] = uint8_t(b*85);
+                image[i+1] = uint8_t(red*85);
+                image[i+2] = uint8_t(255-g*85);
+                image[i+3] = 0;  // The LUT's alpha must never replace game alpha.
+            }
+    expect(!skyrim_dxvk_configure_lut(1, image.data()), "invalid cube rejected");
+    expect(skyrim_dxvk_configure_lut(n, image.data()), "preset accepted before first presentation");
+    Rendering r;
+    DxvkSwapchainBlitter host(r.gpu);
+    expect(!skyrim_dxvk_configure_lut(n, image.data()), "launch color remains immutable during play");
+    SkyrimGradeTrialBlitter reference(r.gpu, false);
+    for (const auto samples : { D3DMULTISAMPLE_NONE, D3DMULTISAMPLE_4_SAMPLES }) {
+        const auto fmt = D3DFMT_A8R8G8B8;
+        if (FAILED(r.d3d->CheckDeviceMultiSampleType(0,D3DDEVTYPE_HAL,fmt,TRUE,samples,nullptr))) continue;
+        for (bool scale : {false,true}) {
+            Surface src, dst;
+            r.target(src, 23, 13, fmt, samples);
+            r.target(dst, scale ? 31 : 23, scale ? 17 : 13, fmt, D3DMULTISAMPLE_NONE);
+            paint_source(r, src.get(), 23, 13, samples != D3DMULTISAMPLE_NONE);
+            GameState state(r.device.get());
+            auto capture = [&](auto& blitter) {
+                r.finish_d3d();
+                const auto m = present(r, blitter, src.get(), {}, dst.get(), {});
+                expect(m.draws == 1 && m.render_passes == 1, "LUT stays in the normal presentation draw");
+                return r.read(dst.get());
+            };
+            auto raw = capture(reference);
+            host.setGammaRamp(0,nullptr);
+            auto graded = capture(host);
+            for (size_t i = 0; i < raw.size(); ++i) {
+                uint32_t c = raw[i];
+                uint32_t expected = (c & 0xff000000) | (c & 255) << 16 |
+                        ((c >> 16) & 255) << 8 | (255-((c >> 8) & 255));
+                expect(near(graded[i],expected), "interpolated LUT color and alpha");
+            }
+            std::array<DxvkGammaCp,256> gamma;
+            gamma.fill({0x4444,0x8888,0xcccc,0});
+            host.setGammaRamp(gamma.size(), gamma.data());
+            auto adjusted = capture(host);
+            for (size_t i = 0; i < raw.size(); ++i)
+                expect(near(adjusted[i], (raw[i]&0xff000000) | 0x4488cc), "game gamma follows preset");
+            host.setGammaRamp(0,nullptr);
+            expect(capture(host) == graded, "removing game gamma restores preset");
+            state.verify(r.device.get());
+            if (samples == D3DMULTISAMPLE_NONE && !scale) {
+                // Draw an authored HUD over the transformed scene, then reverse the order.
+                // This controls draw order independently of the engine's menu visibility.
+                const RECT panel{3,2,9,6};
+                constexpr DWORD ink = 0xff20d050;
+                CHECK(r.device->ColorFill(dst.get(), &panel, ink));
+                auto early = r.read(dst.get());
+                CHECK(r.device->ColorFill(src.get(), &panel, ink));
+                auto late = capture(host);
+                for (int y = 0; y < 13; ++y) for (int x = 0; x < 23; ++x) {
+                    const size_t i = size_t(y)*23+x;
+                    bool hud = x>=panel.left && x<panel.right && y>=panel.top && y<panel.bottom;
+                    expect(hud ? early[i]==ink && near(late[i],0xff50202f) : early[i]==late[i],
+                           "pre-HUD preserves overlay inks; post-HUD grades them");
+                }
+            }
+        }
+    }
+    // An allocation failure on one swapchain must not break other swapchains
+    // already holding LUT shaders, or the game's own brightness control.
+    DxvkSwapchainBlitter pending(r.gpu);
+    Surface src, dst;
+    r.target(src, 15, 9, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE);
+    r.target(dst, 15, 9, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE);
+    paint_source(r, src.get(), 15, 9, false);
+    auto capture = [&](auto& blitter) {
+        r.finish_d3d();
+        present(r, blitter, src.get(), {}, dst.get(), {});
+        return r.read(dst.get());
+    };
+    auto raw = capture(reference);
+    expect(capture(host) != raw, "LUT renders before the simulated memory pressure");
+    const std::array<DxvkGammaCp,2> gamma{{ {0x2233,0x4455,0x6677,0}, {0x4433,0x6655,0x8877,0} }};
+    skyrim_test_fail_next_lut_upload();
+    host.setGammaRamp(gamma.size(), gamma.data());
+    reference.setGammaRamp(gamma.size(), gamma.data());
+    expect(capture(host) == capture(reference), "LUT failure restores baseline including game gamma");
+    host.setGammaRamp(0, nullptr);
+    expect(capture(host) == raw, "clearing gamma restores original colors after LUT failure");
+    expect(capture(pending) == raw, "already constructed swapchain can still present");
+    DxvkSwapchainBlitter fresh(r.gpu);
+    expect(capture(fresh) == raw, "new swapchain uses stock after the failure");
+    host.setGammaRamp(gamma.size(), gamma.data());
+    expect(capture(host) == capture(reference), "stock game gamma survives a LUT upload failure");
+    std::puts("preset_lut=verified pixels axis-order interpolation alpha gamma scaling msaa HUD-order device-fallback");
+}
+#endif
 } // namespace
 
 int main(int argc, char **argv) {
     try {
+#ifdef SKYRIM_TEST_PRESET_LUT
+        if (argc == 2 && !std::strcmp(argv[1], "--lut-check")) {
+            check_preset_lut();
+            return 0;
+        }
+#endif
         const bool host_check = argc == 2 && !std::strcmp(argv[1], "--staged-check");
         if (argc > 2 || (argc == 2 && !host_check && std::strcmp(argv[1], "--bench")))
             return 2;

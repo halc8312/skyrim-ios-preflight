@@ -8,6 +8,8 @@
  * callers pass both clocks read together, so a presented time can be mapped to
  * the host clock without assuming the two clocks share an origin.
  *
+ * GPU batches group complete buffers by callback arrival. On capacity exhaustion
+ * their failure count rises without recording a partial busy time or span.
  * Every function is safe to call from Metal's internal callback threads: atomics
  * and the existing bounded recorder only; no locks, allocation or file I/O.
  * Nothing here observes game memory or controls frame timing. */

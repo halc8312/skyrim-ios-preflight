@@ -726,9 +726,13 @@ def summarize(lines, *, session_scoped=False):
             continue
         a = aggregate[kind]
         count = sum(a['bins'])
+        observed_max = a['max_ns'] / 1e6
+        if (kind in ('gpu_frame_busy', 'gpu_frame_span') and a['failures_known'] and a['failures']
+                and not count and not a['max_ns']):
+            observed_max = None
         kinds[kind] = dict(samples=count, records=a['records'],
             approximate_mean_ms=a['total_ns']/count/1e6 if count else None,
-            observed_max_ms=a['max_ns']/1e6, p50=percentile(a['bins'],50),
+            observed_max_ms=observed_max, p50=percentile(a['bins'],50),
             p95=percentile(a['bins'],95), p99=percentile(a['bins'],99),
             over_50ms=sum(a['bins'][12:]), over_100ms=sum(a['bins'][14:]),
             over_250ms=sum(a['bins'][16:]), failures=a['failures'] if a['failures_known'] else None,

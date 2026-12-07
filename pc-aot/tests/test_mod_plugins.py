@@ -20,7 +20,7 @@ class ModPluginTests(unittest.TestCase):
                            "SKModNoticeNone, 0"):
             self.assertIn("(SKModNotice){" + assignment + "}", scan)
         self.assertNotIn("modNotice = L(", scan)
-        self.assertIn("if (section==8) return modNoticeText() ?: L(", ui)
+        self.assertIn('modNoticeText() ?: L(@"Import files, enable plugins and check compatibility."', ui)
         self.assertIn("skyrim_mods_launch_notice() ?: @\"\", modNoticeText() ?: @\"\"", ui)
 
     @unittest.skipUnless(sys.platform == "darwin", "Apple Foundation host required")
@@ -34,9 +34,6 @@ class ModPluginTests(unittest.TestCase):
         end = ui.index("static NSString *modNoticeText(")
         start = ui.rindex("typedef enum {", 0, ui.index("} SKModNoticeKind;"))
         notice = ui[start:end] + function("static NSString *modNoticeText(")
-        header = ui[ui.index("@implementation SKSettings"):]
-        header = header[header.index("- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:"):]
-        header = header[:header.index("\n}") + 2]
         pieces = ['''#import <Foundation/Foundation.h>
 #include <assert.h>
 #include <math.h>
@@ -48,10 +45,9 @@ static NSMutableDictionary *settings;
 ''', function("static NSString *L("), notice, function("static NSDictionary *modRequirementFiles("),
             function("static NSDictionary *modRequirementSnapshot("),
             function("static NSString *modStateText("),
-            "@interface HeaderProbe : NSObject @end\n@implementation HeaderProbe", header, "@end",
+            function("static NSString *settingsSectionTitle("),
             r'''int main(void) { @autoreleasepool {
         settings = [@{@"game_text": @1, @"game_voices": @1} mutableCopy];
-        HeaderProbe *headers = [HeaderProbe new];
         NSDictionary *loaded = @{@"state": @(SKYRIM_PLUGIN_LOAD)};
         char names[] = "Skyrim.esm\0UPDATE.ESM\0Dawnguard.esm\0dawnGUARD.ESM\0"
                        "HearthFires.esm\0Dragonborn.esm\0Patch.esp\0Unsupported\xff.esm\0";
@@ -111,7 +107,7 @@ static NSMutableDictionary *settings;
             assert([details containsString:ja ? @"オフになっています · HearthFires.esm" : @"Switched off · HearthFires.esm"]);
             assert([details containsString:@"Dragonborn.esm"] && [details containsString:@"Patch.esp"]);
             assert([details containsString:ja ? @"対応していないファイル名" : @"unsupported filename"]);
-            assert([[headers tableView:nil titleForHeaderInSection:5]
+            assert([settingsSectionTitle(5)
                 isEqualToString:(ja ? @"言語 / Language" : @"Language / 言語")]);
         }
         settings[@"language"] = @1;

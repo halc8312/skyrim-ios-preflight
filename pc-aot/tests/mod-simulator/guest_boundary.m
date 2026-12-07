@@ -25,7 +25,8 @@ SDL_bool SDLCALL SDL_GetWindowWMInfo(SDL_Window *window, SDL_SysWMinfo *info) {
 const char *SDLCALL SDL_GetError(void) { unexpected(__func__); }
 int platform_text_input(int enabled) { (void)enabled; unexpected(__func__); }
 void skyrim_ios_drawable_size(int *width, int *height) {
-    if (![NSProcessInfo.processInfo.arguments containsObject:@"-TestNativeMenuOverlay"]) unexpected(__func__);
+    NSArray *arguments=NSProcessInfo.processInfo.arguments;
+    if (![arguments containsObject:@"-TestNativeMenuOverlay"] && ![arguments containsObject:@"-TestSettingsLifecycle"]) unexpected(__func__);
     *width = 1000;
     *height = 500;
 }
@@ -39,7 +40,8 @@ void skyrim_water_probe_request(unsigned scene) { (void)scene; unexpected(__func
 static void recordMenuState(const char *source, int active) {
     if (active != 0 && active != 1) unexpected(source);
     NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSString *path = [docs.path stringByAppendingPathComponent:@"mod-menu-requests.txt"];
+    BOOL settingsTrial=[NSProcessInfo.processInfo.arguments containsObject:@"-TestSettingsLifecycle"];
+    NSString *path = [docs.path stringByAppendingPathComponent:settingsTrial ? @"settings-menu-requests.txt" : @"mod-menu-requests.txt"];
     FILE *file = fopen(path.fileSystemRepresentation, "a");
     if (!file) unexpected(source);
     int written = fprintf(file, "%s %d\n", source, active);
@@ -54,7 +56,9 @@ void skyrim_device_platform_log(void) { unexpected(__func__); }
 void skyrim_lifecycle_request(int active) { recordMenuState("lifecycle", active); }
 void skyrim_lifecycle_did_background(void) { unexpected(__func__); }
 uint64_t skyrim_pipeline_checkpoint_begin(void) { unexpected(__func__); }
-void skyrim_pipeline_checkpoint_cancel(uint64_t ticket) { (void)ticket; unexpected(__func__); }
+void skyrim_pipeline_checkpoint_cancel(uint64_t ticket) {
+    if (ticket || ![NSProcessInfo.processInfo.arguments containsObject:@"-TestSettingsLifecycle"]) unexpected(__func__);
+}
 void skyrim_pipeline_checkpoint_save(uint64_t ticket) { (void)ticket; unexpected(__func__); }
 uint64_t skyrim_pipeline_checkpoint_foreground_begin(void) { unexpected(__func__); }
 void skyrim_pipeline_checkpoint_foreground_permission(int allowed) {

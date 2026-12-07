@@ -52,7 +52,8 @@ class DisplayTimingTests(unittest.TestCase):
             self.skipTest('Native C compiler needed; run on WSL/Mac')
         with tempfile.TemporaryDirectory(prefix='display-timing-') as tmp:
             binary = Path(tmp) / 'display'
-            flags = ['-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
+            flags = ['-std=c11', '-D_POSIX_C_SOURCE=200809L', '-DSKYRIM_TEST_DISPLAY_INTERLEAVING',
+                     '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
             if os.getenv('SKYRIM_TEST_SANITIZERS') == '1':
                 flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
             subprocess.run([cc, *flags, '-I', str(PORT), str(PORT / 'display_timing_core.c'),
@@ -112,6 +113,14 @@ class DisplayTimingTests(unittest.TestCase):
         old = analyzer.summarize([timing_line('frame_gap', 5000000000, bins_at(6, 100), 1666666700)])
         self.assertIsNone(old['display'])
         self.assertNotIn('display_interval', old['kinds'])
+
+    def test_incomplete_gpu_frame_has_no_measured_duration(self):
+        line = timing_line('gpu_frame_busy', 5000000000, [0] * 20, 0, failures_known=1, failures=1)
+        receiver.Schema().line(line)
+        row = analyzer.summarize([line])['kinds']['gpu_frame_busy']
+        self.assertEqual((row['samples'], row['failures']), (0, 1))
+        self.assertIsNone(row['observed_max_ms'])
+        self.assertIsNone(row['approximate_mean_ms'])
 
     def test_long_display_gap_correlates_with_frame_gap_spans(self):
         stall = ('IOS_STALL schema=3 threshold_ns=50000000 count=2 dropped_busy=0 dropped_full=0 '
@@ -192,7 +201,7 @@ class DisplayTimingTests(unittest.TestCase):
 # Keep the pinned DXVK adapter and its water observer in the full cache key
 # until a separate compatibility review.
 # The FVF, shader constant, sampler submission and display-grade inputs are covered.
-BASELINE_REUSE_IDENTITY = 'e040add7660f454704fe9cbf444330a852104e031f45814be801746564cf5acd'
+BASELINE_REUSE_IDENTITY = '56c392ced42fe16609dbc61c13a014bf6db5d8863fcd0a77243016ec630e8129'
 
 if __name__ == '__main__':
     unittest.main()

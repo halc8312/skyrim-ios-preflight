@@ -27,6 +27,8 @@ AUTHORED_SHADER_SOURCES = {
     "experiments/d3d9-postprocess/depth_view.hlsl",
     "experiments/d3d9-postprocess/underwater_fog.hlsl",
     "experiments/d3d9-present-grade/warm_grade.glsl",
+    "experiments/d3d9-present-grade/preset_lut.glsl",
+    "experiments/d3d9-present-grade/preset_lut.inc",
 }
 FORBIDDEN_SUFFIXES = {".exe", ".dll", ".bsa", ".ba2", ".esm", ".esp", ".esl",
                       ".ess", ".skse", ".nif", ".dds", ".hkx", ".pex", ".fuz",
@@ -93,7 +95,7 @@ def check_file(relative: str, path: Path) -> list[str]:
         errors.append("private-key marker")
     if rel.suffix.lower() == ".patch":
         errors.extend(check_patch(rel, source.replace("\r\n", "\n")))
-    if rel.suffix.lower() in {".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".swift"}:
+    if rel.suffix.lower() in {".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".swift", ".inc"}:
         if any(pattern.search(source) for pattern in GENERATED_PATTERNS):
             errors.append("possible generated/decompiled game source")
     return errors

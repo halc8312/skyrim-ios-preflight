@@ -166,6 +166,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
     set_property(SOURCE "${ece_sources}/ece_stock_part_preview.c" APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
     target_compile_definitions(skyrim_ios_runtime PRIVATE SKYRIM_IOS_CLASSIC_SKSE=1 SKYDREAM_SKSE=1)
     if(SKYRIM_IOS_ENB)
+        target_sources(skyrim_ios_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/enb_color_lut.c")
         set(enb_sources
             "${CMAKE_CURRENT_SOURCE_DIR}/enb_exec.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/enb_image.cpp"

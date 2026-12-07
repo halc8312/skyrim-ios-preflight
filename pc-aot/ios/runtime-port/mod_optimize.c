@@ -7,6 +7,7 @@
 #include "mod_optimize.h"
 #include "mod_analyze.h"
 #include "mod_archive.h"
+#include "mod_file_generation.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -185,35 +186,59 @@ static unsigned char *transcode(const unsigned char *src, const SkyrimDDSInfo *i
     return out;
 }
 
-unsigned char *skyrim_texture_convert(const unsigned char *dds, size_t length, unsigned max_size,
-                                      size_t *out_length, int *action) {
+typedef struct {
     SkyrimDDSInfo info;
-    *action = SKYRIM_TEX_KEPT; *out_length = 0;
-    if (skyrim_dds_info(dds, length, &info) || !info.width || !info.height ||
-        info.width > 16384 || info.height > 16384) { *action = SKYRIM_TEX_ERROR; return NULL; }
+    unsigned mips, drop;
+    int complete_legacy_blocks;
+} TexturePlan;
+
+static int texture_plan(const unsigned char *header, size_t header_length, size_t length,
+                        unsigned max_size, TexturePlan *plan) {
+    SkyrimDDSInfo info;
+    *plan = (TexturePlan){0};
+    if (skyrim_dds_info(header, header_length, &info) || !info.width || !info.height ||
+        info.width > 16384 || info.height > 16384) return SKYRIM_TEX_ERROR;
+    plan->info = info;
     unsigned f = info.format, w = info.width, h = info.height, m = info.mips > 16 ? 16 : info.mips;
     if (info.cube_or_volume || f == SKYRIM_DDS_OTHER || f == SKYRIM_DDS_UNKNOWN || f == SKYRIM_DDS_BC6H) {
-        *action = info.dx10 ? SKYRIM_TEX_UNSUPPORTED : SKYRIM_TEX_KEPT;
-        return NULL;
+        return info.dx10 ? SKYRIM_TEX_UNSUPPORTED : SKYRIM_TEX_KEPT;
     }
     size_t chain = 0;
     for (unsigned i = 0; i < m; ++i) chain += skyrim_dds_level_bytes(f, lvl(w, i), lvl(h, i));
-    if (info.data_offset + skyrim_dds_level_bytes(f, w, h) > length) { *action = SKYRIM_TEX_ERROR; return NULL; }
-    if (info.data_offset + chain > length) m = 1;                 /* truncated chain: rebuild */
-    const unsigned char *data = dds + info.data_offset;
+    if (info.data_offset + skyrim_dds_level_bytes(f, w, h) > length) return SKYRIM_TEX_ERROR;
     unsigned big = w > h ? w : h;
+    unsigned full_mips = 1;
+    for (unsigned edge = big; edge > 1; edge >>= 1) ++full_mips;
+    plan->complete_legacy_blocks = !info.dx10 && (f == SKYRIM_DDS_BC1 || f == SKYRIM_DDS_BC2 || f == SKYRIM_DDS_BC3) &&
+                                   info.mips == full_mips && info.data_offset + chain == length;
+    if (info.data_offset + chain > length) m = 1;                 /* truncated chain: rebuild */
+    plan->mips = m;
     int over = max_size && big > max_size;
     int raw = f == SKYRIM_DDS_RGBA8 || f == SKYRIM_DDS_BGRA8 || f == SKYRIM_DDS_BGRX8 || f == SKYRIM_DDS_BGR8;
     int must = f == SKYRIM_DDS_BC7 || f == SKYRIM_DDS_BC5 || f == SKYRIM_DDS_BC4 || f == SKYRIM_DDS_BGR8 ||
                (raw && big >= 1024) || (m <= 1 && big > 256) || (over && m <= 1);
-    if (must) {
-        unsigned char *out = transcode(data, &info, max_size, out_length);
-        *action = out ? SKYRIM_TEX_TRANSCODED : SKYRIM_TEX_ERROR;
-        return out;
-    }
+    if (must) return SKYRIM_TEX_TRANSCODED;
     unsigned drop = 0;
     while (over && drop + 1 < m && (lvl(w, drop) > max_size || lvl(h, drop) > max_size)) ++drop;
-    if (!drop && !info.dx10 && f != SKYRIM_DDS_RGBA8) return NULL;   /* already fine */
+    plan->drop = drop;
+    if (!drop && !info.dx10 && f != SKYRIM_DDS_RGBA8) return SKYRIM_TEX_KEPT;
+    return drop ? SKYRIM_TEX_TRIMMED : SKYRIM_TEX_REHEADERED;
+}
+
+unsigned char *skyrim_texture_convert(const unsigned char *dds, size_t length, unsigned max_size,
+                                      size_t *out_length, int *action) {
+    TexturePlan plan;
+    *out_length = 0;
+    *action = texture_plan(dds, length, length, max_size, &plan);
+    if (*action != SKYRIM_TEX_TRANSCODED && *action != SKYRIM_TEX_REHEADERED && *action != SKYRIM_TEX_TRIMMED)
+        return NULL;
+    const unsigned char *data = dds + plan.info.data_offset;
+    if (*action == SKYRIM_TEX_TRANSCODED) {
+        unsigned char *out = transcode(data, &plan.info, max_size, out_length);
+        if (!out) *action = SKYRIM_TEX_ERROR;
+        return out;
+    }
+    unsigned f = plan.info.format, w = plan.info.width, h = plan.info.height, m = plan.mips, drop = plan.drop;
     size_t skip = 0, keep = 0;
     for (unsigned i = 0; i < m; ++i) {
         size_t b = skyrim_dds_level_bytes(f, lvl(w, i), lvl(h, i));
@@ -227,26 +252,19 @@ unsigned char *skyrim_texture_convert(const unsigned char *dds, size_t length, u
     if (f == SKYRIM_DDS_RGBA8)
         for (size_t i = 0; i < keep; i += 4) { unsigned char t = out[128 + i]; out[128 + i] = out[130 + i]; out[130 + i] = t; }
     *out_length = 128 + keep;
-    *action = drop ? SKYRIM_TEX_TRIMMED : SKYRIM_TEX_REHEADERED;
     return out;
 }
 
-static unsigned char *read_all(const char *path, size_t limit, size_t *n) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return NULL;
-    struct stat st;
-    unsigned char *b = NULL;
-    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && (uint64_t)st.st_size <= limit && (b = malloc((size_t)st.st_size + 1))) {
-        size_t got = 0;
-        while (got < (size_t)st.st_size) {
-            ssize_t r = read(fd, b + got, (size_t)st.st_size - got);
-            if (r <= 0) { free(b); b = NULL; break; }
-            got += (size_t)r;
-        }
-        *n = got;
+static unsigned char *read_all(int fd, size_t size) {
+    unsigned char *bytes = malloc(size + 1);
+    if (!bytes) return NULL;
+    for (size_t got = 0; got < size;) {
+        ssize_t n = read(fd, bytes + got, size - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { free(bytes); return NULL; }
+        got += (size_t)n;
     }
-    close(fd);
-    return b;
+    return bytes;
 }
 static int write_replace(const char *path, const unsigned char *b, size_t n) {
     char tmp[4200];
@@ -263,18 +281,44 @@ static int write_replace(const char *path, const unsigned char *b, size_t n) {
     return 0;
 }
 
-int skyrim_texture_optimize(const char *path, unsigned max_size) {
-    size_t n = 0, out_n = 0;
-    unsigned char *b = read_all(path, 512u << 20, &n);
-    if (!b) return SKYRIM_TEX_ERROR;
-    int action;
-    unsigned char *out = skyrim_texture_convert(b, n, max_size, &out_n, &action);
-    free(b);
-    if (out) {
-        if (write_replace(path, out, out_n)) action = SKYRIM_TEX_ERROR;
-        free(out);
+static int optimize_file(const char *path, unsigned max_size, const SkyrimFileGeneration *verified, int staged) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | (staged ? O_NOFOLLOW : 0));
+    if (fd < 0) return SKYRIM_TEX_ERROR;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || (uint64_t)st.st_size > (512u << 20)) {
+        close(fd);
+        return SKYRIM_TEX_ERROR;
     }
+    SkyrimFileGeneration opened = skyrim_file_generation(&st);
+    size_t size = (size_t)st.st_size;
+    unsigned char header[128], *out = NULL;
+    size_t out_size = 0;
+    int action = SKYRIM_TEX_ERROR;
+    TexturePlan plan;
+    if (verified && st.st_nlink == 1 && skyrim_file_generation_matches(verified, &st) &&
+        pread(fd, header, sizeof header, 0) == sizeof header &&
+        texture_plan(header, sizeof header, size, max_size, &plan) == SKYRIM_TEX_KEPT && plan.complete_legacy_blocks) {
+        action = SKYRIM_TEX_KEPT;
+    } else {
+        unsigned char *bytes = read_all(fd, size);
+        if (bytes) {
+            out = skyrim_texture_convert(bytes, size, max_size, &out_size, &action);
+            free(bytes);
+        }
+    }
+    if (close(fd) || (staged && (lstat(path, &st) || !skyrim_file_generation_matches(&opened, &st))))
+        action = SKYRIM_TEX_ERROR;
+    if (out && action != SKYRIM_TEX_ERROR && write_replace(path, out, out_size)) action = SKYRIM_TEX_ERROR;
+    free(out);
     return action;
+}
+
+int skyrim_texture_optimize(const char *path, unsigned max_size) {
+    return optimize_file(path, max_size, NULL, 0);
+}
+
+int skyrim_texture_optimize_staged(const char *path, unsigned max_size, const SkyrimFileGeneration *verified) {
+    return optimize_file(path, max_size, verified, 1);
 }
 
 /* ---- LZ4 ---------------------------------------------------------------- */

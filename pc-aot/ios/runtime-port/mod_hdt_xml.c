@@ -12,6 +12,7 @@
 #include <libxml/tree.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 static bool element(xmlNodePtr node, const char *name) {
@@ -412,4 +413,24 @@ void skyrim_hdt_inspect_skeletons(const SkyrimHdtSystem *system, const char *con
         }
     }
     if (archive) skyrim_bsa_close(archive);
+}
+
+void skyrim_hdt_log_inspection(int found, SkyrimHdtXmlStatus status, const SkyrimHdtSystem *system,
+                               const SkyrimHdtSkeleton result[2]) {
+    const char *xml = "invalid";
+    if (found == 0) xml = "absent";
+    else if (found < 0) xml = "unreadable";
+    else if (status == HDT_XML_UNRECOGNIZED) xml = "unrecognized";
+    else if (status == HDT_XML_SYSTEM) xml = system->bindings_known ? "bound" : "unbound";
+    fprintf(stderr, "IOS_HDT_XML schema=1 result=%s\n", xml);
+    if (found != 1 || status != HDT_XML_SYSTEM || !system->bindings_known) return;
+    for (unsigned sex = 0; sex < 2; ++sex) {
+        const SkyrimHdtSkeleton *s = &result[sex];
+        const char *source = "unresolved";
+        if (s->source == HDT_SOURCE_LOOSE) source = "loose";
+        if (s->source == HDT_SOURCE_VANILLA_BSA) source = "original_bsa";
+        const char *pose = s->starts_known ? "calculated" : s->inspected ? "unconfirmed" : "unreadable";
+        fprintf(stderr, "IOS_HDT_REST schema=1 sex=%s source=%s pose=%s matched_bones=%u matched_pairs=%u\n",
+                sex ? "female" : "male", source, pose, s->matched_bodies, s->matched_pairs);
+    }
 }

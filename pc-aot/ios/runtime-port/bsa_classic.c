@@ -197,13 +197,22 @@ static int locate(const SkyrimBsa *a, const Entry *e, off_t *at, size_t *len, in
 }
 
 uint64_t skyrim_bsa_unpacked_size(const SkyrimBsa *a, size_t i) {
-    if (!a || i >= a->n) return 0;
+    uint64_t size = 0;
+    skyrim_bsa_unpacked_size_checked(a, i, &size);
+    return size;
+}
+
+int skyrim_bsa_unpacked_size_checked(const SkyrimBsa *a, size_t i, uint64_t *size) {
+    if (!size) return -1;
+    *size = 0;
+    if (!a || i >= a->n) return -1;
     off_t at; size_t len; int comp;
-    if (locate(a, &a->e[i], &at, &len, &comp)) return 0;
-    if (!comp) return len;
+    if (locate(a, &a->e[i], &at, &len, &comp)) return -1;
+    if (!comp) { *size = len; return 0; }
     uint8_t h[4];
-    if (len < 4 || pread_all(a->fd, h, 4, at)) return 0;
-    return le32(h);
+    if (len < 4 || pread_all(a->fd, h, 4, at)) return -1;
+    *size = le32(h);
+    return 0;
 }
 
 int skyrim_bsa_read_limited(const SkyrimBsa *a, size_t i, size_t limit, uint8_t **out, size_t *size) {

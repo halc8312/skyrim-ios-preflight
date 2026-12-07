@@ -15,6 +15,9 @@ void skyrim_archive_list_free(SkyrimArchiveList *list);
  * prefix removed. Existing files are never replaced. */
 int skyrim_archive_extract(const char *path, const char *prefix, SkyrimArchiveSelection selection, const char *dest_root,
                            size_t *files, uint64_t *bytes);
+int skyrim_archive_extract_observed(const char *path, const char *prefix, SkyrimArchiveSelection selection,
+                                    const char *dest_root, size_t *files, uint64_t *bytes,
+                                    SkyrimArchiveObservedFile observe, void *context);
 #ifdef __cplusplus
 }
 #endif

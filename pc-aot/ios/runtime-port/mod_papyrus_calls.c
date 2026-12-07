@@ -12,9 +12,9 @@
 #include <strings.h>
 #include <unistd.h>
 
-enum { CLASSES = 3, MAX_ENTRIES = 4096, MAX_FILES = 256, MAX_BYTES = 32 << 20, MAX_SITES = 32768,
+static const char *const classes[] = {"StorageUtil", "JsonUtil", "PapyrusUtil", "ActorUtil", "MiscUtil", "ObjectUtil"};
+enum { CLASSES = sizeof classes / sizeof classes[0], MAX_ENTRIES = 4096, MAX_FILES = 256, MAX_BYTES = 32 << 20, MAX_SITES = 32768,
        MAX_ARCHIVES = 8, MAX_METADATA = 8 << 20 };
-static const char *const classes[] = {"StorageUtil", "JsonUtil", "PapyrusUtil"};
 
 typedef struct {
     SksePexStaticCall calls[SKSE_PEX_MAX_CALLS];

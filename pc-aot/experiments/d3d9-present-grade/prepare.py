@@ -39,6 +39,16 @@ def present_shader(source, grade):
     source = once(source, "void main() {", grade + "\n\nvoid main() {")
     return once(source, "  if (s_gamma_bound) {", "  o_color.rgb = skyrimWarmDisplay(o_color.rgb);\n\n  if (s_gamma_bound) {")
 
+def lut_shader(source, grade):
+    source = once(source, "uniform sampler1D s_gamma;", "uniform sampler2D s_gamma;")
+    source = once(source, "void main() {", grade + "\n\nvoid main() {")
+    old = """    o_color = vec4(
+      texture(s_gamma, o_color.r).r,
+      texture(s_gamma, o_color.g).g,
+      texture(s_gamma, o_color.b).b,
+      o_color.a);"""
+    return once(source, old, "    o_color.rgb = skyrimPresetColor(o_color.rgb);")
+
 
 def select_shader_modules(cpp):
     for shader, (variable, _) in SHADERS.items():
@@ -64,11 +74,42 @@ def ios_present_source(dxvk):
 
 def staged_host(dxvk):
     cpp = ios_present_source(dxvk)
-    cpp = once(cpp, '#include "dxvk_swapchain_blitter.h"', '#include "dxvk_swapchain_blitter.h"\n#include <cstdlib>')
+    cpp = once(cpp, '#include "dxvk_swapchain_blitter.h"', '#include "dxvk_swapchain_blitter.h"\n#include <atomic>\n#include <cstdlib>\n#include <mutex>')
+    cpp = once(cpp, 'namespace dxvk {', 'namespace dxvk {\n' + (HERE / "preset_lut.inc").read_text(encoding="utf-8"))
     setup = f"void {UPSTREAM}::createShaders() {{"
     cpp = once(cpp, setup, setup + '\n    const char* value = std::getenv("SKYRIM_TRIAL_PRESENT_GRADE");'
-               "\n    const bool grade = value && value[0] == '1' && value[1] == 0;")
-    return select_shader_modules(cpp)
+               "\n    const bool grade = value && value[0] == '1' && value[1] == 0;\n"
+               "    const bool lut = startupLut().edge != 0 && !launchColor().gpuFailed.load();\n    if (lut) m_gammaDirty = true;")
+    cpp = once(cpp, "this->createShaders();", """if (startupLut().edge && !launchColor().gpuFailed.load()) {
+      try { this->createShaders(); return; }
+      catch (const DxvkError&) { disableDeviceLut(); }
+      catch (const std::bad_alloc&) { disableDeviceLut(); }
+    }
+    this->createShaders();""")
+    cpp = select_shader_modules(cpp)
+    for shader, (variable, _) in SHADERS.items():
+        inc = f'#include "grade_{shader}.h"'
+        cpp = once(cpp, inc, inc + f'\n#include "lut_{shader}.h"')
+        decl = f'const SpirvCodeBuffer {variable} = '
+        cpp = once(cpp, decl, decl + f'lut ? SpirvCodeBuffer(lut_{shader}) : ')
+    cpp = once(cpp, 'VK_IMAGE_VIEW_TYPE_1D },', 'lut ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_1D },')
+    signature = f'void {UPSTREAM}::updateGammaTexture(DxvkContext* ctx) {{'
+    return once(cpp, signature, signature + """
+    const auto& lut = startupLut();
+    if (lut.edge) {
+      const bool failed = launchColor().gpuFailed.load();
+      if (!failed && uploadPresetLut(lut, ctx, m_device, m_gammaImage, m_gammaView, m_gammaRamp)) {
+        m_gammaDirty = false;
+        return;
+      }
+      if (!failed || hasLutBinding(m_fsCopy, BindingIds::Gamma)) {
+        disableDeviceLut();
+        m_gammaView = nullptr;
+        m_gammaImage = nullptr;
+        this->createShaders();
+      }
+    }
+""")
 
 
 def test_class(dxvk):
@@ -96,25 +137,29 @@ def generate(dxvk, output, compiler, validator):
         raise ValueError("Choose a new output directory outside both source trees")
     header, cpp = test_class(dxvk)
     grade = (HERE / "warm_grade.glsl").read_text(encoding="utf-8")
+    lut = (HERE / "preset_lut.glsl").read_text(encoding="utf-8")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         stage = Path(temporary) / "compiled"
         stage.mkdir()
         for shader, (_, checksum) in SHADERS.items():
             raw = pinned(dxvk / "src/dxvk/shaders" / (shader + ".frag"), checksum)
-            fragment = stage / (shader + ".frag")
-            fragment.write_text(present_shader(raw, grade), encoding="utf-8")
-            binary = stage / (shader + ".spv")
-            subprocess.run([compiler, "-V", "--target-env", "vulkan1.0", "-S", "frag", "-o", binary, fragment], check=True)
-            subprocess.run([validator, "--target-env", "vulkan1.0", binary], check=True)
-            data = binary.read_bytes()
-            if len(data) < 20 or len(data) % 4 or data[:4] != b"\x03\x02\x23\x07":
-                raise ValueError("Unexpected SPIR-V module")
-            tokens = [f"0x{word:08x}" for (word,) in struct.iter_unpack("<I", data)]
-            lines = ["    " + ", ".join(tokens[i:i + 8]) for i in range(0, len(tokens), 8)]
-            (stage / f"grade_{shader}.h").write_text(
-                f"#pragma once\nstatic constexpr uint32_t grade_{shader}[] = {{\n" + ",\n".join(lines) + "\n};\n",
-                encoding="ascii")
+            for prefix, source in (("grade", present_shader(raw, grade)), ("lut", lut_shader(raw, lut))):
+                stem = shader if prefix == "grade" else f"lut_{shader}"
+                fragment = stage / (stem + ".frag")
+                fragment.write_text(source, encoding="utf-8")
+                binary = stage / (stem + ".spv")
+                subprocess.run([compiler, "-V", "--target-env", "vulkan1.0", "-S", "frag", "-o", binary, fragment], check=True)
+                subprocess.run([validator, "--target-env", "vulkan1.0", binary], check=True)
+                data = binary.read_bytes()
+                if len(data) < 20 or len(data) % 4 or data[:4] != b"\x03\x02\x23\x07":
+                    raise ValueError("Unexpected SPIR-V module")
+                tokens = [f"0x{word:08x}" for (word,) in struct.iter_unpack("<I", data)]
+                lines = ["    " + ", ".join(tokens[i:i + 8]) for i in range(0, len(tokens), 8)]
+                name = f"{prefix}_{shader}"
+                (stage / f"{name}.h").write_text(
+                    f"#pragma once\nstatic constexpr uint32_t {name}[] = {{\n" + ",\n".join(lines) + "\n};\n",
+                    encoding="ascii")
         (stage / "grade_trial_blitter.h").write_text(header, encoding="utf-8")
         (stage / "grade_trial_blitter.cpp").write_text(cpp, encoding="utf-8")
         (stage / "grade_host_blitter.cpp").write_text(staged_host(dxvk), encoding="utf-8")

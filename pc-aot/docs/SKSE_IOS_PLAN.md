@@ -75,8 +75,10 @@ and the managed VM identity have separate ownership scopes. Authored actor
 records pass the hosted tests. Live NPC StorageUtil calls and iPhone save
 recovery still need verification.
 
-The December 7 host exposes 34 JsonUtil, 58 StorageUtil and 7 PapyrusUtil
-typed methods. The owned 3.3 DLL and PEX checks cover integer and string
+The December 7 host models 45 JsonUtil, 58 StorageUtil and 7 PapyrusUtil
+signatures. The package check also inventories ActorUtil, MiscUtil and
+ObjectUtil calls and distinguishes a declared native from a possible script
+wrapper. This inventory does not register those classes. The owned 3.3 DLL and PEX checks cover integer and string
 list additions, duplicate removal, case-insensitive string lookups and
 reload. Existing float lists support counting, indexed reads and indexed
 removal. Value-based float searches still stop in the interpreted DLL.

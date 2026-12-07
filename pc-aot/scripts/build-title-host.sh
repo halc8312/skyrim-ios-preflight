@@ -160,6 +160,7 @@ fi
   run_validation python3 -m unittest discover -s tests -p 'test_mod_fuz.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_mod_racemenu_preset.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_mod_ece_slot.py' -v
+  run_validation python3 -m unittest discover -s tests -p 'test_mod_hdt_xml.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_mod_archive.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_lightweight.py' -v
   run_validation python3 -m unittest discover -s tests -p 'test_mesh_opt*.py' -v

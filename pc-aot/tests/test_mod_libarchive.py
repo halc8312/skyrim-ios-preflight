@@ -67,7 +67,9 @@ class ModLibarchiveTests(unittest.TestCase):
         self.assertIn("status ok count 3", out)
         self.assertIn("root 1 [My Mod/Data/] installer 0", out)
         dest = self.dir / "out"; dest.mkdir()
-        self.assertIn("extract ok files 2", self.drive("extract", archive, dest))
+        result = self.drive("extract", archive, dest)
+        self.assertIn("extract ok files 2", result)
+        self.assertIn(f"verified textures/a.dds {len(big)}", result)
         self.assertEqual((dest / "textures/a.dds").read_bytes(), big)
 
     def test_7z_extracts_all_case_aliases_of_selected_data_root(self):
@@ -122,7 +124,9 @@ class ModLibarchiveTests(unittest.TestCase):
                 dest = self.dir / label
                 dest.mkdir()
                 self.assertIn("root 1 [Data/] installer 0", self.drive("list", archive))
-                self.assertIn("extract ok files 1", self.drive("extract", archive, dest))
+                result = self.drive("extract", archive, dest)
+                self.assertIn("extract ok files 1", result)
+                self.assertIn(f"verified textures/sample.dds {len(data)}", result)
                 self.assertEqual((dest / "textures/sample.dds").read_bytes(), data)
 
     def test_rar_and_rar5_bare_enb_ini(self):

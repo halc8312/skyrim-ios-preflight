@@ -1,5 +1,6 @@
 """mesh_pack and the classic BSA reader: archive priority, compression, embedded names, resuming, heads with a .tri,
 the independent check, and a corrupt archive. Synthetic archives only; no game data."""
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -45,6 +46,8 @@ class MeshPackTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix='meshpack-')
         cls.cli = Path(cls.tmp.name) / 'cli'
         flags = ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
+        if sys.platform.startswith('linux'):
+            flags += ['-DTEST_MESH_ESTIMATE_IO', '-Wl,--wrap=pread']
         if os.getenv('SKYRIM_TEST_SANITIZERS') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
         subprocess.run([cc, *flags, '-I', str(PORT), str(ROOT / 'tests/native/mesh_pack_cli.c'), str(PORT / 'mesh_pack.c'),
@@ -155,6 +158,29 @@ class MeshPackTests(unittest.TestCase):
                   compress=True)
         self.assertEqual(self.run_cli('estimate', d / 'a.bsa')['estimate'], str(len(a) + len(b)))
 
+    def test_mesh_confirmation_checks_each_input_and_rejects_partial_estimates(self):
+        d = self.folder()
+        base, update = d / 'base.bsa', d / 'update.bsa'
+        write_bsa(base, {'meshes/a/a.nif': b'111', 'meshes/a/b.nif': b'123456'}, compress=True)
+        write_bsa(update, {'meshes/a/b.nif': b'22'}, compress=True)
+        for replace in (False, True):
+            with subprocess.Popen([str(self.cli), 'estimate-confirm', str(base), str(update)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+                self.assertEqual(process.stdout.readline().strip(), 'error=0 estimate=5')
+                if replace:
+                    # Same contents and length; filesystem identity still differs.
+                    replacement = d / 'replacement'
+                    shutil.copy2(update, replacement)
+                    replacement.replace(update)
+                result, _ = process.communicate('\n', timeout=15)
+                self.assertEqual(result.strip(), f'match={int(not replace)}')
+        if sys.platform.startswith('linux'):
+            for during, expected in [('error', errno.EIO), ('change', errno.EAGAIN)]:
+                result = subprocess.run([str(self.cli), 'estimate-confirm', str(base), str(update)],
+                    env={**os.environ, 'MESH_TEST_DURING_ESTIMATE': during}, input='', capture_output=True,
+                    text=True, check=True, timeout=15)
+                self.assertEqual(result.stdout.strip(), f'error={expected} estimate=0')
+
     def test_the_launch_view_leaves_out_the_paths_listed_next_to_the_generated_package(self):
         cc = compiler(self)
         driver = Path(self.tmp.name) / 'deploy'
@@ -240,8 +266,15 @@ class MeshPackTests(unittest.TestCase):
         self.assertIn('MeshPrepareLaunch(ids)', manager)
         self.assertIn('[ids addObjectsFromArray:usable];\n    [ids addObjectsFromArray:others];', manager)
         self.assertIn('exclude.txt', manager)
-        self.assertIn('case HubMesh: return 2;', manager)
+        self.assertRegex(manager, r'case HubMesh:\s*return self\.showsOptimization \? 2 : 0;')
         self.assertIn('HubOptimize, HubMesh, HubSafety', manager)
+        prompt = manager[manager.index('- (void)confirmMeshBuild:'):manager.index('- (void)chooseMesh:')]
+        self.assertLess(prompt.index('[self presentViewController:'), prompt.index('dispatch_async(MeshQueue()'))
+        self.assertLess(prompt.index('dispatch_async(MeshQueue()'), prompt.index('skyrim_meshpack_estimate_checked('))
+        start = manager[manager.index('static void MeshStart('):manager.index('uint64_t free_mb = AvailableVolumeCapacity()')]
+        self.assertIn('MeshEstimateMatches(archives, estimatedGeneration)', start)
+        self.assertIn('NSNumber *capacity = AvailableVolumeCapacity()', start)
+        self.assertNotIn('skyrim_meshpack_estimate', start)
         ui = (PORT / 'mobile_ui.m').read_text()
         self.assertIn('"lightweight", "grids", "meshopt", "meshoptMerge"}', ui)
 

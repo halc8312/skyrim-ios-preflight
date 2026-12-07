@@ -12,8 +12,14 @@
 
 #ifdef TEST_READDIR_FAILURE
 static int entries_before_error = -1;
+static const char *create_after_read;
 struct dirent *__real_readdir(DIR *dir);
 struct dirent *__wrap_readdir(DIR *dir) {
+    if (create_after_read) {
+        int fd = openat(dirfd(dir), create_after_read, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        assert(fd >= 0 && close(fd) == 0);
+        create_after_read = NULL;
+    }
     if (entries_before_error == 0) {
         errno = EIO;
         return NULL;
@@ -361,6 +367,29 @@ static void paths(const char *root) {
     assert(!mkdir(p1, 0700) && !skyrim_plugin_file_present(dir, "Folder.esp"));
     snprintf(p2, sizeof p2, "%s/Alias.esp", dir);
     assert(!symlink("DAWNGUARD.ESM", p2) && !skyrim_plugin_file_present(dir, "Alias.esp"));
+    SkyrimPluginDirectory snapshot;
+    assert(skyrim_plugin_directory_read(dir, &snapshot) == 0 && snapshot.count == 1);
+    assert(!strcmp(snapshot.names[0], "DAWNGUARD.ESM"));
+    const char *queries[] = {"dawnguard.esm", "Folder.esp", "alias.esp", "x.esp", "Plugins.TXT", "../A.esp"};
+    for (size_t i = 0; i < sizeof queries / sizeof queries[0]; ++i)
+        assert(skyrim_plugin_directory_contains(&snapshot, queries[i]) == skyrim_plugin_file_present(dir, queries[i]));
+    skyrim_plugin_directory_free(&snapshot);
+    snprintf(p2, sizeof p2, "%s/dawnguard.esm", dir);
+    if (mkdir(p2, 0700) == 0) {
+        assert(!skyrim_plugin_directory_read(dir, &snapshot));
+        assert(!skyrim_plugin_directory_contains(&snapshot, "DAWNGUARD.ESM"));
+        skyrim_plugin_directory_free(&snapshot);
+        assert(!rmdir(p2));
+    }
+#ifdef TEST_READDIR_FAILURE
+    entries_before_error = 3;
+    assert(skyrim_plugin_directory_read(dir, &snapshot) == EIO && !snapshot.names && !snapshot.count);
+    entries_before_error = -1;
+    create_after_read = "New.esp";
+    assert(skyrim_plugin_directory_read(dir, &snapshot) == EAGAIN && !snapshot.names && !snapshot.count);
+    assert(!skyrim_plugin_directory_read(dir, &snapshot) && skyrim_plugin_directory_contains(&snapshot, "new.esp"));
+    skyrim_plugin_directory_free(&snapshot);
+#endif
     puts("case-insensitive paths PASS");
 }
 
@@ -506,9 +535,25 @@ static void hair_pack_masters(void) {
     puts("hair pack masters PASS");
 }
 
+static void weather_masters(void) {
+    /* Authored LE weather header using the two official expansions required
+     * by the Azurite Weathers Lite author. All names still go through MAST. */
+    const char *base[] = {"Skyrim.esm", NULL};
+    const char *masters[] = {"Skyrim.esm", "Dawnguard.esm", "Dragonborn.esm", NULL};
+    reset();
+    add("WeatherFixture.esp", 1, 0, masters);
+    assert(run() == 0 && state[0] == SKYRIM_PLUGIN_MISSING_MASTER);
+    add("Dragonborn.esm", 1, 1, base);
+    add("Dawnguard.esm", 0, 1, base);
+    assert(run() == 1 && state[0] == SKYRIM_PLUGIN_MISSING_MASTER);
+    entries[2].enabled = 1;
+    assert(run() == 3 && state[0] == SKYRIM_PLUGIN_LOAD && order[2] == 0);
+    reset();
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     parsing(); names(); ordering(); usleep_dlc_masters(); list_text(); paths(argv[1]); profile_list(argv[1]);
-    profile_dlc_inheritance(argv[1]); hair_pack_masters();
+    profile_dlc_inheritance(argv[1]); hair_pack_masters(); weather_masters();
     return 0;
 }

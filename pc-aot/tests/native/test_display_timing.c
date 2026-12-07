@@ -169,6 +169,107 @@ static void *gpu_producer(void *arg) {
         skyrim_display_gpu_completed((1 + n) * MS, (2 + n) * MS, 1, 0);
     return NULL;
 }
+
+/* Re-enter at the two instruction boundaries that used to split a single GPU
+ * buffer between windows, and roll back the clock of a later presentation. */
+static unsigned interrupt_at;
+static unsigned nested_completions;
+void skyrim_test_display_point(unsigned point) {
+    if (point == 1 && nested_completions) {
+        --nested_completions;
+        skyrim_display_gpu_completed(1, 3, 1, 0);
+    }
+    if (point != interrupt_at) return;
+    interrupt_at = 0;
+    uint64_t t = (point == 2 || point == 4 ? 1016 : 1005) * MS;
+    skyrim_display_presented(t, 0, t, t);
+    if (point == 4) skyrim_display_gpu_completed(20, 29, 1, 0);
+    if (point == 3) {
+        for (unsigned i = 0; i < 40; ++i) skyrim_display_gpu_completed(20, 21, 1, 0);
+    }
+}
+
+static void interrupted_buffer_and_reordered_presents(void) {
+    drain_all();
+    interrupt_at = 1;
+    skyrim_display_gpu_completed(970 * MS, 990 * MS, 1, 0);
+    SkyrimPerfWindow w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 0);
+    w = take(SKYRIM_PERF_GPU_FRAME_SPAN);
+    assert(count(&w) == 0);
+    skyrim_display_presented(1020 * MS, 0, 1020 * MS, 1020 * MS);
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 1 && w.total_ns == 20 * MS && w.failures == 0);
+    w = take(SKYRIM_PERF_GPU_FRAME_SPAN);
+    assert(count(&w) == 1 && w.total_ns == 20 * MS && w.failures == 0);
+
+    drain_all();
+    skyrim_display_presented(1000 * MS, 0, 1000 * MS, 1000 * MS);
+    interrupt_at = 2;
+    skyrim_display_presented(900 * MS, 0, 1100 * MS, 1100 * MS);
+    skyrim_display_gpu_completed(1006 * MS, 1010 * MS, 1, 0);
+    skyrim_display_presented(1016 * MS, 0, 1100 * MS, 1100 * MS); /* duplicate */
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 0);
+    skyrim_display_presented(1032 * MS, 0, 1100 * MS, 1100 * MS);
+    w = take(SKYRIM_PERF_DISPLAY_INTERVAL);
+    assert(count(&w) == 2 && w.total_ns == 32 * MS && w.max_ns == 16 * MS);
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 1 && w.total_ns == 4 * MS);
+
+    drain_all();
+    skyrim_display_gpu_completed(1, 3, 1, 0);
+    interrupt_at = 3; /* consumer drains, then writers reuse the observed slot */
+    skyrim_display_gpu_completed(10, 15, 1, 0);
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 1 && w.total_ns == 2);
+    skyrim_display_presented(1100 * MS, 0, 1100 * MS, 1100 * MS);
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 1 && w.total_ns == 45 && w.failures == 0);
+    w = take(SKYRIM_PERF_GPU_FRAME_SPAN);
+    assert(count(&w) == 2 && w.total_ns == 13 && w.failures == 0);
+
+    drain_all();
+    skyrim_display_gpu_completed(1, 4, 1, 0);
+    interrupt_at = 4; /* newer present drains, then a new completion arrives */
+    skyrim_display_presented(1000 * MS, 0, 1100 * MS, 1100 * MS);
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 1 && w.total_ns == 3 && w.failures == 0);
+    skyrim_display_presented(1032 * MS, 0, 1100 * MS, 1100 * MS);
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 1 && w.total_ns == 9 && w.failures == 0);
+}
+
+static void incomplete_gpu_window_recovers(void) {
+    drain_all();
+    for (unsigned n = 0; n < 1024; ++n) skyrim_display_gpu_completed(3, 7, 1, 0);
+    skyrim_display_presented(8000, 0, 8000, 8000);
+    SkyrimPerfWindow w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 1 && w.total_ns == 4096 && w.failures == 0);
+    w = take(SKYRIM_PERF_GPU_FRAME_SPAN);
+    assert(count(&w) == 1 && w.total_ns == 4 && w.failures == 0);
+    w = take(SKYRIM_PERF_GPU_COMMAND_BUFFER);
+    assert(count(&w) == 1024 && w.failures == 0 && w.total_ns == 4096);
+    nested_completions = 64; /* more simultaneous callbacks than scratch slots */
+    skyrim_display_gpu_completed(1, 3, 1, 0);
+    nested_completions = 0;
+    skyrim_display_presented(8005, 0, 8005, 8005);
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 0 && w.failures == 1);
+    w = take(SKYRIM_PERF_GPU_FRAME_SPAN);
+    assert(count(&w) == 0 && w.failures == 1);
+    skyrim_display_gpu_completed(1, UINT64_MAX, 1, 0);
+    skyrim_display_gpu_completed(10, 12, 1, 0);
+    skyrim_display_presented(8007, 0, 8007, 8007);
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 0 && w.failures == 1);
+    w = take(SKYRIM_PERF_GPU_FRAME_SPAN);
+    assert(count(&w) == 0 && w.failures == 1);
+    skyrim_display_gpu_completed(8001, 8008, 1, 0);
+    skyrim_display_presented(8010, 0, 8010, 8010);
+    w = take(SKYRIM_PERF_GPU_FRAME_BUSY);
+    assert(count(&w) == 1 && w.total_ns == 7 && w.failures == 0);
+}
 static void *present_producer(void *arg) {
     (void)arg;
     for (unsigned n = 0; n < 20000; ++n) {
@@ -184,11 +285,17 @@ static void concurrent_callbacks_do_not_crash_or_lose_buffers(void) {
     pthread_create(&threads[1], NULL, gpu_producer, NULL);
     pthread_create(&threads[2], NULL, present_producer, NULL);
     for (unsigned i = 0; i < 3; ++i) pthread_join(threads[i], NULL);
+    skyrim_display_presented(100000 * MS, 0, 100000 * MS, 100000 * MS);
     SkyrimPerfWindow w = take(SKYRIM_PERF_GPU_COMMAND_BUFFER);
     assert(count(&w) == 100000);                   /* every buffer counted exactly once */
     assert(w.failures == 0 && w.total_ns == 100000 * MS);
     w = take(SKYRIM_PERF_DISPLAY_LATENCY);
     assert(count(&w) == 20000);
+    const SkyrimPerfWindow busy = take(SKYRIM_PERF_GPU_FRAME_BUSY), span = take(SKYRIM_PERF_GPU_FRAME_SPAN);
+    assert(count(&busy) == count(&span) && busy.failures == span.failures);
+    assert(busy.buckets[0] == 0 && span.buckets[0] == 0);
+    assert(busy.total_ns <= 100000 * MS && busy.total_ns % MS == 0);
+    if (!busy.failures) assert(busy.total_ns == 100000 * MS);
 }
 
 int main(void) {
@@ -199,6 +306,8 @@ int main(void) {
     gpu_totals_pair_with_the_next_presented_callback();
     reset_forgets_the_reference();
     observers_accept_only_their_own_kinds();
+    interrupted_buffer_and_reordered_presents();
+    incomplete_gpu_window_recovers();
     concurrent_callbacks_do_not_crash_or_lose_buffers();
     /* Leave one of each kind for the reporter so the Python test can check the
      * exact lines the app would print: a failed buffer, a latency, a drop. */

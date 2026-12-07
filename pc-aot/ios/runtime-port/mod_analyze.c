@@ -5,6 +5,7 @@
 #include "mod_analyze.h"
 #include "mod_plugins.h"
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -114,62 +115,44 @@ static const char *const k_skse_functions[] = {"GetModCount", "GetModName", "Get
     "UsingGamepad", "GetVersion", "GetVersionMinor", "GetPluginVersion", "LeftShift", "RightShift",
     "LogicalAnd", "LogicalOr", "LogicalXor", "LogicalNot", "GetLength", "GetNthChar", "Substring", "Find",
     "AsOrd", "AsChar", "IsLetter", "IsDigit", "IsMenuOpen", "IsTextInputEnabled", NULL};
-/* Functions provided by the bundled SKSE compatibility layer when enabled
- * (vendor/skydream runtime/skse_compat_values.c). */
-static const char *const k_compat_functions[] = {"GetVersion", "GetVersionMinor", "GetVersionBeta",
-    "GetVersionRelease", "GetPluginVersion", "LeftShift", "RightShift", "LogicalAnd", "LogicalOr",
-    "LogicalXor", "LogicalNot", "Log", "GetLength", "GetNthChar", "IsLetter", "IsDigit", "IsPunctuation",
-    "IsPrintable", "AsOrd", "AsChar", "Find", "Substring", "GetType", "IsMenuOpen", "GetBool", "SetBool",
-    "InvokeBool", "InvokeBoolA", "GetInt", "SetInt", "InvokeInt", "InvokeIntA", "GetFloat", "SetFloat",
-    "InvokeFloat", "InvokeFloatA", "GetString", "SetString", "InvokeString", "InvokeStringA",
-    "IsTextInputEnabled", "RegisterForMenu", "UnregisterForMenu", "UnregisterForAllMenus", "RegisterForKey",
-    "UnregisterForKey", "UnregisterForAllKeys", "RegisterForModEvent", "UnregisterForModEvent",
-    "UnregisterForAllModEvents", "SendModEvent", "GetMappedControl", "UsingGamepad", "GetINIFloat",
-    "GetINIInt", "SetINIFloat", NULL};
 static int in_list(const char *const *list, const char *s, size_t n) {
     for (int i = 0; list[i]; ++i) if (strlen(list[i]) == n && !strncasecmp(list[i], s, n)) return 1;
     return 0;
 }
-static void add_missing(SkyrimModReport *r, const char *s, size_t n) {
-    char name[64];
-    if (n >= sizeof name) return;
-    memcpy(name, s, n); name[n] = 0;
-    size_t used = strlen(r->skse_missing);
-    /* Avoid duplicates: whole-word search in the comma list. */
-    for (const char *p = r->skse_missing; (p = strcasestr(p, name)); p += n)
-        if ((p == r->skse_missing || p[-1] == ' ') && (p[n] == ',' || !p[n])) return;
-    if (used + n + 3 >= sizeof r->skse_missing) return;
-    if (used) strcat(r->skse_missing, ", ");
-    strcat(r->skse_missing, name);
-}
-static void scan_pex(const unsigned char *b, size_t n, SkyrimModReport *r) {
-    if (n < 18 || b[0] != 0xFA || b[1] != 0x57 || b[2] != 0xC0 || b[3] != 0xDE) return;
-    size_t p = 16;                                   /* magic, version, game id, time */
-    for (int i = 0; i < 3; ++i) { if (p + 2 > n) return; p += 2 + be16(b + p); }
-    if (p + 2 > n) return;
+/* Names in the string table can suggest a dependency, but do not prove a
+ * call, argument signature or registration in the selected profile. */
+static int scan_pex(const unsigned char *b, size_t n, SkyrimModReport *r) {
+    if (n < 18 || b[0] != 0xFA || b[1] != 0x57 || b[2] != 0xC0 || b[3] != 0xDE) return 0;
+    size_t p = 16;
+    for (int i = 0; i < 3; ++i) {
+        if (p + 2 > n) return 0;
+        p += 2 + be16(b + p);
+    }
+    if (p + 2 > n) return 0;
     unsigned count = be16(b + p); p += 2;
-    int skse = 0, mcm = 0, has_skse_class = 0;
-    size_t starts[4096]; size_t lens[4096]; unsigned kept = 0;
+    int has_skse_class = 0, mcm = 0;
+    const char *distinct[3] = {0};
+    unsigned kept = 0;
     for (unsigned i = 0; i < count; ++i) {
-        if (p + 2 > n) return;
+        if (p + 2 > n) return 0;
         size_t len = be16(b + p); p += 2;
-        if (p + len > n) return;
+        if (p + len > n) return 0;
         const char *s = (const char *)b + p;
         if (len == 14 && !strncasecmp(s, "SKI_ConfigBase", 14)) mcm = 1;
-        if (in_list(k_skse_scripts, s, len)) has_skse_class = 1;
-        if (in_list(k_skse_functions, s, len) && kept < 4096) { starts[kept] = p; lens[kept] = len; ++kept; }
+        if (!has_skse_class) has_skse_class = in_list(k_skse_scripts, s, len);
+        if (kept < 3 && !has_skse_class) {
+            for (unsigned j = 0; k_skse_functions[j]; ++j) {
+                const char *name = k_skse_functions[j];
+                if (strlen(name) != len || strncasecmp(s, name, len)) continue;
+                if (name != distinct[0] && name != distinct[1]) distinct[kept++] = name;
+                break;
+            }
+        }
         p += len;
     }
-    /* A known SKSE function name alone may be the script's own function, so
-     * require an SKSE-only script name too, or several distinct functions. */
-    if (has_skse_class || kept >= 3) {
-        skse = 1;
-        for (unsigned i = 0; i < kept; ++i)
-            if (!in_list(k_compat_functions, (const char *)b + starts[i], lens[i]))
-                add_missing(r, (const char *)b + starts[i], lens[i]);
-    }
-    r->skse_scripts += (unsigned)skse;
-    r->mcm_scripts += (unsigned)mcm;
+    r->skse_scripts += has_skse_class || kept == 3;
+    r->mcm_scripts += mcm;
+    return 1;
 }
 
 /* ---- walk -------------------------------------------------------------- */
@@ -178,6 +161,7 @@ static unsigned char *read_head(const char *path, size_t want, size_t *got) {
     if (!f) return NULL;
     unsigned char *b = malloc(want);
     *got = b ? fread(b, 1, want, f) : 0;
+    if (ferror(f)) { free(b); b = NULL; *got = 0; }
     fclose(f);
     return b;
 }
@@ -211,23 +195,27 @@ static void inspect(const char *path, const char *name, size_t size, int top_lev
             for (unsigned i = 0; i < m && i < 16; ++i) bytes += skyrim_dds_level_bytes(info.format, w >> i, h >> i);
             r->texture_bytes += bytes ? bytes : size;
             if (info.format == SKYRIM_DDS_OTHER || info.format == SKYRIM_DDS_UNKNOWN) ++r->textures_unknown;
-        } else ++r->textures_unknown;
+        } else { ++r->textures_unknown; r->incomplete = 1; }
         free(b);
     } else if (!strcasecmp(dot, ".nif")) {
         unsigned char *b = read_head(path, 256, &got);
         long v = b ? skyrim_nif_stream_version(b, got) : -1;
         ++r->meshes;
+        if (v < 0) r->incomplete = 1;
         if (v == 100) ++r->se_meshes; else if (v != 83 && v >= 0) ++r->foreign_meshes;
         free(b);
-    } else if (!strcasecmp(dot, ".hkx") && size >= 64) {
+    } else if (!strcasecmp(dot, ".hkx")) {
         unsigned char *b = read_head(path, 64, &got);
-        if (b && skyrim_hkx_pointer_bytes(b, got) == 8) ++r->hkx_64bit;
+        unsigned pointer_bytes = b ? skyrim_hkx_pointer_bytes(b, got) : 0;
+        if (!pointer_bytes) r->incomplete = 1;
+        if (pointer_bytes == 8) ++r->hkx_64bit;
         free(b);
     } else if (!strcasecmp(dot, ".bsa") && top_level) {
         unsigned char *b = read_head(path, 8, &got);
         long v = b ? skyrim_bsa_version(b, got) : -1;
         ++r->bsas;
-        if (v == 105) ++r->se_bsas; else if (v != 104) ++r->foreign_bsas;
+        if (v < 0) r->incomplete = 1;
+        else if (v == 105) ++r->se_bsas; else if (v != 104) ++r->foreign_bsas;
         free(b);
     } else if ((!strcasecmp(dot, ".esp") || !strcasecmp(dot, ".esm")) && top_level) {
         unsigned char *b = read_head(path, 24, &got);
@@ -235,52 +223,62 @@ static void inspect(const char *path, const char *name, size_t size, int top_lev
         if (b && got >= 24 && !memcmp(b, "TES4", 4)) {
             if (le16(b + 20) >= 44) ++r->se_plugins;
             if (le32(b + 8) & 0x200) ++r->esl;
-        }
+        } else r->incomplete = 1;
         free(b);
     } else if (!strcasecmp(dot, ".esl") && top_level) {
         ++r->esl;
-    } else if (!strcasecmp(dot, ".pex") && size <= (8u << 20)) {
-        unsigned char *b = read_head(path, size, &got);
+    } else if (!strcasecmp(dot, ".pex")) {
+        unsigned char *b = size && size <= (8u << 20) ? read_head(path, size, &got) : NULL;
         ++r->scripts;
-        if (b) scan_pex(b, got, r);
+        if (!b || got != size || !scan_pex(b, got, r)) r->incomplete = 1;
         free(b);
     } else if (!strcasecmp(dot, ".dll") && in_skse) {
         ++r->skse_dlls;
     }
 }
-static int skse_destination(const char *relative) {
-    return !strncasecmp(relative, "skse", 4) && (relative[4] == 0 || relative[4] == '/');
+enum ScanFolder { DataRoot, SkseFolder, PluginFolder, OtherFolder };
+static enum ScanFolder mapped_folder(const char *relative, size_t length) {
+    if (!length) return DataRoot;
+    if (length == 4 && !strncasecmp(relative, "SKSE", length)) return SkseFolder;
+    if (length == 12 && !strncasecmp(relative, "SKSE/Plugins", length)) return PluginFolder;
+    return OtherFolder;
 }
-static int walk(const char *dir, int depth, int in_skse, SkyrimModReport *r) {
-    if (depth > 32) return 0;
+static int walk(const char *dir, int depth, enum ScanFolder location, SkyrimModReport *r) {
+    if (depth > 32) { r->incomplete = 1; return -1; }
     DIR *d = opendir(dir);
-    if (!d) return -1;
-    struct dirent *e;
-    while ((e = readdir(d))) {
+    if (!d) { r->incomplete = 1; return -1; }
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e) { if (errno) r->incomplete = 1; break; }
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char path[4096]; struct stat st;
-        if ((size_t)snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= sizeof path) continue;
-        if (lstat(path, &st)) continue;
-        if (S_ISDIR(st.st_mode))
-            walk(path, depth + 1, in_skse || (depth == 0 && skse_destination(e->d_name)), r);
-        else if (S_ISREG(st.st_mode)) inspect(path, e->d_name, (size_t)st.st_size, depth == 0, in_skse, r);
+        if ((size_t)snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= sizeof path || lstat(path, &st)) { r->incomplete = 1; continue; }
+        if (S_ISDIR(st.st_mode)) {
+            enum ScanFolder child = OtherFolder;
+            if (location == DataRoot && !strcasecmp(e->d_name, "SKSE")) child = SkseFolder;
+            if (location == SkseFolder && !strcasecmp(e->d_name, "Plugins")) child = PluginFolder;
+            walk(path, depth + 1, child, r);
+        } else if (S_ISREG(st.st_mode)) {
+            inspect(path, e->d_name, (size_t)st.st_size, location == DataRoot, location == PluginFolder, r);
+        } else r->incomplete = 1;
     }
     closedir(d);
     return 0;
 }
 void skyrim_mod_analyze_add_file(const char *path, const char *destination, SkyrimModReport *report) {
     struct stat st;
-    if (stat(path, &st) || !S_ISREG(st.st_mode)) return;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode)) { report->incomplete = 1; return; }
     const char *slash = strrchr(destination, '/');
     inspect(path, slash ? slash + 1 : destination, (size_t)st.st_size, slash == NULL,
-            skse_destination(destination), report);
+            mapped_folder(destination, slash ? (size_t)(slash - destination) : 0) == PluginFolder, report);
 }
 void skyrim_mod_analyze_add_dir(const char *dir, const char *destination, SkyrimModReport *report) {
-    walk(dir, destination[0] ? 1 : 0, skse_destination(destination), report);
+    walk(dir, 0, mapped_folder(destination, strlen(destination)), report);
 }
 int skyrim_mod_analyze(const char *data_dir, SkyrimModReport *report) {
     memset(report, 0, sizeof *report);
-    return walk(data_dir, 0, 0, report);
+    return walk(data_dir, 0, DataRoot, report);
 }
 
 /* ---- classic save header ----------------------------------------------- */

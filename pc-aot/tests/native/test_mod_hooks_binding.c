@@ -147,6 +147,13 @@ __attribute__((visibility("default"))) unsigned exercise_mod_hooks(unsigned expe
     const uint64_t nose = skyrim_ece_nose_guest_notify(NULL, SkyrimEceNoseParse, 1, 2, 3, 4, 9);
     assert((nose != 0) == skyrim_ece_nose_guest_selected);
     if (nose) { assert(nose == 10); seen |= 1u << 14; }
+    /* Both new notices travel over the existing optional callback. Older
+     * guests still send Parse alone, and unselected groups make no calls. */
+    const enum SkyrimEceNoseNotice readers[] = {SkyrimEceNoseReaderReady, SkyrimEceNoseReaderDone};
+    for (unsigned i = 0; i < 2; ++i) {
+        uint64_t reply = skyrim_ece_nose_guest_notify(NULL, readers[i], 1, 2, 3, 4, 18 + i);
+        assert(reply == (skyrim_ece_nose_guest_selected ? 19u + i : 0));
+    }
     const bool heel = skyrim_highheel_pex_begin(NULL, 0x61000, 0x62000);
     assert(heel == skyrim_highheel_pex_guest_selected);
     const uint64_t epoch = skyrim_highheel_pex_end(NULL, true);
@@ -322,9 +329,12 @@ static bool cull_notified(enum SkyrimCameraCullNotice site, uint32_t first, uint
 
 static uint64_t ece_nose_notified(const struct CPU *cpu, enum SkyrimEceNoseNotice site, uint32_t a,
                                     uint32_t b, uint32_t c, uint32_t d, uint64_t ticket) {
-    assert(!cpu && site == SkyrimEceNoseParse && a == 1 && b == 2 && c == 3 && d == 4 && ticket == 9);
+    assert(!cpu && a == 1 && b == 2 && c == 3 && d == 4);
+    assert((site == SkyrimEceNoseParse && ticket == 9) ||
+           (site == SkyrimEceNoseReaderReady && ticket == 18) ||
+           (site == SkyrimEceNoseReaderDone && ticket == 19));
     ++calls[30];
-    return 10;
+    return ticket + 1;
 }
 
 static bool heel_begin(const struct CPU *cpu, uint32_t name, uint32_t loader) {
@@ -435,7 +445,7 @@ static void check_calls(uint32_t groups, unsigned rounds) {
     for (int n = 26; n < 28; ++n) assert(calls[n] == (groups & PC_GUEST_MOD_HOOK_FRESH_LOAD ? rounds : 0));
     for (int n = 24; n < 26; ++n) assert(calls[n] == (groups & PC_GUEST_MOD_HOOK_ECE_TRI_OBSERVE ? rounds : 0));
     for (int n = 28; n < 30; ++n) assert(calls[n] == (groups & PC_GUEST_MOD_HOOK_CAMERA_CULL_OBSERVE ? rounds : 0));
-    assert(calls[30] == (groups & PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE ? rounds : 0));
+    assert(calls[30] == (groups & PC_GUEST_MOD_HOOK_ECE_NOSE_OBSERVE ? 3 * rounds : 0));
     for (int n = 31; n < 34; ++n) assert(calls[n] == (groups & PC_GUEST_MOD_HOOK_HIGHHEEL_PEX_OBSERVE ? rounds : 0));
     for (int n = 34; n < 36; ++n) assert(calls[n] == (rounds && (groups & PC_GUEST_MOD_HOOK_HIGHHEEL_SCENE_OBSERVE) ? 1u : 0u));
     for (int n = 36; n < 39; ++n) assert(calls[n] == (groups & PC_GUEST_MOD_HOOK_HIGHHEEL_EFFECT_OBSERVE ? rounds : 0));

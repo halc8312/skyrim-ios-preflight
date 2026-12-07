@@ -20,6 +20,7 @@
 #include <limits.h>
 #include <math.h>
 #include <sys/stat.h>
+#include <strings.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -44,6 +45,7 @@
 #import "mod_ece_editor.h"
 #ifdef SKYRIM_IOS_ENB
 #include "enb_preset.h"
+#include "enb_color_lut.h"
 #endif
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 #include "mod_ece_profile.h"
@@ -101,6 +103,7 @@ void skyrim_classic_control_form_deleted(struct CPU *cpu, uint32_t vm, uint64_t 
 #include "mod_archive.h"
 #include "mod_deploy.h"
 #include "mod_plugins.h"
+#include "mod_file_generation.h"
 #include "mod_analyze.h"
 #include "mod_optimize.h"
 #include "mod_install.h"
@@ -309,6 +312,9 @@ static NSMutableDictionary *CreateProfileFrom(NSDictionary *source, NSString *na
         if ([row isKindOfClass:NSDictionary.class]) [plugins addObject:[row mutableCopy]];
     NSMutableDictionary *profile = [@{@"id":pid, @"name":name, @"dir":relative, @"packages":packages, @"plugins":plugins} mutableCopy];
     if ([source[@"meshoptMerge"] isKindOfClass:NSNumber.class]) profile[@"meshoptMerge"] = source[@"meshoptMerge"];
+#ifdef SKYRIM_IOS_ENB
+    if ([source[@"enbColorLut"] isKindOfClass:NSDictionary.class]) profile[@"enbColorLut"] = [source[@"enbColorLut"] copy];
+#endif
     return profile;
 }
 
@@ -438,6 +444,14 @@ static NSArray<NSDictionary *> *EffectivePlugins(NSDictionary *profile) {
 }
 
 static BOOL IsEnbPresetPackage(NSDictionary *package) { return [package[@"enbPresetOnly"] isEqual:@YES]; }
+static NSString *EnbPresetGuidance(void) {
+#ifdef SKYRIM_IOS_ENB
+    return T(@"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer.",
+             @"このMODを開き、「色調LUT」で対応する色テーブルを選ぶとゲーム画面とHUDに反映します。ENBシェーダーや天候別の照明には別途描画対応が必要です。");
+#else
+    return T(@"This build cannot render ENB presets.", @"このビルドはENBプリセットの描画に対応していません。");
+#endif
+}
 
 static BOOL AnyOn(NSArray *rows) {
     for (NSDictionary *row in rows) if ([row[@"on"] boolValue]) return YES;
@@ -1097,7 +1111,28 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
 #endif
 
 #ifdef SKYRIM_IOS_ENB
-static void InspectLaunchEnb(void) {
+static unsigned ConfigureLaunchEnbColor(NSDictionary *profile) {
+    if (launchWithoutMods || launchPluginListFailed) return 0;
+    id choice = profile[@"enbColorLut"];
+    if (![choice isKindOfClass:NSDictionary.class]) return 0;
+    NSString *pid = choice[@"package"], *file = choice[@"file"];
+    if (!ValidId(pid) || ![file isKindOfClass:NSString.class] || ![launchEnbPackageIds containsObject:pid] ||
+        !IsEnbPresetPackage(LoadPackage(pid))) return 0;
+    NSString *root = [PackageDir(pid) stringByAppendingPathComponent:@"EnbPreset"];
+    unsigned edge = 0;
+    uint8_t *rgba = NULL;
+    BOOL applied = skyrim_enb_read_lut(root.fileSystemRepresentation, file.UTF8String, &edge, &rgba) &&
+                   skyrim_dxvk_configure_lut(edge, rgba);
+    free(rgba);
+    if (!applied) {
+        NSString *message = T(@"The selected color LUT could not be loaded. Open its MOD to choose again.",
+                              @"選んだ色調LUTを読み込めませんでした。該当のMODを開いて選び直してください。");
+        launchNotice = launchNotice ? [launchNotice stringByAppendingFormat:@"\n%@", message] : message;
+    }
+    return applied ? 1u : 2u;
+}
+
+static void InspectLaunchEnb(unsigned lut) {
     if (!skyrim_mobile_verbose()) return;
     const bool blocked = launchWithoutMods || launchPluginListFailed;
     BOOL firstIsOriginal;
@@ -1112,7 +1147,7 @@ static void InspectLaunchEnb(void) {
     char summary[160];
     EnbLaunchStatus status = enb_preset_inspect_launch(paths, count, blocked, summary, sizeof summary);
     free(paths);
-    fprintf(stderr, "IOS_ENB_LAUNCH schema=1 status=%u rendering=0\n", (unsigned)status);
+    fprintf(stderr, "IOS_ENB_LAUNCH schema=2 status=%u fx=0 lut=%u\n", (unsigned)status, lut);
     if (status == ENB_LAUNCH_INSPECTED) fprintf(stderr, "%s\n", summary);
 }
 #endif
@@ -1125,7 +1160,7 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     BOOL firstIsOriginal;
     NSArray<NSString *> *roots = DataRootsFor(launchWithoutMods ? @[] : launchPackageIds, nil, &firstIsOriginal);
 #ifdef SKYRIM_IOS_ENB
-    InspectLaunchEnb();
+    InspectLaunchEnb(ConfigureLaunchEnbColor(profile));
 #endif
     SkyrimFeatureScan scan = FeatureScanRoots(roots, firstIsOriginal);
     uint32_t mask = 0;
@@ -1472,6 +1507,15 @@ static NSDictionary *GeneratedInputFingerprint(NSDictionary *profile, NSArray<NS
     /* The launch list visits explicit choices first, then inherited DLC from Data. */
     unsigned inheritedDlc = 0;
     if (hasData) skyrim_plugin_read_profile_dlc(ProfileDir(profile).fileSystemRepresentation, &inheritedDlc);
+    __block SkyrimPluginDirectory directory = {0};
+    __block int indexError = -1;
+    const char *dataPath = data;
+    BOOL batch = [profile[@"plugins"] count] + __builtin_popcount(inheritedDlc) > 1;
+    BOOL (^inOriginalData)(const char *) = ^BOOL(const char *name) {
+        if (!hasData) return NO;
+        if (batch && indexError == -1) indexError = skyrim_plugin_directory_read(dataPath, &directory);
+        return indexError == 0 ? skyrim_plugin_directory_contains(&directory, name) : skyrim_plugin_file_present(dataPath, name);
+    };
     NSMutableArray<NSString *> *choices = [NSMutableArray array];
     for (id row in profile[@"plugins"]) {
         if (![row isKindOfClass:NSDictionary.class] || ![row[@"name"] isKindOfClass:NSString.class]) continue;
@@ -1481,14 +1525,15 @@ static NSDictionary *GeneratedInputFingerprint(NSDictionary *profile, NSArray<NS
         inheritedDlc &= ~skyrim_plugin_dlc_bit(plugin);
         if (![row[@"on"] boolValue]) continue;
         NSString *key = name.lowercaseString;
-        if ([sourcePlugins containsObject:key] || (hasData && skyrim_plugin_file_present(data, plugin)))
+        if ([sourcePlugins containsObject:key] || inOriginalData(plugin))
             [choices addObject:key];
     }
     if (inheritedDlc) {
         for (NSString *name in @[@"dawnguard.esm", @"hearthfires.esm", @"dragonborn.esm"])
             if ((inheritedDlc & skyrim_plugin_dlc_bit(name.UTF8String)) &&
-                skyrim_plugin_file_present(data, name.UTF8String)) [choices addObject:name];
+                inOriginalData(name.UTF8String)) [choices addObject:name];
     }
+    skyrim_plugin_directory_free(&directory);
     return @{@"profile":profile[@"id"],
              @"packagesSHA256":HexDigest([[inputs componentsJoinedByString:@","] dataUsingEncoding:NSUTF8StringEncoding]),
              @"pluginsSHA256":HexDigest([[choices componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding])};
@@ -1811,11 +1856,18 @@ NSDictionary *skyrim_mods_plugin_editor_snapshot(void) {
     char resolved[PATH_MAX];
     if (originalGameDirectory &&
         skyrim_plugin_child_path(originalGameDirectory.fileSystemRepresentation, "Data", resolved, sizeof resolved) == 1) {
-        NSString *data = @(resolved);
-        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:data error:NULL]) {
+        SkyrimPluginDirectory snapshot;
+        NSMutableArray<NSString *> *files = [NSMutableArray array];
+        if (skyrim_plugin_directory_read(resolved, &snapshot) == 0) {
+            for (size_t i = 0; i < snapshot.count; ++i) [files addObject:@(snapshot.names[i])];
+            skyrim_plugin_directory_free(&snapshot);
+        } else {
+            for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:@(resolved) error:NULL])
+                if (skyrim_plugin_file_present(resolved, name.UTF8String)) [files addObject:name];
+        }
+        for (NSString *name in files) {
             NSString *key = name.lowercaseString;
-            if (![disabled containsObject:key] && !skyrim_plugin_is_base(name.UTF8String) &&
-                skyrim_plugin_file_present(resolved, name.UTF8String)) available[key] = name;
+            if (![disabled containsObject:key] && !skyrim_plugin_is_base(name.UTF8String)) available[key] = name;
         }
     }
     for (NSString *pid in EnabledPackageIds(profile)) {
@@ -1926,7 +1978,21 @@ static unsigned TextureLimit(void) {
     id v = [NSUserDefaults.standardUserDefaults objectForKey:@"mods-texture-max"];
     return [v isKindOfClass:NSNumber.class] ? [v unsignedIntValue] : 2048;
 }
-static BOOL ProcessStaged(NSString *data, NSMutableDictionary *package, NSString **message) {
+
+static void RecordExtractedTexture(const char *relative, int fd, void *context) {
+    const char *ext = strrchr(relative, '.');
+    if (!ext || strcasecmp(ext, ".dds")) return;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 128 || st.st_size > (512u << 20)) return;
+    NSString *key = [NSString stringWithUTF8String:relative];
+    if (!key) return;
+    SkyrimFileGeneration value = skyrim_file_generation(&st);
+    NSMutableDictionary *observed = (__bridge NSMutableDictionary *)context;
+    observed[key] = [NSData dataWithBytes:&value length:sizeof value];
+}
+
+static BOOL ProcessStaged(NSString *data, NSMutableDictionary *package, NSDictionary<NSString *, NSData *> *observed,
+                          NSString **message) {
     (void)message;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableDictionary *opt = [NSMutableDictionary dictionary];
@@ -1948,7 +2014,7 @@ static BOOL ProcessStaged(NSString *data, NSMutableDictionary *package, NSString
         NSMutableArray<NSString *> *textures = [NSMutableArray array];
         NSDirectoryEnumerator *en = [fm enumeratorAtPath:data];
         for (NSString *rel in en)
-            if ([rel.pathExtension.lowercaseString isEqualToString:@"dds"]) [textures addObject:[data stringByAppendingPathComponent:rel]];
+            if ([rel.pathExtension.lowercaseString isEqualToString:@"dds"]) [textures addObject:rel];
         unsigned *counts = calloc(SKYRIM_TEX_ERROR + 1, sizeof *counts);   /* shared with the block */
         unsigned limit = TextureLimit();
         NSObject *lock = [NSObject new];
@@ -1962,7 +2028,13 @@ static BOOL ProcessStaged(NSString *data, NSMutableDictionary *package, NSString
         for (NSUInteger i = 0; i < total; ++i) {
             dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
             dispatch_group_async(group, workers, ^{
-            int action = skyrim_texture_optimize(textures[i].fileSystemRepresentation, limit);
+            NSString *rel = textures[i];
+            NSString *path = [data stringByAppendingPathComponent:rel];
+            NSData *stamp = observed[rel];
+            SkyrimFileGeneration verified;
+            BOOL known = stamp.length == sizeof verified;
+            if (known) [stamp getBytes:&verified length:sizeof verified];
+            int action = skyrim_texture_optimize_staged(path.fileSystemRepresentation, limit, known ? &verified : NULL);
             @synchronized (lock) {
                 ++counts[action];
                 if (++done % 500 == 0)
@@ -1982,12 +2054,12 @@ static BOOL ProcessStaged(NSString *data, NSMutableDictionary *package, NSString
     package[@"optimized"] = opt;
     SkyrimModReport r;
     skyrim_mod_analyze(data.fileSystemRepresentation, &r);
-    package[@"report"] = @{@"plugins":@(r.plugins), @"sePlugins":@(r.se_plugins), @"esl":@(r.esl), @"bsas":@(r.bsas),
+    package[@"report"] = @{@"scanVersion":@2, @"incomplete":@(r.incomplete), @"plugins":@(r.plugins), @"sePlugins":@(r.se_plugins), @"esl":@(r.esl), @"bsas":@(r.bsas),
         @"seBsas":@(r.se_bsas), @"foreignBsas":@(r.foreign_bsas), @"textures":@(r.textures), @"dx10":@(r.dx10_textures),
         @"bc7":@(r.bc7_textures), @"tex4k":@(r.textures_4k), @"noMips":@(r.textures_no_mips), @"maxTexture":@(r.max_texture),
         @"textureMB":@(r.texture_bytes >> 20), @"meshes":@(r.meshes), @"seMeshes":@(r.se_meshes), @"foreignMeshes":@(r.foreign_meshes),
         @"hkx64":@(r.hkx_64bit), @"scripts":@(r.scripts), @"skseScripts":@(r.skse_scripts), @"mcm":@(r.mcm_scripts), @"skseDlls":@(r.skse_dlls),
-        @"skseMissing":@(r.skse_missing)};
+        @"unknownTextures":@(r.textures_unknown), @"textureBytes":@(r.texture_bytes)};
     return YES;
 }
 
@@ -2054,9 +2126,7 @@ static void AttachPackage(NSMutableDictionary *profile, NSDictionary *package) {
     if (skyuiWarning) added = [added stringByAppendingFormat:@"\n%@", skyuiWarning];
 #endif
     if (IsEnbPresetPackage(package))
-        added = [added stringByAppendingFormat:@"\n%@", T(
-            @"ENB presets are available for diagnostics. Rendering is unavailable.",
-            @"ENBプリセットは診断に使えます。ゲーム内描画は未対応です。")];
+        added = [added stringByAppendingFormat:@"\n%@", EnbPresetGuidance()];
     Notice(added);
 }
 
@@ -2098,7 +2168,8 @@ static BOOL ReuseInstalledArchive(NSString *digest, NSString *targetProfileID) {
 
 /* Publish the staged package on the import queue, then attach its immutable
  * metadata to the captured profile on the main thread. */
-static void PublishStaged(NSString *staging, NSMutableDictionary *package, NSString *targetProfileID) {
+static void PublishStaged(NSString *staging, NSMutableDictionary *package, NSString *targetProfileID,
+                          NSDictionary<NSString *, NSData *> *observedTextures) {
     NSString *data = [staging stringByAppendingPathComponent:@"Data"];
     NSString *message = nil;
 #ifdef SKYRIM_IOS_ENB
@@ -2112,7 +2183,7 @@ static void PublishStaged(NSString *staging, NSMutableDictionary *package, NSStr
         }
     }
 #endif
-    if (!ProcessStaged(data, package, &message)) {
+    if (!ProcessStaged(data, package, observedTextures, &message)) {
         skyrim_remove_tree(staging.fileSystemRepresentation);
         Notice(message ?: T(@"This MOD cannot be used.", @"このMODは使えません。"));
         return;
@@ -2253,7 +2324,7 @@ static void RunInstallerFromRaw(NSString *staging, NSString *raw, NSMutableDicti
                     return;
                 }
                 package[@"installer"] = @YES;
-                PublishStaged(staging, package, targetProfileID);
+                PublishStaged(staging, package, targetProfileID, nil);
             });
         });
     });
@@ -2308,12 +2379,15 @@ static BOOL ImportOther(NSString *path, NSString *name, NSString *digest, NSStri
     }
     NSString *destination = StagedDataDirectory(staging, enbOnly);
     SkyrimArchiveSelection selection = enbOnly ? SKYRIM_ARCHIVE_ENB_PRESET : SKYRIM_ARCHIVE_GAME_DATA;
-    status = destination ? skyrim_archive_extract(path.fileSystemRepresentation, prefix, selection,
-                                                  destination.fileSystemRepresentation, &files, &bytes) : SKYRIM_ZIP_WRITE;
+    NSMutableDictionary *observed = enbOnly || [NSUserDefaults.standardUserDefaults boolForKey:@"mods-optimize-off"] ?
+        nil : [NSMutableDictionary dictionary];
+    status = destination ? skyrim_archive_extract_observed(path.fileSystemRepresentation, prefix, selection,
+        destination.fileSystemRepresentation, &files, &bytes, observed ? RecordExtractedTexture : NULL,
+        (__bridge void *)observed) : SKYRIM_ZIP_WRITE;
     if (status) { skyrim_remove_tree(staging.fileSystemRepresentation); Notice(ZipErrorText(status)); return YES; }
     package[@"files"] = @(files); package[@"bytes"] = @(bytes); package[@"dataPrefix"] = @(prefix);
     if (enbOnly) package[@"enbPresetOnly"] = @YES;
-    PublishStaged(staging, package, targetProfileID);
+    PublishStaged(staging, package, targetProfileID, observed);
     return YES;
 #else
     (void)path; (void)digest; (void)targetProfileID;
@@ -2355,12 +2429,15 @@ static void ImportZip(NSString *path, NSString *name, NSString *digest, NSString
     if (!data) status = SKYRIM_ZIP_WRITE;
     size_t files = 0;
     uint64_t bytes = 0;
+    NSMutableDictionary *observed = enbOnly || [NSUserDefaults.standardUserDefaults boolForKey:@"mods-optimize-off"] ?
+        nil : [NSMutableDictionary dictionary];
     for (size_t i = 0; i < zip.count && !status; ++i) {
         SkyrimZipEntry *e = &zip.entries[i];
         if (e->is_dir) continue;
         const char *rel = skyrim_archive_selected_path(e->path, prefix, selection);
         if (!rel) continue;
-        status = skyrim_zip_extract(&zip, i, data.fileSystemRepresentation, rel);
+        status = skyrim_zip_extract_observed(&zip, i, data.fileSystemRepresentation, rel,
+                                              observed ? RecordExtractedTexture : NULL, (__bridge void *)observed);
         ++files; bytes += e->size;
     }
     skyrim_zip_close(&zip);
@@ -2368,7 +2445,7 @@ static void ImportZip(NSString *path, NSString *name, NSString *digest, NSString
     package[@"files"] = @(files); package[@"bytes"] = @(bytes);
     package[@"dataPrefix"] = [NSString stringWithUTF8String:prefix];
     if (enbOnly) package[@"enbPresetOnly"] = @YES;
-    PublishStaged(staging, package, targetProfileID);
+    PublishStaged(staging, package, targetProfileID, observed);
 }
 
 static void ImportRaceMenuPreset(NSString *path, NSString *name, NSString *digest, NSString *targetProfileID) {
@@ -2385,7 +2462,7 @@ static void ImportRaceMenuPreset(NSString *path, NSString *name, NSString *diges
     NSMutableDictionary *package = [@{@"id":NSUUID.UUID.UUIDString, @"name":name.stringByDeletingPathExtension,
         @"archive":name, @"sha256":digest ?: @"", @"imported":@(NSDate.date.timeIntervalSince1970),
         @"files":@1, @"bytes":@(bytes)} mutableCopy];
-    PublishStaged(staging, package, targetProfileID);
+    PublishStaged(staging, package, targetProfileID, nil);
 }
 
 static int OpenEceProfileDirectory(NSString *directory) {
@@ -2500,7 +2577,7 @@ static void ImportFolder(NSString *folder, NSString *targetProfileID, NSDictiona
     package[@"dataPrefix"] = [NSString stringWithUTF8String:prefix];
     if (generatedFor) package[@"generatedFor"] = generatedFor;
     if (enbOnly) package[@"enbPresetOnly"] = @YES;
-    PublishStaged(staging, package, targetProfileID);
+    PublishStaged(staging, package, targetProfileID, nil);
 }
 
 static void ImportModList(NSString *path);
@@ -3420,6 +3497,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
     if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"SKModCell"];
     c.textLabel.text = nil; c.detailTextLabel.text = nil; c.imageView.image = nil;
     c.accessibilityIdentifier = nil;
+    c.accessibilityValue = nil;
     c.textLabel.numberOfLines = 1; c.detailTextLabel.numberOfLines = 1; c.textLabel.enabled = YES;
     c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     c.accessoryView = nil; c.accessoryType = UITableViewCellAccessoryNone;
@@ -3490,8 +3568,8 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
                 [lines addObject:[NSString stringWithFormat:T(@"Scripts inspected · Loose %u · BSA %u",
                     @"確認したスクリプト · 展開済み %u件 · BSA内 %u件"), report->checked - report->archived, report->archived]];
                 if (!report->count)
-                    [lines addObject:T(@"No static calls to StorageUtil, JsonUtil or PapyrusUtil found in the inspected scripts.",
-                                       @"確認したスクリプトにStorageUtil、JsonUtil、PapyrusUtilへの静的呼び出しは見つかりませんでした。")];
+                    [lines addObject:T(@"No static calls found to StorageUtil, JsonUtil, PapyrusUtil, ActorUtil, MiscUtil or ObjectUtil in the inspected scripts.",
+                                       @"確認したスクリプトにはStorageUtil、JsonUtil、PapyrusUtil、ActorUtil、MiscUtil、ObjectUtilへの静的呼び出しがありませんでした。")];
                 for (unsigned i = 0; i < report->count; ++i)
                     if (!strcmp(report->calls[i].script, "StorageUtil")) {
                         [lines addObject:T(@"StorageUtil supports selected calls for global values (None) and the player. Other NPCs and lists of game objects are unsupported.",
@@ -3806,35 +3884,93 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
 
 /* Report lines shown for a package, most serious first (the first line is
  * also shown in the MOD list). Warnings only; nothing is blocked. */
+#ifdef SKYRIM_IOS_ENB
+static UIBarButtonItem *EnbColorButton(NSString *packageId, NSString *profileId) {
+    NSString *root = [PackageDir(packageId) stringByAppendingPathComponent:@"EnbPreset"];
+    UIDeferredMenuElement *choices = [UIDeferredMenuElement uncachedElementWithProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSMutableArray<NSString *> *files = [NSMutableArray array];
+            NSDirectoryEnumerator *walk = [NSFileManager.defaultManager enumeratorAtPath:root];
+            for (NSString *relative in walk) {
+                if ([walk.fileAttributes[NSFileType] isEqual:NSFileTypeSymbolicLink]) { [walk skipDescendants]; continue; }
+                if (![relative.pathExtension.lowercaseString isEqual:@"png"]) continue;
+                unsigned edge;
+                if (skyrim_enb_read_lut(root.fileSystemRepresentation, relative.UTF8String, &edge, NULL))
+                    [files addObject:relative];
+            }
+            [files sortUsingSelector:@selector(localizedStandardCompare:)];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+                NSDictionary *saved = ProfileById(profileId)[@"enbColorLut"];
+                NSString *active = [saved isKindOfClass:NSDictionary.class] && [saved[@"package"] isEqual:packageId]
+                    ? saved[@"file"] : nil;
+                void (^choose)(NSString *) = ^(NSString *file) {
+                    NSMutableDictionary *profile = SelectedProfile();
+                    if (![profile[@"id"] isEqual:profileId]) return;
+                    id old = profile[@"enbColorLut"];
+                    if (file) profile[@"enbColorLut"] = @{@"package":packageId, @"file":file};
+                    else [profile removeObjectForKey:@"enbColorLut"];
+                    if (!SaveState()) {
+                        if (old) profile[@"enbColorLut"] = old; else [profile removeObjectForKey:@"enbColorLut"];
+                        Notice(T(@"Could not save this profile.", @"プロファイルを保存できませんでした。"));
+                        return;
+                    }
+                    Notice(T(@"Color selection saved. Enable the MOD and fully restart the app to apply.",
+                             @"色調の選択を保存しました。MODを有効にしてアプリを完全終了し、起動し直すと反映します。"));
+                };
+                if (active) {
+                    UIAction *clear = [UIAction actionWithTitle:T(@"Use display settings", @"画面の色調設定に戻す")
+                        image:nil identifier:nil handler:^(__unused UIAction *action) { choose(nil); }];
+                    [actions addObject:clear];
+                }
+                for (NSString *file in files) {
+                    UIAction *a = [UIAction actionWithTitle:file image:nil identifier:nil handler:^(__unused UIAction *action) { choose(file); }];
+                    a.state = [active isEqual:file] ? UIMenuElementStateOn : UIMenuElementStateOff;
+                    [actions addObject:a];
+                }
+                if (!files.count) {
+                    UIAction *empty = [UIAction actionWithTitle:T(@"No compatible horizontal RGB LUT PNG in this preset.",
+                        @"このプリセットには対応する横一列のRGB LUT PNGがありません。") image:nil identifier:nil handler:^(__unused UIAction *action) {}];
+                    empty.attributes = UIMenuElementAttributesDisabled;
+                    [actions addObject:empty];
+                }
+                completion(actions);
+            });
+        });
+    }];
+    return [[UIBarButtonItem alloc] initWithTitle:T(@"Color LUT", @"色調LUT") menu:[UIMenu menuWithChildren:@[choices]]];
+}
+#endif
+
 static NSArray<NSString *> *ReportLines(NSDictionary *package) {
-    if (IsEnbPresetPackage(package)) return @[T(
-        @"ENB presets are available for diagnostics. Rendering is unavailable.",
-        @"ENBプリセットは診断に使えます。ゲーム内描画は未対応です。")];
+    if (IsEnbPresetPackage(package)) return @[EnbPresetGuidance()];
     NSDictionary *r = package[@"report"], *o = package[@"optimized"];
-    if (![r isKindOfClass:NSDictionary.class]) return @[];
+    if (![r isKindOfClass:NSDictionary.class]) return IsMeshPackage(package) ? @[] :
+        @[T(@"No saved file check for this package.", @"このパッケージのファイル検査記録はありません。")];
     NSMutableArray *bad = [NSMutableArray array], *warn = [NSMutableArray array], *info = [NSMutableArray array];
     unsigned (^n)(NSString *) = ^unsigned(NSString *k) { return [r[k] unsignedIntValue]; };
-    if (n(@"sePlugins")) [bad addObject:[NSString stringWithFormat:T(@"⛔ %u Special Edition plugin(s): likely to crash", @"⛔ SE用のプラグイン %u個：落ちる可能性が高い"), n(@"sePlugins")]];
+    if (n(@"sePlugins")) [bad addObject:[NSString stringWithFormat:T(@"%u plugins have a Special Edition header. Use the Skyrim LE release.", @"SE形式のプラグインが%u件あります。Skyrim LE用を選んでください。"), n(@"sePlugins")]];
     if (n(@"esl")) [bad addObject:T(@"⛔ ESL files are not supported by the 2011 engine", @"⛔ ESLは2011年版のエンジンでは使えません")];
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
-    if (n(@"skseDlls")) [bad addObject:[NSString stringWithFormat:T(@"%u SKSE DLLs can be checked in this MOD's details",
+    if (n(@"skseDlls")) [warn addObject:[NSString stringWithFormat:T(@"%u SKSE DLLs can be checked in this MOD's details",
         @"このMODのSKSE用DLL %u個は詳細画面から診断できます"), n(@"skseDlls")]];
 #else
-    if (n(@"skseDlls")) [bad addObject:[NSString stringWithFormat:T(@"⛔ %u SKSE plugin DLL(s): cannot run on iPhone", @"⛔ SKSEプラグイン（DLL）%u個：iPhoneでは動きません"), n(@"skseDlls")]];
+    if (n(@"skseDlls")) [warn addObject:[NSString stringWithFormat:T(@"%u SKSE DLLs detected. This build cannot check their game functions.", @"SKSE DLLが%u件あります。このビルドではゲーム内の機能を検査できません。"), n(@"skseDlls")]];
 #endif
     if (n(@"seMeshes")) [warn addObject:[NSString stringWithFormat:T(@"⚠️ %u Special Edition mesh(es): may look broken or crash", @"⚠️ SE用のメッシュ %u個：表示崩れや落ちる可能性"), n(@"seMeshes")]];
     if (n(@"hkx64")) [warn addObject:[NSString stringWithFormat:T(@"⚠️ Incompatible 64-bit HKX detected (%u). Use Skyrim LE files.",
         @"⚠️ LE非対応の64ビットHKXが%u件あります。LE用のファイルを使ってください。"), n(@"hkx64")]];
-    if (n(@"skseScripts")) {
-        NSString *missing = [r[@"skseMissing"] length] ? [NSString stringWithFormat:T(@" (not available: %@)", @"（未対応：%@）"), r[@"skseMissing"]] : @"";
-        [warn addObject:[NSString stringWithFormat:T(@"⚠️ %u script(s) need SKSE%@", @"⚠️ SKSEが必要なスクリプト %u個%@"), n(@"skseScripts"), missing]];
-    }
-    if (n(@"mcm")) [warn addObject:T(@"⚠️ Uses the SkyUI MCM menu (needs SkyUI and SKSE)", @"⚠️ SkyUIのMCMメニューを使用（SkyUIとSKSEが必要）")];
+    if (n(@"skseScripts")) [warn addObject:[NSString stringWithFormat:T(@"%u scripts contain SKSE references. The file check cannot confirm which functions run.",
+        @"%u件のスクリプトにSKSEの記載があります。実際に使われる関数はファイル検査だけでは分かりません。"), n(@"skseScripts")]];
+    if (n(@"mcm")) [warn addObject:T(@"Scripts reference SkyUI's configuration menu. Check SkyUI and its support scripts in the active profile.", @"SkyUIの設定メニューを参照しています。使用するプロファイルでSkyUIと前提スクリプトを確認してください。")];
     if (n(@"foreignBsas") || n(@"foreignMeshes")) [warn addObject:T(@"⚠️ Files from another game version", @"⚠️ 別のゲーム用のファイルが含まれています")];
-    unsigned mb = n(@"textureMB");
-    if (mb >= 1024) [warn addObject:[NSString stringWithFormat:T(@"⚠️ Heavy: about %u MB of textures", @"⚠️ 重い：テクスチャ約%u MB"), mb]];
-    else if (mb >= 256) [info addObject:[NSString stringWithFormat:T(@"Medium: about %u MB of textures", @"やや重い：テクスチャ約%u MB"), mb]];
-    else if (n(@"textures")) [info addObject:[NSString stringWithFormat:T(@"Light: about %u MB of textures", @"軽い：テクスチャ約%u MB"), mb]];
+    if (n(@"seBsas") || n(@"dx10")) [warn addObject:T(@"Special Edition archives or DX10 textures remain after import. Check the LE download or conversion results.", @"取り込み後もSE用BSAまたはDX10テクスチャが残っています。LE用の配布物と変換結果を確認してください。")];
+    if (n(@"incomplete") || n(@"unknownTextures")) [warn addObject:T(@"File check incomplete. Some entries could not be read or identified.", @"一部のファイルは読み取りまたは形式の判定ができませんでした。")];
+    if (n(@"textures")) {
+        unsigned long long bytes=r[@"textureBytes"] ? [r[@"textureBytes"] unsignedLongLongValue] : ((unsigned long long)n(@"textureMB") << 20);
+        if (bytes) [info addObject:[NSString stringWithFormat:T(@"Loose texture data inspected: about %@. Actual memory use varies.", @"確認した展開済みテクスチャは約%@です。実際の使用メモリは場面によって変わります。"),
+            [NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleMemory]]];
+    }
     if ([o isKindOfClass:NSDictionary.class]) {
         unsigned changed = [o[@"trimmed"] unsignedIntValue] + [o[@"transcoded"] unsignedIntValue] + [o[@"reheadered"] unsignedIntValue];
         if (changed || [o[@"seArchives"] unsignedIntValue])
@@ -3844,7 +3980,9 @@ static NSArray<NSString *> *ReportLines(NSDictionary *package) {
             [warn addObject:[NSString stringWithFormat:T(@"⚠️ %u texture(s) could not be converted", @"⚠️ 変換できなかったテクスチャ %u個"),
                 [o[@"unsupported"] unsignedIntValue] + [o[@"failed"] unsignedIntValue]]];
     }
-    if (!bad.count && !warn.count) [info insertObject:T(@"✅ No problems found", @"✅ 問題は見つかりませんでした") atIndex:0];
+    if (!bad.count && !warn.count) [info insertObject:n(@"scanVersion") >= 2 ?
+        T(@"No known format issue found in the files checked.", @"検査したファイルに既知の形式の問題はありません。") :
+        T(@"Earlier file check recorded no format warning.", @"以前のファイル検査に形式の警告は記録されていません。") atIndex:0];
     [bad addObjectsFromArray:warn]; [bad addObjectsFromArray:info];
     return bad;
 }
@@ -4466,7 +4604,11 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
 #endif
     BOOL implemented = FeatureImplementedInApp(f);
     NSString *status = implemented ? T(@"Found by file name (version not checked).", @"ファイル名で検出しました（版は未確認）。")
-                                   : T(@"Found. Not supported on iPhone yet.", @"検出しました。iPhoneではまだ対応していません。");
+                                   : T(@"Detected in this profile. No switch for running this DLL in the game.", @"このプロファイルで検出しました。このDLLを本編で起動するスイッチはありません。");
+#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
+    if (f==SKYRIM_FEATURE_RACEMENU && RaceMenuSliderAvailable())
+        status=T(@"Open the package details to inspect compatible .jslot face presets. Only the listed face controls can be applied.", @"対応する.jslotの顔プリセットはパッケージ詳細で確認できます。反映できる項目はその画面に表示されます。");
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
     /* The opened guest must carry the hook groups the feature needs. */
     const uint32_t needed = skyrim_mod_hook_requirements(f);
@@ -4583,9 +4725,11 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
         SkyrimHdtXmlStatus status=found==1 ? skyrim_hdt_xml_mass_centers(bytes,size,&system,&centers) : HDT_XML_INVALID;
         free(bytes);
         NSMutableArray<NSString *> *details=[NSMutableArray array];
-        if (system.bindings_known) {
-            SkyrimHdtSkeleton skeletons[2];
+        SkyrimHdtSkeleton skeletons[2];
+        if (system.bindings_known)
             skyrim_hdt_inspect_skeletons(&system,paths,roots.count,firstIsOriginal,&centers,skeletons);
+        skyrim_hdt_log_inspection(found,status,&system,skeletons);
+        if (system.bindings_known) {
             for (unsigned sex=0;sex<2;++sex) {
                 SkyrimHdtSkeleton *record=&skeletons[sex];
                 NSString *title=sex ? T(@"Female skeleton", @"女性の骨格") : T(@"Male skeleton", @"男性の骨格");
@@ -4962,6 +5106,7 @@ static BOOL ModInboxArchive(NSURL *url) {
 @property(nonatomic, strong) NSDictionary<NSString *, NSDictionary *> *packages;
 @property(nonatomic, strong) NSDictionary<NSString *, NSString *> *summaries;   /* computed once per reload */
 @property(nonatomic) BOOL pickingGenerated;
+@property(nonatomic) BOOL showsOptimization;
 @property(nonatomic) BOOL openEceSetupOnAppearance;
 @end
 /* ---- mesh optimization (an app-generated package built from the player's own game files) ---------- */
@@ -5294,8 +5439,26 @@ static BOOL MeshHasWorkForAnotherProfile(NSDictionary *saved, NSString *profileI
         (MeshCanResume(saved) && ![saved[@"profile"] isEqual:profileID]);
 }
 
+static BOOL MeshEstimateMatches(NSArray<NSString *> *archives, NSData *generation) {
+    const char *paths[2];
+    SkyrimFileGeneration stamps[2];
+    if (!archives.count || archives.count > 2 || generation.length != archives.count * sizeof *stamps) return NO;
+    [generation getBytes:stamps length:generation.length];
+    for (NSUInteger i = 0; i < archives.count; ++i) paths[i] = archives[i].fileSystemRepresentation;
+    return skyrim_meshpack_sources_match(paths, archives.count, stamps);
+}
+
+static uint64_t MeshRequiredSpace(uint64_t estimate, int level) {
+    return (uint64_t)((level >= 2 ? 1.1 : 0.6) * (double)estimate) + (500ull << 20);
+}
+
+static NSString *MeshEstimateChanged(void) {
+    return T(@"The mesh archives changed. Choose the build again.", @"メッシュのアーカイブが変更されました。作成方法を選び直してください。");
+}
+
 /* Called by the main-thread confirmation, with an immutable target profile. */
-static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfileID) {
+static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfileID, NSString *confirmedInputs,
+                      NSData *estimatedGeneration, uint64_t estimate) {
     if (meshVerificationProfile || atomic_load(&meshPhase) == 1) return;
     NSDictionary *profile = ProfileById(targetProfileID);
     if (!profile) {
@@ -5320,6 +5483,12 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
         return;
     }
     NSString *buildKey = [NSString stringWithFormat:@"%@|%d|%d", inputs, level, merge ? 1 : 0];
+    NSString *reuse = resume ? nil : ReusableMeshPackage(inputs, level, merge);
+    if (![inputs isEqual:confirmedInputs] ||
+        (!resume && !reuse && (!estimate || !MeshEstimateMatches(archives, estimatedGeneration)))) {
+        skyrim_mobile_show_notice(MeshEstimateChanged());
+        return;
+    }
     NSString *previousStaging = MeshStagingPath(old);
     if (resume && (!MeshCanResume(old) || ![old[@"buildKey"] isEqual:buildKey])) {
         skyrim_mobile_show_notice(T(@"This mesh build cannot resume. Choose Standard or All to rebuild.",
@@ -5331,7 +5500,6 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
         return;
     }
     if (!resume) MeshSetState(nil);
-    NSString *reuse = resume ? nil : ReusableMeshPackage(inputs, level, merge);
     if (reuse) {
         NSSet<NSString *> *retired = MeshProfilePackageIDs(profile);
         if (!MeshCommitProfiles(retired, reuse, targetProfileID)) {
@@ -5363,13 +5531,11 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
                 return;
             }
         } else {
-            const char **paths = calloc(archives.count, sizeof *paths);
-            if (!paths) { MeshFail(T(@"Not enough memory.", @"メモリが足りません。")); return; }
-            for (NSUInteger i = 0; i < archives.count; ++i) paths[i] = archives[i].fileSystemRepresentation;
-            uint64_t estimate = skyrim_meshpack_estimate(paths, archives.count);
-            free(paths);
-            if (!estimate) { MeshFail(T(@"The game's mesh archives could not be read.", @"ゲームのメッシュ用アーカイブを読めませんでした。")); return; }
-            uint64_t need = (uint64_t)((level >= 2 ? 1.1 : 0.6) * (double)estimate) + (500ull << 20);
+            if (!MeshEstimateMatches(archives, estimatedGeneration)) {
+                MeshFail(MeshEstimateChanged());
+                return;
+            }
+            uint64_t need = MeshRequiredSpace(estimate, level);
             NSNumber *capacity = AvailableVolumeCapacity();
             if (!capacity) {
                 MeshFail(T(@"Could not check the free space for this MOD.", @"このMODの追加に必要な空き容量を確認できませんでした。"));
@@ -5463,7 +5629,8 @@ static void MeshStart(int level, BOOL merge, BOOL resume, NSString *targetProfil
                 MeshFail(T(@"Could not verify the original mesh archives.", @"元のメッシュ用アーカイブを確認できませんでした。"));
                 return;
             }
-            if (!profile || ![currentInputs isEqual:inputs]) {
+            if (!profile || ![currentInputs isEqual:inputs] ||
+                (estimatedGeneration && !MeshEstimateMatches(archives, estimatedGeneration))) {
                 MeshReportSources("publish", nowData, nowBase, nowUpdate, updateStatus);
                 MeshFail(T(@"The mesh build is out of date. Rebuild it for this profile.",
                            @"メッシュの作成元が変わりました。このプロファイル用に作り直してください。"));
@@ -5597,7 +5764,8 @@ static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) {
     return notice;
 }
 
-enum { HubProfile, HubMods, HubAdd, HubTools, HubOptimize, HubMesh, HubSafety, HubShare, HubCount };
+enum { HubProfile, HubAdd, HubMods, HubTools, HubCompatibility, HubFileOptions,
+       HubOptimize, HubMesh, HubSafety, HubShare, HubCount };
 enum {
     HubOrderRow, HubConflictRow, HubSavesRow,
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
@@ -5765,10 +5933,6 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
     [super viewWillAppear:animated];
     SKRefreshUILanguage();
     [self updateReorderTitle];
-    /* The game keeps drawing on the main thread behind this screen; pause it
-     * while any MOD screen is open so scrolling stays smooth. Released when the
-     * settings root appears again (see mobile_ui.m). */
-    skyrim_mobile_menu_pause(SKYRIM_MENU_PAUSE_MODS, 1);
     [self reload];
 }
 - (void)toggleReorder {
@@ -5791,21 +5955,25 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 #endif
     case HubMods: return self.rows.count ? (NSInteger)self.rows.count : 1;
     case HubAdd: return 5;
-    case HubTools: return HubToolCount;
-    case HubOptimize: return 2;
-    case HubMesh: return 2;
+    case HubTools: return HubSavesRow + 1;
+    case HubCompatibility: return HubToolCount - (HubSavesRow + 1);
+    case HubOptimize: case HubMesh: return self.showsOptimization ? 2 : 0;
     case HubShare: return 2;
     default: return 1;
     }
 }
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s {
     (void)t;
-    return @[T(@"Profile", @"プロファイル"), T(@"MODs — lower ones win", @"MOD — 下にあるほど優先"), T(@"Add", @"追加"),
-             T(@"Details", @"詳細"), T(@"Automatic optimization", @"自動最適化"), T(@"Mesh optimization (same picture)", @"メッシュの最適化（画質はそのまま）"),
+    if ((s==HubOptimize || s==HubMesh) && !self.showsOptimization) return nil;
+    if (s==HubCompatibility && HubToolCount==HubSavesRow+1) return nil;
+    return @[T(@"Profile", @"プロファイル"), T(@"Add", @"追加"), T(@"MODs — lower ones win", @"MOD — 下にあるほど優先"),
+             T(@"Load order & saves", @"読み込み順とセーブ"), T(@"Compatibility & trials", @"互換性と試験機能"), @"",
+             T(@"Automatic optimization", @"自動最適化"), T(@"Mesh optimization (same picture)", @"メッシュの最適化（画質はそのまま）"),
              T(@"Safety", @"安全"), T(@"Share", @"共有")][s];
 }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
     (void)t;
+    if ((s==HubOptimize || s==HubMesh) && !self.showsOptimization) return nil;
     if (s == HubProfile && ![SelectedProfile()[@"id"] isEqual:activeProfile])
         return T(@"This profile is used from the next launch. The plugin order is shown for the running profile.", @"このプロファイルは次回起動から使われます。プラグインの並びは現在使用中のプロファイルのものです。");
     if (s == HubMods) return T(@"Changes apply after a full restart. MOD files are kept inside the app; the original game files are not changed. Only MODs for Skyrim 2011 / Legendary Edition work.",
@@ -5822,8 +5990,18 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p {
     UITableViewCell *c = ReusableCell(t);
-    c.textLabel.numberOfLines = 2; c.detailTextLabel.numberOfLines = 3;
+    c.textLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    c.detailTextLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    c.textLabel.adjustsFontForContentSizeCategory=YES; c.detailTextLabel.adjustsFontForContentSizeCategory=YES;
+    c.textLabel.numberOfLines = 0; c.detailTextLabel.numberOfLines = 0;
     switch (p.section) {
+    case HubFileOptions:
+        c.textLabel.text=T(@"Texture & mesh optimization", @"テクスチャとメッシュの最適化");
+        c.detailTextLabel.text=T(@"Choose how new textures are imported and build optimized meshes for this profile.", @"追加時のテクスチャ設定と、このプロファイルで使う最適化メッシュの作成");
+        c.accessibilityIdentifier=@"mod-optimization-options";
+        c.accessibilityValue=self.showsOptimization ? T(@"Expanded", @"展開中") : T(@"Collapsed", @"折りたたみ");
+        c.imageView.image=[UIImage systemImageNamed:self.showsOptimization ? @"chevron.up" : @"chevron.down"];
+        break;
     case HubProfile: {
         if (p.row==1) {
             c.textLabel.text=T(@"Set up Enhanced Character Edit", @"Enhanced Character Editの初期設定");
@@ -5860,6 +6038,9 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         }
         break;
     }
+    case HubCompatibility:
+        p=[NSIndexPath indexPathForRow:p.row+HubSavesRow+1 inSection:HubTools];
+        /* fall through */
     case HubTools:
 #ifdef SKYRIM_IOS_SKYUI_DENSITY
         if (p.row == HubSkyUIDensityRow) {
@@ -5935,6 +6116,9 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         }
 #endif
         c.textLabel.text = @[T(@"Plugin order", @"プラグインの並び"), T(@"Conflicts", @"競合"), T(@"Save check", @"セーブの確認")][p.row];
+        c.detailTextLabel.text = @[T(@"Enable ESP/ESM files and check for missing masters.", @"ESP・ESMの有効化と、不足している必須ファイルの確認"),
+            T(@"See which MOD supplies each conflicting file.", @"同じファイルがあるとき、どのMODが使われるかを確認"),
+            T(@"Compare a save’s plugin list with the running game.", @"セーブが使用するプラグインと今回の起動内容を比較")][p.row];
         c.imageView.image = [UIImage systemImageNamed:@[@"list.number", @"arrow.triangle.merge", @"checkmark.shield"][p.row]];
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         break;
@@ -6114,33 +6298,67 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
     NSDictionary *saved = resume ? MeshState() : nil;
     BOOL merge = level >= 2 && (resume ? [saved[@"merge"] boolValue] : MeshMergeForProfile(ProfileById(targetProfileID)));
     NSArray<NSString *> *archives;
-    NSString *inputs = MeshInputs(&archives, NULL, NULL, NULL);
-    NSString *reused = resume || !inputs ? nil : ReusableMeshPackage(inputs, level, merge);
+    enum MeshArchiveStatus dataStatus, baseStatus, updateStatus;
+    NSString *inputs = MeshInputs(&archives, &dataStatus, &baseStatus, &updateStatus);
+    if (!inputs) {
+        MeshReportSources("build", dataStatus, baseStatus, updateStatus, MeshArchiveUnchecked);
+        skyrim_mobile_show_notice(dataStatus == MeshArchiveMissing || baseStatus == MeshArchiveMissing
+            ? T(@"The game's mesh archive (Skyrim - Meshes.bsa) was not found.", @"ゲームのメッシュ用アーカイブ（Skyrim - Meshes.bsa）が見つかりません。")
+            : T(@"The game's mesh archives could not be read.", @"ゲームのメッシュ用アーカイブを読めませんでした。"));
+        return;
+    }
+    NSString *reused = resume ? nil : ReusableMeshPackage(inputs, level, merge);
+    __block uint64_t estimate = 0;
+    __block NSData *estimatedGeneration = nil;
     NSString *message;
     if (reused) {
         message = T(@"A matching copy is ready to use in this profile.", @"同じ設定で作成済みのコピーをこのプロファイルで使えます。");
     } else if (resume) {
         message = T(@"Keep the app open and the screen on while the mesh build resumes.", @"再開した処理が終わるまで、アプリを開いて画面を点けたままにしてください。");
     } else {
-        const char **paths = calloc(archives.count ? archives.count : 1, sizeof *paths);
-        if (!paths) { skyrim_mobile_show_notice(T(@"Not enough memory.", @"メモリが足りません。")); return; }
-        for (NSUInteger i = 0; i < archives.count; ++i) paths[i] = [archives[i] fileSystemRepresentation];
-        uint64_t estimate = archives.count ? skyrim_meshpack_estimate(paths, archives.count) : 0;
-        free(paths);
-        long long need = (long long)((level >= 2 ? 1.1 : 0.6) * (double)estimate) + (500ll << 20);
-        message = [NSString stringWithFormat:T(@"This reads your game's meshes and writes an optimized copy inside the app (about %@ of space, a few minutes). Keep the app open and the screen on. Your original files are not changed. It applies after you fully close and reopen the app.",
-            @"お使いのゲームのメッシュを読み、アプリの中に最適化したコピーを作ります（空き容量 約%@、数分）。アプリを開いたまま、画面を点けたままにしてください。元のファイルは変更しません。アプリを完全終了して開き直すと反映されます。"),
-            [NSByteCountFormatter stringFromByteCount:need countStyle:NSByteCountFormatterCountStyleFile]];
+        message = T(@"Checking the space required for these meshes…", @"必要な空き容量を計算中…");
     }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:resume ? T(@"Continue", @"続きから再開") : (level >= 2 ? T(@"Build \"All\"", @"「すべて」を作成") : T(@"Build \"Standard\"", @"「標準」を作成"))
         message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:T(@"Cancel", @"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:T(@"Start", @"開始") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    UIAlertAction *start = [UIAlertAction actionWithTitle:T(@"Start", @"開始") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         (void)a;
         MeshObserveLifecycle();
-        MeshStart(level, merge, resume, targetProfileID);
-    }]];
+        MeshStart(level, merge, resume, targetProfileID, inputs, estimatedGeneration, estimate);
+    }];
+    start.enabled = reused != nil || resume;
+    [alert addAction:start];
     [self presentViewController:alert animated:YES completion:nil];
+    if (start.enabled) return;
+    __weak UIAlertController *weakAlert = alert;
+    dispatch_async(MeshQueue(), ^{
+        /* MeshInputs emits the base archive, optionally followed by Update.bsa. */
+        const char *paths[2];
+        SkyrimFileGeneration stamps[2];
+        uint64_t bytes = 0;
+        int error = EINVAL;
+        if (archives.count && archives.count <= 2) {
+            for (NSUInteger i = 0; i < archives.count; ++i) paths[i] = archives[i].fileSystemRepresentation;
+            error = skyrim_meshpack_estimate_checked(paths, archives.count, stamps, &bytes);
+        }
+        NSData *generation = error ? nil : [NSData dataWithBytes:stamps length:archives.count * sizeof *stamps];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *visible = weakAlert;
+            if (!visible || visible.isBeingDismissed) return;
+            if (error) {
+                visible.message = error == EAGAIN ? MeshEstimateChanged() :
+                    T(@"The game's mesh archives could not be read.", @"ゲームのメッシュ用アーカイブを読めませんでした。");
+                return;
+            }
+            estimate = bytes;
+            estimatedGeneration = generation;
+            NSString *space = [NSByteCountFormatter stringFromByteCount:(long long)MeshRequiredSpace(bytes, level)
+                                                             countStyle:NSByteCountFormatterCountStyleFile];
+            visible.message = [NSString stringWithFormat:T(@"This reads your game's meshes and writes an optimized copy inside the app (about %@ of space, a few minutes). Keep the app open and the screen on. Your original files are not changed. It applies after you fully close and reopen the app.",
+                @"お使いのゲームのメッシュを読み、アプリの中に最適化したコピーを作ります（空き容量 約%@、数分）。アプリを開いたまま、画面を点けたままにしてください。元のファイルは変更しません。アプリを完全終了して開き直すと反映されます。"), space];
+            start.enabled = YES;
+        });
+    });
 }
 - (void)chooseMesh:(NSIndexPath *)p {
     if (meshVerificationProfile) {
@@ -6380,6 +6598,10 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p {
     [t deselectRowAtIndexPath:p animated:YES];
     switch (p.section) {
+    case HubFileOptions:
+        self.showsOptimization=!self.showsOptimization;
+        [t reloadData];
+        break;
     case HubProfile:
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
         if (p.row==1) { [self openEceSetup]; break; }
@@ -6408,6 +6630,11 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
             }
 #endif
         detail.lines = lines; detail.title = pkg[@"name"];
+        if ([pkg[@"plugins"] count]) detail.footer=T(@"The file check describes this package. Open Plugin order to see which plugins loaded and which masters are missing.", @"ファイル検査はこのパッケージが対象です。実際に読み込まれたプラグインと不足している必須ファイルは「プラグインの並び」で確認できます。");
+#ifdef SKYRIM_IOS_ENB
+        if (IsEnbPresetPackage(pkg) && ValidId(pkg[@"id"]))
+            detail.navigationItem.rightBarButtonItem = EnbColorButton(pkg[@"id"], SelectedProfile()[@"id"]);
+#endif
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
         if (ValidId(pkg[@"id"]) && !IsEnbPresetPackage(pkg)) detail.callsPackage = pkg[@"id"];
 #endif
@@ -6453,6 +6680,9 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
             initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
         else Notice(T(@"Could not create MOD Inbox.", @"MOD Inboxを作成できませんでした。"));
         break;
+    case HubCompatibility:
+        p=[NSIndexPath indexPathForRow:p.row+HubSavesRow+1 inSection:HubTools];
+        /* fall through */
     case HubTools:
 #ifdef SKYRIM_IOS_SKYUI_DENSITY
         if (p.row == HubSkyUIDensityRow) { [self chooseSkyUIDensity]; break; }

@@ -1,9 +1,57 @@
 /* Command driver for tests/test_mod_optimize.py; authored files only. */
 #include "mod_analyze.h"
+#include "mod_archive.h"
+#include "mod_file_generation.h"
 #include "mod_optimize.h"
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+#ifdef TEST_TEXTURE_READS
+static size_t payload_read, header_read;
+static int count_reads, fail_payload, alter_during_header;
+ssize_t __real_read(int, void *, size_t);
+ssize_t __real_pread(int, void *, size_t, off_t);
+ssize_t __wrap_read(int fd, void *buffer, size_t length) {
+    if (count_reads && fail_payload) { errno = EIO; return -1; }
+    ssize_t n = __real_read(fd, buffer, length);
+    if (count_reads && n > 0) payload_read += (size_t)n;
+    return n;
+}
+ssize_t __wrap_pread(int fd, void *buffer, size_t length, off_t offset) {
+    ssize_t n = __real_pread(fd, buffer, length, offset);
+    if (count_reads && n > 0) header_read += (size_t)n;
+    if (count_reads && alter_during_header) {
+        alter_during_header = 0;
+        assert(!fchmod(fd, 0400));
+    }
+    return n;
+}
+#ifdef __GLIBC__
+/* GCC can emit fortified variants under ASan. Keep the bounds check and
+ * count the same calls as an unfortified build. */
+ssize_t __real___read_chk(int, void *, size_t, size_t);
+ssize_t __real___pread_chk(int, void *, size_t, off_t, size_t);
+ssize_t __wrap___read_chk(int fd, void *buffer, size_t length, size_t capacity) {
+    return length > capacity ? __real___read_chk(fd, buffer, length, capacity) : __wrap_read(fd, buffer, length);
+}
+ssize_t __wrap___pread_chk(int fd, void *buffer, size_t length, off_t offset, size_t capacity) {
+    return length > capacity ? __real___pread_chk(fd, buffer, length, offset, capacity) : __wrap_pread(fd, buffer, length, offset);
+}
+#endif
+#endif
+
+static unsigned observed;
+static void record_extraction(const char *relative, int fd, void *context) {
+    struct stat st;
+    assert(!strcmp(relative, "input.dds") && !fstat(fd, &st));
+    *(SkyrimFileGeneration *)context = skyrim_file_generation(&st);
+    ++observed;
+}
 
 static unsigned char *slurp(const char *path, size_t *length) {
     FILE *file = fopen(path, "rb");
@@ -24,6 +72,30 @@ static unsigned char *slurp(const char *path, size_t *length) {
 }
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
+    if (!strcmp(argv[1], "stage-zip") && argc == 7) {
+        SkyrimZip zip;
+        SkyrimFileGeneration verified;
+        assert(!skyrim_zip_open(argv[2], &zip) && zip.count == 1);
+        int error = skyrim_zip_extract_observed(&zip, 0, argv[3], "input.dds", record_extraction, &verified);
+        skyrim_zip_close(&zip);
+        if (error) { printf("archive error %d observed %u\n", error, observed); return 0; }
+        assert(observed == 1);
+        char path[4096];
+        assert((size_t)snprintf(path, sizeof path, "%s/input.dds", argv[3]) < sizeof path);
+        if (!strcmp(argv[4], "changed")) assert(!chmod(path, 0400));
+#ifdef TEST_TEXTURE_READS
+        count_reads = 1;
+        fail_payload = atoi(argv[6]);
+        alter_during_header = !strcmp(argv[4], "during");
+#endif
+        int result = skyrim_texture_optimize_staged(path, (unsigned)atoi(argv[5]),
+                    strcmp(argv[4], "unverified") ? &verified : NULL);
+        printf("action %d\n", result);
+#ifdef TEST_TEXTURE_READS
+        printf("payload %zu header %zu\n", payload_read, header_read);
+#endif
+        return 0;
+    }
     if (!strcmp(argv[1], "convert") && argc == 5) {
         size_t n, on = 0; int action;
         unsigned char *b = slurp(argv[2], &n);
@@ -64,10 +136,10 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "analyze")) {
         SkyrimModReport r;
         skyrim_mod_analyze(argv[2], &r);
-        printf("plugins %u se %u esl %u bsas %u se_bsas %u textures %u dx10 %u bc7 %u 4k %u nomips %u max %u meshes %u se_meshes %u scripts %u skse %u mcm %u dlls %u bytes %llu\nmissing [%s]\n",
+        printf("plugins %u se %u esl %u bsas %u se_bsas %u textures %u dx10 %u bc7 %u 4k %u nomips %u max %u meshes %u se_meshes %u scripts %u skse %u mcm %u dlls %u bytes %llu\nincomplete %u\n",
                r.plugins, r.se_plugins, r.esl, r.bsas, r.se_bsas, r.textures, r.dx10_textures, r.bc7_textures, r.textures_4k,
                r.textures_no_mips, r.max_texture, r.meshes, r.se_meshes, r.scripts, r.skse_scripts, r.mcm_scripts, r.skse_dlls,
-               (unsigned long long)r.texture_bytes, r.skse_missing);
+               (unsigned long long)r.texture_bytes, r.incomplete);
         printf("hkx64 %u\n", r.hkx_64bit);
         return 0;
     }

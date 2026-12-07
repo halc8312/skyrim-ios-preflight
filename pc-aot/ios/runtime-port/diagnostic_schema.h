@@ -130,7 +130,7 @@ typedef enum SkyrimDiagnosticSettingKey {
     X("IOS_PAPYRUSUTIL", "^IOS_PAPYRUSUTIL schema=1 published=[0-9]{1,3} calls=[0-9]{1,20} refused_stale=[0-9]{1,20} commits=[0-9]{1,20} discards=[0-9]{1,20} errors=[0-9]{1,20}$") \
     X("IOS_PAPYRUSUTIL_OPEN", "^IOS_PAPYRUSUTIL_OPEN (acquisition=-?[0-9]{1,5}|status=[0-9]{1,2})$") \
     X("IOS_CLASSIC_LANTERN", "^IOS_CLASSIC_LANTERN schema=1 phase=[0-3] accepted=[01]$") \
-    X("IOS_ENB_LAUNCH", "^IOS_ENB_LAUNCH schema=1 status=[0-3] rendering=0$") \
+    X("IOS_ENB_LAUNCH", "^IOS_ENB_LAUNCH (?:schema=1 status=[0-3] rendering=0|schema=2 status=[0-3] fx=0 lut=[0-2])$") \
     X("IOS_ENB", "^IOS_ENB schema=1 ini=[01] native_dll=[01] files=[0-9]{1,2} usable=[0-9]{1,2} passes=[0-9]{1,4} unsupported_names=[0-9]{1,4} quality=[0-3]$") \
     X("IOS_FUZ", "^IOS_FUZ schema=1 enabled=[01] substituted=[0-9]{1,20} kept=[0-9]{1,20} missing=[0-9]{1,20} errors=[0-9]{1,20}$") \
     X("IOS_CAMERA_STATE", "^IOS_CAMERA_STATE slot=(?:[0-9]|1[0-2])$") \
@@ -139,6 +139,8 @@ typedef enum SkyrimDiagnosticSettingKey {
     X("IOS_ECE_TRI", "^IOS_ECE_TRI schema=1 (?:source=0 parsed=0|source=[0-2] parsed=1)$") \
     X("IOS_ECE_ARGONIAN", "^IOS_ECE_ARGONIAN schema=1 stream=(?:none|loose|archive|other) entry=[01]$") \
     X("IOS_ECE_ARGONIAN_MEMBER", "^IOS_ECE_ARGONIAN_MEMBER schema=1 layout=(?:unknown|different|matches)$") \
+    X("IOS_HDT_XML", "^IOS_HDT_XML schema=1 result=(?:absent|unreadable|invalid|unrecognized|unbound|bound)$") \
+    X("IOS_HDT_REST", "^IOS_HDT_REST schema=1 sex=(?:male|female) (?:(?:source=(?:unresolved|loose|original_bsa) pose=unreadable matched_bones=0 matched_pairs=0)|(?:source=(?:loose|original_bsa) pose=unconfirmed matched_bones=(?:[0-9]|[1-5][0-9]|6[0-4]) matched_pairs=(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))|(?:source=(?:loose|original_bsa) pose=calculated matched_bones=8 matched_pairs=4))$") \
     X("IOS_ECE_CACHE", "^IOS_ECE_CACHE schema=1 verified=[01]$") \
     X("IOS_ECE_LAYOUT", "^IOS_ECE_LAYOUT schema=1 complete=[01]$") \
     X("IOS_ECE_EDIT", "^IOS_ECE_EDIT schema=1 status=(?:[6-9]|1[0-4])$") \

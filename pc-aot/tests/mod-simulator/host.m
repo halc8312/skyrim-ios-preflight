@@ -13,6 +13,19 @@
 #include "mobile_ui.h"
 #include "mod_loading_menu_host.h"
 #include "mod_manager.h"
+#ifdef SKYRIM_IOS_ENB
+#include "enb_color_lut.h"
+static unsigned fixtureEnbLut;
+bool skyrim_dxvk_configure_lut(unsigned edge, const uint8_t *rgba) {
+    if (edge != 2 || !rgba) return false;
+    for (unsigned g=0; g<2; ++g) for (unsigned b=0; b<2; ++b) for (unsigned r=0; r<2; ++r) {
+        const uint8_t *p = rgba+4*(g*4+b*2+r);
+        if (p[0]!=r*255 || p[1]!=g*255 || p[2]!=b*255 || p[3]!=255) return false;
+    }
+    fixtureEnbLut = edge;
+    return true;
+}
+#endif
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 #include "PcGuestModHooksABI.h"
 #include "ece_nose_edit.h"
@@ -54,6 +67,7 @@ SkyrimTouchMenu skyrim_loading_menu_touch_state(void) {
 @interface SKOverlay : UIView
 @property(nonatomic, readonly) UITouch *lookFinger;
 - (void)updateControllerOverlay;
+- (void)becomeActive:(NSNotification *)note;
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 @property(nonatomic, readonly) UIButton *appearanceButton;
 - (void)updateAppearanceEntry;
@@ -630,6 +644,10 @@ static UIViewController *sculptEditorFixture(void) {
     if (!view || !skyrim_mobile_prepare_mods(view.fileSystemRepresentation)) {
         [NSException raise:NSInternalInconsistencyException format:@"Simulator MOD startup failed"];
     }
+#ifdef SKYRIM_IOS_ENB
+    if (inspectEnb && fixtureEnbLut != 2)
+        [NSException raise:NSInternalInconsistencyException format:@"Selected preset LUT failed to reach the renderer"];
+#endif
 #if defined(SKYRIM_IOS_CLASSIC_SKSE) && defined(SKYRIM_IOS_SKSE_DLL_PROBE)
     // These authored profiles have not enabled the Classic trial. The
     // acquisition gate must refuse before preparing a private settings store.
@@ -666,6 +684,21 @@ static UIViewController *sculptEditorFixture(void) {
             [NSException raise:NSInternalInconsistencyException format:@"Could not stage legacy conflict owners: %@", error];
     }
 
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"-TestSettingsLifecycle"]) {
+        self.window=[[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+        UIViewController *game=[UIViewController new];
+        self.window.rootViewController=game;
+        SKOverlay *pad=[[SKOverlay alloc] initWithFrame:game.view.bounds];
+        pad.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        [NSNotificationCenter.defaultCenter removeObserver:pad];
+        // No GPU or background-cache worker in this host. Exercise the real
+        // foreground observer, including activation while the modal is open.
+        [NSNotificationCenter.defaultCenter addObserver:pad selector:@selector(becomeActive:)
+             name:UIApplicationDidBecomeActiveNotification object:nil];
+        [game.view addSubview:pad];
+        [self.window makeKeyAndVisible];
+        return;
+    }
     // A HUD and a guest render loop are outside this target. Start directly
     // on the shipping Settings table, whose real selection opens the MOD hub.
     UITableViewController *settings = [[NSClassFromString(@"SKSettings") alloc] initWithStyle:UITableViewStyleInsetGrouped];
@@ -723,27 +756,6 @@ static UIViewController *sculptEditorFixture(void) {
     if (![first isKindOfClass:NSClassFromString(@"SKSettings")]) return;
     UITableViewController *settings=(UITableViewController *)first;
     if (settings.viewIfLoaded.window && ![settings.tableView.accessibilityIdentifier isEqual:@"mod-translation-bridge-checked"]) {
-        // Position the real Settings table once for focused tests. The
-        // test still taps the row and checks the resulting navigation.
-        NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
-        NSString *prefix = [arguments containsObject:@"-InspectBundledECE"] ? @"Language /" : nil;
-#ifdef SKYRIM_IOS_ENB
-        if ([arguments containsObject:@"-StartAtEnbModSection"]) prefix = @"MOD ";
-        if ([arguments containsObject:@"-StartAtDisplayGrade"]) prefix = @"Graphics ";
-#endif
-        if (prefix) {
-            UITableView *table = settings.tableView;
-            [table layoutIfNeeded];
-            for (NSInteger section = 0; section < table.numberOfSections; ++section) {
-                if ([[settings tableView:table titleForHeaderInSection:section] hasPrefix:prefix] &&
-                    [table numberOfRowsInSection:section] > 0) {
-                    NSInteger row = [arguments containsObject:@"-StartAtDisplayGrade"] ? [table numberOfRowsInSection:section] - 1 : 0;
-                    [table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:section]
-                                 atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
-                    break;
-                }
-            }
-        }
         checkTranslationBridge(settings);
     }
 }

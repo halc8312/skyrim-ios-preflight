@@ -88,6 +88,15 @@ int main(int argc, char **argv) {
         alias.symlink_to(data, target_is_directory=True)
         self.assertEqual(self.scan(alias), ("0 0 1", []))
 
+    def test_new_classes_distinguish_native_from_unresolved_calls_across_sources(self):
+        (self.scripts / "ActorUtil.pex").write_bytes(call("ActorUtil", "AddPackageOverride"))
+        write_bsa(self.root / "Utils.bsa", {
+            "Scripts/MiscUtil.pex": call("MiscUtil", "PrintConsole"),
+            "Scripts/Consumer.pex": call("ObjectUtil", "GetPosition"),
+        })
+        self.assertEqual(self.scan(), ("3 0 0", ["actorutil.addpackageoverride 2 0 1", "archived 2",
+                                                  "miscutil.printconsole 2 0 1", "objectutil.getposition 2 0 0"]))
+
     def test_missing_provider_or_wrapper_never_implies_native_failure(self):
         (self.scripts / "a.PEX").write_bytes(call("StorageUtil", "TestMatch"))
         (self.scripts / "dup.pex").write_bytes(call("STORAGEUTIL", "TESTMATCH"))

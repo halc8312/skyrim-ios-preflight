@@ -20,6 +20,10 @@ extern "C" {
 enum { SKYRIM_TEX_KEPT, SKYRIM_TEX_TRIMMED, SKYRIM_TEX_REHEADERED, SKYRIM_TEX_TRANSCODED,
        SKYRIM_TEX_UNSUPPORTED, SKYRIM_TEX_ERROR };
 int skyrim_texture_optimize(const char *path, unsigned max_size);
+struct SkyrimFileGeneration;
+/* Only an identity observed on a completely extracted file enables the
+ * header-only path. A missing or changed observation uses the full reader. */
+int skyrim_texture_optimize_staged(const char *path, unsigned max_size, const struct SkyrimFileGeneration *verified);
 /* In-memory form for tests: returns a malloc'd new DDS or NULL when kept. */
 unsigned char *skyrim_texture_convert(const unsigned char *dds, size_t length, unsigned max_size,
                                       size_t *out_length, int *action);

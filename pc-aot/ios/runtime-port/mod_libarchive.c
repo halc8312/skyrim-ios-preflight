@@ -92,6 +92,12 @@ void skyrim_archive_list_free(SkyrimArchiveList *list) {
 
 int skyrim_archive_extract(const char *path, const char *prefix, SkyrimArchiveSelection selection, const char *dest_root,
                            size_t *files_out, uint64_t *bytes_out) {
+    return skyrim_archive_extract_observed(path, prefix, selection, dest_root, files_out, bytes_out, NULL, NULL);
+}
+
+int skyrim_archive_extract_observed(const char *path, const char *prefix, SkyrimArchiveSelection selection,
+                                    const char *dest_root, size_t *files_out, uint64_t *bytes_out,
+                                    SkyrimArchiveObservedFile observe, void *context) {
     *files_out = 0; *bytes_out = 0;
     struct archive *a = open_reader(path);
     if (!a) return SKYRIM_ZIP_NOT_ZIP;
@@ -113,12 +119,16 @@ int skyrim_archive_extract(const char *path, const char *prefix, SkyrimArchiveSe
         int fd = open(out, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
         if (fd < 0) { status = SKYRIM_ZIP_WRITE; break; }
         la_ssize_t n;
+        uint64_t start = *bytes_out;
         while ((n = archive_read_data(a, buf, 1 << 18)) > 0) {
             if (write(fd, buf, (size_t)n) != n) { status = SKYRIM_ZIP_WRITE; break; }
             *bytes_out += (uint64_t)n;
             if (*bytes_out > SKYRIM_ZIP_MAX_TOTAL) { status = SKYRIM_ZIP_TOO_LARGE; break; }
         }
         if (n < 0 && status == SKYRIM_ZIP_OK) status = SKYRIM_ZIP_CORRUPT;
+        if (status == SKYRIM_ZIP_OK && observe && archive_entry_size_is_set(e) &&
+            archive_entry_size(e) >= 0 && *bytes_out - start == (uint64_t)archive_entry_size(e))
+            observe(rel, fd, context);
         if (close(fd) && status == SKYRIM_ZIP_OK) status = SKYRIM_ZIP_WRITE;
         if (status != SKYRIM_ZIP_OK) { unlink(out); break; }
         ++*files_out;

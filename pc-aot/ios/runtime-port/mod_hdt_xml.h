@@ -64,3 +64,8 @@ typedef struct {
 void skyrim_hdt_inspect_skeletons(const SkyrimHdtSystem *system, const char *const *roots,
                                   size_t count, bool first_is_original, const SkyrimHdtMassCenters *centers,
                                   SkyrimHdtSkeleton result[2]);
+
+/* Emit only the outcome of the requested file inspection. No game-world state,
+ * bone names, coordinates, paths or profile identifiers are included. */
+void skyrim_hdt_log_inspection(int found, SkyrimHdtXmlStatus status, const SkyrimHdtSystem *system,
+                               const SkyrimHdtSkeleton result[2]);

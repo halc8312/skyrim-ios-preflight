@@ -81,6 +81,7 @@ if(SKYRIM_IOS_ENB)
   # The generator publishes the complete directory by rename. Hash inputs so
   # both CMake configure passes can reuse it and edits get a fresh directory.
   set(_grade_inputs "${_grade_src}/prepare.py" "${_grade_src}/warm_grade.glsl"
+                    "${_grade_src}/preset_lut.glsl" "${_grade_src}/preset_lut.inc"
                     "${_dxvk}/src/dxvk/dxvk_swapchain_blitter.cpp" "${_glslang}" "${_spirv_val}")
   set(_grade_hashes "")
   foreach(_input IN LISTS _grade_inputs)

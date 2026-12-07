@@ -16,11 +16,12 @@ def tool(directory, name):
     raise FileNotFoundError(f"{directory} does not contain {name}")
 
 
-def verify(compiled, cross, metal_tools, output):
+def verify(compiled, cross, metal_tools, output, preset_lut=False):
     compiled, output = compiled.resolve(), output.resolve()
     if output.exists() or output.is_relative_to(compiled):
         raise ValueError("Choose a new directory separate from the generated shader files")
-    inputs = [compiled / (shader + ".spv") for shader in SHADERS]
+    shaders = tuple("lut_" + shader for shader in SHADERS) if preset_lut else SHADERS
+    inputs = [compiled / (shader + ".spv") for shader in shaders]
     if not all(p.is_file() for p in inputs):
         raise ValueError("A required SPIR-V variant is missing")
     compiler, linker, nm = (tool(metal_tools, command) for command in ("metal", "metallib", "metal-nm"))
@@ -29,7 +30,7 @@ def verify(compiled, cross, metal_tools, output):
         stage = Path(temp) / "apple"
         stage.mkdir()
         air = []
-        for name, binary in zip(SHADERS, inputs):
+        for name, binary in zip(shaders, inputs):
             msl, obj = name + ".metal", name + ".air"
             # Relative output names also work with Apple's Windows tools on a mounted Windows drive.
             subprocess.run([cross, binary, "--msl", "--msl-ios", "--msl-version", "30200",
@@ -41,7 +42,7 @@ def verify(compiled, cross, metal_tools, output):
         subprocess.run([linker, *air, "-o", library], cwd=stage, check=True)
         listing = subprocess.check_output([nm, library], cwd=stage, text=True)
         exported = {ln.split()[-1] for ln in listing.splitlines() if " T " in ln}
-        if exported != set(SHADERS) or not (stage / library).read_bytes().startswith(b"MTLB"):
+        if exported != set(shaders) or not (stage / library).read_bytes().startswith(b"MTLB"):
             raise ValueError(f"Unexpected Metal exports {sorted(exported)}")
         if output.exists():
             raise FileExistsError(output)
@@ -55,9 +56,10 @@ if __name__ == "__main__":
     parser.add_argument("--cross", type=Path, required=True)
     parser.add_argument("--metal-tools", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--preset-lut", action="store_true")
     args = parser.parse_args()
     try:
-        size = verify(args.compiled, args.cross.resolve(), args.metal_tools, args.output)
+        size = verify(args.compiled, args.cross.resolve(), args.metal_tools, args.output, args.preset_lut)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, str(error) + "\n")
     print(f"Verified three iOS 18 fragment entry points in {size} bytes")

@@ -302,6 +302,11 @@ static int observer_kind(unsigned kind) {
 }
 void skyrim_perf_observe(unsigned kind, uint64_t elapsed, int failed) {
     if (!observer_kind(kind)) return;
+    if (failed && (kind == SKYRIM_PERF_GPU_FRAME_BUSY || kind == SKYRIM_PERF_GPU_FRAME_SPAN)) {
+        /* Incomplete group: absence of a duration must not fill the 0 ms bin. */
+        atomic_fetch_add_explicit(&counters[kind].failures, 1, memory_order_relaxed);
+        return;
+    }
     histogram_record(&counters[kind], elapsed, failed, 0);
 }
 void skyrim_perf_observe_span(unsigned kind, uint64_t started, uint64_t ended) {
@@ -385,7 +390,8 @@ void skyrim_perf_log_window(void) {
                 (kind >= SKYRIM_PERF_READ_FILE && kind <= SKYRIM_PERF_XWMA_DECODE) ||
                 (kind >= SKYRIM_PERF_IMAGE_ACQUIRE && kind <= SKYRIM_PERF_SUBMISSION_WAIT) ||
                 (kind >= SKYRIM_PERF_WRITE_FILE && kind <= SKYRIM_PERF_SAVE_CANDIDATE_WRITE_EX) ||
-                kind == SKYRIM_PERF_GPU_COMMAND_BUFFER,
+                kind == SKYRIM_PERF_GPU_COMMAND_BUFFER || kind == SKYRIM_PERF_GPU_FRAME_BUSY ||
+                kind == SKYRIM_PERF_GPU_FRAME_SPAN,
             (unsigned long long)w.failures, (unsigned long long)w.sleep_calls);
         if (used < 0 || (size_t)used >= sizeof(line)) continue;
         for (unsigned i = 0; i < SKYRIM_PERF_BUCKET_COUNT; ++i) {

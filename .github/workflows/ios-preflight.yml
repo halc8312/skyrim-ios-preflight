@@ -301,7 +301,7 @@ jobs:
     if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens || inputs.ece_sdk || inputs.racemenu_screens }}
     runs-on: macos-26
     # Allow for the full screen test's 55 minutes plus boot, compilation and export.
-    timeout-minutes: ${{ inputs.mod_screens && 70 || (inputs.ece_screens && inputs.enb_preset_trial && inputs.title_host_link_only) && 65 || 45 }}
+    timeout-minutes: ${{ (inputs.mod_screens && inputs.enb_preset_trial && inputs.title_host_link_only) && 90 || inputs.mod_screens && 70 || (inputs.ece_screens && inputs.enb_preset_trial && inputs.title_host_link_only) && 65 || 45 }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       SKYRIM_IOS_CLASSIC_SKSE: '1'
@@ -392,13 +392,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       - name: Check display color selection and preset imports
-        if: ${{ !cancelled() && steps.sim_deps.outcome == 'success' && inputs.ece_screens && inputs.enb_preset_trial && inputs.title_host_link_only }}
+        if: ${{ !cancelled() && steps.sim_deps.outcome == 'success' && (inputs.ece_screens || inputs.mod_screens) && inputs.enb_preset_trial && inputs.title_host_link_only }}
         working-directory: pc-aot
         run: |
           bash scripts/check-mod-simulator.sh "$RUNNER_TEMP/enb-simulator" "$RUNNER_TEMP/skyrim-sdl-headers" \
             "$RUNNER_TEMP/skyrim-mod-dependencies/mod-archive/iphonesimulator/prefix" enb-preset
       - name: Save display settings evidence
-        if: ${{ always() && inputs.ece_screens && inputs.enb_preset_trial && inputs.title_host_link_only }}
+        if: ${{ always() && (inputs.ece_screens || inputs.mod_screens) && inputs.enb_preset_trial && inputs.title_host_link_only }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: display-color-simulator-evidence

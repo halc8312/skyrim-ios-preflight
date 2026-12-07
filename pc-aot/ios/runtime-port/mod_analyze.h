@@ -41,7 +41,7 @@ typedef struct {
     unsigned hkx_64bit;           /* known 64-bit Skyrim Havok packfile layout */
     unsigned scripts, skse_scripts, mcm_scripts;
     unsigned skse_dlls;
-    char skse_missing[512];         /* SKSE functions this port does not provide */
+    unsigned incomplete;            /* At least one entry or format could not be inspected. */
 } SkyrimModReport;
 /* Walk a package's Data folder. 0 on success. */
 int skyrim_mod_analyze(const char *data_dir, SkyrimModReport *report);

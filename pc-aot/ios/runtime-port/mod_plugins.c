@@ -1,7 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Classic plugin header reading and load-order selection. Startup only; no
  * game memory, guest addresses or original installation edits. */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 #include "mod_plugins.h"
+#include "mod_file_generation.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -408,8 +415,71 @@ int skyrim_plugin_child_path(const char *directory, const char *name, char *out,
 int skyrim_plugin_file_present(const char *data, const char *name) {
     char path[4096];
     struct stat st;
-    return skyrim_plugin_name_valid(name) && skyrim_plugin_child_path(data, name, path, sizeof path) == 1 &&
+    return skyrim_plugin_name_valid(name) && skyrim_plugin_lookup_child_path(data, name, path, sizeof path) == 1 &&
            !lstat(path, &st) && S_ISREG(st.st_mode);
+}
+
+static int compare_plugin_names(const void *a, const void *b) { return strcasecmp(a, b); }
+
+int skyrim_plugin_directory_read(const char *data, SkyrimPluginDirectory *out) {
+    if (!out) return EINVAL;
+    *out = (SkyrimPluginDirectory){0};
+    if (!data) return EINVAL;
+    DIR *dir = opendir(data);
+    if (!dir) return errno;
+    struct stat before, after;
+    int error = fstat(dirfd(dir), &before) ? errno : 0;
+    size_t capacity = 0, count = 0, kept = 0;
+    char (*names)[SKYRIM_PLUGIN_NAME_MAX] = NULL;
+    while (!error) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { error = errno; break; }
+        if (!skyrim_plugin_name_valid(entry->d_name)) continue;
+        if (count == capacity) {
+            if (capacity > SIZE_MAX / sizeof *names / 2) { error = ENOMEM; break; }
+            capacity = capacity ? capacity * 2 : 16;
+            void *next = realloc(names, capacity * sizeof *names);
+            if (!next) { error = ENOMEM; break; }
+            names = next;
+        }
+        strcpy(names[count++], entry->d_name);
+    }
+    if (!error && count) qsort(names, count, sizeof *names, compare_plugin_names);
+    for (size_t i = 0; !error && i < count;) {
+        size_t end = i + 1;
+        while (end < count && !strcasecmp(names[i], names[end])) ++end;
+        /* A symlink or directory with a colliding name also makes the file ambiguous. */
+        if (end == i + 1) {
+            struct stat st;
+            if (fstatat(dirfd(dir), names[i], &st, AT_SYMLINK_NOFOLLOW)) error = errno;
+            else if (S_ISREG(st.st_mode)) {
+                if (kept != i) memmove(names[kept], names[i], strlen(names[i]) + 1);
+                ++kept;
+            }
+        }
+        i = end;
+    }
+    if (!error && stat(data, &after)) error = errno;
+    if (!error) {
+        SkyrimFileGeneration start = skyrim_file_generation(&before);
+        if (!skyrim_file_generation_matches(&start, &after)) error = EAGAIN;
+    }
+    if (closedir(dir) && !error) error = errno;
+    if (error) { free(names); return error; }
+    out->names = names;
+    out->count = kept;
+    return 0;
+}
+
+int skyrim_plugin_directory_contains(const SkyrimPluginDirectory *directory, const char *name) {
+    return directory && directory->count && skyrim_plugin_name_valid(name) &&
+           bsearch(name, directory->names, directory->count, sizeof *directory->names, compare_plugin_names);
+}
+
+void skyrim_plugin_directory_free(SkyrimPluginDirectory *directory) {
+    free(directory->names);
+    *directory = (SkyrimPluginDirectory){0};
 }
 
 /* The baseline lives in the application-owned profile, never in the game's

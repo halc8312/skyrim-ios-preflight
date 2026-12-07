@@ -258,6 +258,11 @@ int skyrim_make_parents(const char *root, const char *relative) {
 }
 
 int skyrim_zip_extract(SkyrimZip *zip, size_t index, const char *dest_root, const char *relative) {
+    return skyrim_zip_extract_observed(zip, index, dest_root, relative, NULL, NULL);
+}
+
+int skyrim_zip_extract_observed(SkyrimZip *zip, size_t index, const char *dest_root, const char *relative,
+                                SkyrimArchiveObservedFile observe, void *context) {
     if (!zip || index >= zip->count || zip->entries[index].is_dir) return SKYRIM_ZIP_CORRUPT;
     const SkyrimZipEntry *e = &zip->entries[index];
     unsigned char local[30];
@@ -310,6 +315,7 @@ int skyrim_zip_extract(SkyrimZip *zip, size_t index, const char *dest_root, cons
     free(in); free(buf);
     if (status == SKYRIM_ZIP_OK && written != e->size) status = SKYRIM_ZIP_CORRUPT;
     if (status == SKYRIM_ZIP_OK && (uint32_t)crc != e->crc) status = SKYRIM_ZIP_CRC;
+    if (status == SKYRIM_ZIP_OK && observe) observe(relative, out, context);
     if (close(out) && status == SKYRIM_ZIP_OK) status = SKYRIM_ZIP_WRITE;
     if (status != SKYRIM_ZIP_OK) unlink(out_path);
     return status;

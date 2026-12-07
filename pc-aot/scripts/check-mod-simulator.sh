@@ -211,12 +211,17 @@ if [[ "$mode" == enb-preset ]]; then
     exit 0
 fi
 python3 "$PREP" verify "$container" "$RUN/work/Fixtures" "$EVIDENCE/summary.json"
-python3 - "$container/Documents/mod-menu-requests.txt" <<'PY'
+python3 - "$container/Documents/settings-menu-requests.txt" <<'PY'
 from pathlib import Path
 import sys
 events = Path(sys.argv[1]).read_text().splitlines()
-if events[:6] != ["metrics 0", "lifecycle 0", "lifecycle 1", "metrics 1", "metrics 0", "lifecycle 0"]:
-    raise SystemExit("Unexpected pause/resume requests while opening the MOD hub, returning to Settings, and reopening it")
-print("MOD_SIMULATOR: the MOD hub requested pause, resume, and pause through the existing lifecycle.")
+pause = ["metrics 0", "lifecycle 0"]
+resume = ["lifecycle 1", "metrics 1"]
+foreground_while_paused = ["lifecycle 0", "metrics 0"]
+if events[:2] == resume:  # application activation can precede the first tap
+    events = events[2:]
+if events != pause + foreground_while_paused + resume + pause + resume:
+    raise SystemExit(f"Unexpected lifecycle during settings, MODs, foreground and dismissal: {events}")
+print("MOD_SIMULATOR: settings paused on entry, stayed paused on return from Home and resumed on dismissal.")
 PY
 echo "MOD_SIMULATOR: real UIKit settings/screens and authored storage checks passed."

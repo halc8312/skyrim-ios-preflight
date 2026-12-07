@@ -118,6 +118,15 @@ int skyrim_plugin_lookup_child_path(const char *directory, const char *name,
                                     char *out, size_t capacity);
 /* An unambiguous, regular .esp or .esm file in the running game's Data folder. */
 int skyrim_plugin_file_present(const char *data, const char *name);
+/* One directory generation, for a batch of lookups. Sorted unique regular
+ * plugin names preserve their on-disk spelling. Release after the operation. */
+typedef struct {
+    char (*names)[SKYRIM_PLUGIN_NAME_MAX];
+    size_t count;
+} SkyrimPluginDirectory;
+int skyrim_plugin_directory_read(const char *data, SkyrimPluginDirectory *out);
+int skyrim_plugin_directory_contains(const SkyrimPluginDirectory *directory, const char *name);
+void skyrim_plugin_directory_free(SkyrimPluginDirectory *directory);
 #ifdef __cplusplus
 }
 #endif

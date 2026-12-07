@@ -5,8 +5,10 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = ROOT / "ios/runtime-port"
@@ -69,6 +71,8 @@ class ModOptimizeTests(unittest.TestCase):
         cls.dir = Path(cls.tmp.name)
         cls.bin = cls.dir / "driver"
         flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread"]
+        if sys.platform.startswith("linux"):
+            flags += ["-DTEST_TEXTURE_READS", "-Wl,--wrap=read", "-Wl,--wrap=pread", "-Wl,--wrap=__read_chk", "-Wl,--wrap=__pread_chk"]
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
         subprocess.run([cc, *flags, "-I", str(PORT), "-isystem", str(VENDOR / "bcdec"), "-isystem", str(VENDOR / "stb"),
@@ -100,6 +104,63 @@ class ModOptimizeTests(unittest.TestCase):
         self.assertIn("out 2048x2048 mips 12 format 1 dx10 0 exact 1", out)
         dropped = chain(8, w, h, 1)
         self.assertEqual((self.dir / "big.out.dds").read_bytes()[128:], data[dropped:])
+
+    def test_extracted_texture_only_skips_a_verified_complete_unchanged_legacy_chain(self):
+        cases = [
+            ("DXT1", 1024, 11, 2048, 8, "verified", True),
+            ("DXT1", 2048, 12, 2048, 8, "verified", True),
+            ("DXT3", 64, 7, 0, 16, "verified", True),
+            ("DXT5", 2048, 12, 2048, 16, "verified", True),
+            ("DXT1", 64, 7, 2048, 8, "unverified", False),
+            ("DXT1", 64, 7, 2048, 8, "changed", False),
+            ("DXT1", 64, 5, 2048, 8, "verified", False),
+            ("DXT1", 64, 7, 32, 8, "verified", False),
+            ("unknown", 64, 7, 0, 8, "verified", False),
+            ("DX10", 64, 7, 0, 16, "verified", False),
+            ("truncated", 64, 7, 0, 8, "verified", False),
+        ]
+        for i, (fmt, size, mips, cap, block, state, fast) in enumerate(cases):
+            with self.subTest(fmt=fmt, size=size, state=state, mips=mips, cap=cap):
+                pixels = bytes(chain(block, size, size, mips))
+                data = (dds_dx10(size, size, mips, 77, pixels) if fmt == "DX10" else
+                        dds_legacy(size, size, mips, b"DXT1" if fmt == "truncated" else fmt.encode()[:4], pixels))
+                if fmt == "truncated":
+                    data = data[:-100]
+                original = self.write(f"reference-{i}.dds", data)
+                reference = self.drive("file", original, cap)
+                archive = self.dir / f"texture-{i}.zip"
+                with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+                    z.writestr("input.dds", data)
+                dest = self.dir / f"stage-{i}"
+                dest.mkdir()
+                actual = self.drive("stage-zip", archive, dest, state, cap, 0)
+                self.assertIn(reference.strip(), actual)
+                self.assertEqual(original.read_bytes(), (dest / "input.dds").read_bytes())
+                if sys.platform.startswith("linux"):
+                    self.assertIn(f"payload {0 if fast else len(data)} header ", actual)
+                    if fast:
+                        self.assertIn("header 128", actual)
+                    dest = self.dir / f"io-error-{i}"
+                    dest.mkdir()
+                    injected = self.drive("stage-zip", archive, dest, state, cap, 1)
+                    self.assertIn("action 0" if fast else "action 5", injected)
+                    if fast:
+                        dest = self.dir / f"changed-during-header-{i}"
+                        dest.mkdir()
+                        self.assertIn("action 5", self.drive("stage-zip", archive, dest, "during", cap, 0))
+
+    def test_corrupt_texture_archive_never_supplies_an_identity(self):
+        payload = b'unique stored bytes' * 9
+        archive = self.dir / 'broken-texture.zip'
+        with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_STORED) as writer:
+            writer.writestr('input.dds', payload)
+        damaged = bytearray(archive.read_bytes())
+        damaged[damaged.index(payload)] ^= 1
+        archive.write_bytes(damaged)
+        dest = self.dir / 'broken-texture'
+        dest.mkdir()
+        self.assertRegex(self.drive('stage-zip', archive, dest, 'verified', 2048, 0), r'archive error \d+ observed 0')
+        self.assertFalse((dest / 'input.dds').exists())
 
     def test_dx10_bc3_is_reheadered_and_bc7_is_transcoded(self):
         w = h = 256
@@ -242,6 +303,8 @@ class ModOptimizeTests(unittest.TestCase):
             ("option-file", library, "sKSe/pLugins/Example.DLL", "plugins 0 dlls 1"),
             ("option-file", packaged, "tools/Example.dll", "plugins 0 dlls 0"),
             ("option-file", library, "SKSE-extra/Plugins/Example.dll", "plugins 0 dlls 0"),
+            ("option-file", library, "SKSE/Docs/Example.dll", "plugins 0 dlls 0"),
+            ("option-file", library, "SKSE/Plugins/backup/Example.dll", "plugins 0 dlls 0"),
             ("option-dir", library.parent, "SKSE/Plugins", "plugins 0 dlls 1"),
             ("option-dir", packaged.parent, "Meshes", "plugins 0 dlls 0"),
             ("option-dir", packaged.parents[2], "", "plugins 1 dlls 1"),
@@ -279,6 +342,22 @@ class ModOptimizeTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), content)
         self.assertEqual(self.drive("option-file", directory / "header.txt", "copy.hkx").splitlines()[-1], "hkx64 1")
 
+    def test_file_check_distinguishes_partial_scan_and_repeated_pex_strings(self):
+        folder = self.dir / "typed"
+        folder.mkdir()
+        self.assertIn("incomplete 1", self.drive("analyze", folder / "absent"))
+        header = b"\xfa\x57\xc0\xde\x03\x02\x00\x01" + bytes(14)
+        script = folder / "FunctionNames.pex"
+        def write_names(names):
+            script.write_bytes(header + struct.pack(">H", len(names)) +
+                               b"".join(struct.pack(">H", len(s)) + s for s in names))
+        write_names([b"Split", b"SPLIT", b"Split"])
+        self.assertIn("scripts 1 skse 0", self.drive("analyze", folder))
+        write_names([b"Split", b"GetLength", b"GetNumItems"])
+        self.assertIn("scripts 1 skse 1", self.drive("analyze", folder))
+        script.write_bytes(script.read_bytes()[:-1])
+        self.assertIn("incomplete 1", self.drive("analyze", folder))
+
     def test_analyze_package_and_save(self):
         d = self.dir / "pkg"
         (d / "textures").mkdir(parents=True); (d / "meshes").mkdir(); (d / "scripts").mkdir(); (d / "SKSE/Plugins").mkdir(parents=True)
@@ -295,7 +374,7 @@ class ModOptimizeTests(unittest.TestCase):
         (d / "SKSE/Plugins/x.dll").write_bytes(b"MZ")
         out = self.drive("analyze", d)
         self.assertIn("plugins 2 se 1 esl 2 bsas 2 se_bsas 1 textures 1 dx10 1 bc7 1 4k 1 nomips 1 max 4096 meshes 2 se_meshes 1 scripts 1 skse 1 mcm 1 dlls 1", out)
-        self.assertIn("missing [Split, GetNumItems]", out)
+        self.assertIn("incomplete 0", out)
         # Classic save: header, 2x1 screenshot (RGB), form version, plugin list.
         header = struct.pack("<II", 9, 7) + wstr("Dova") + struct.pack("<I", 3) + wstr("Whiterun") + wstr("Day 1") + wstr("NordRace")
         header += struct.pack("<HffQII", 0, 0.0, 1.0, 0, 2, 1)

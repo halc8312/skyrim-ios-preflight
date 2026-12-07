@@ -22,6 +22,8 @@ size_t skyrim_bsa_count(const SkyrimBsa *a);
 const char *skyrim_bsa_name(const SkyrimBsa *a, size_t i);
 /* Size of the file once unpacked (reads 4 bytes for a compressed file); 0 on error. */
 uint64_t skyrim_bsa_unpacked_size(const SkyrimBsa *a, size_t i);
+/* Distinguishes a zero-length member from unreadable size metadata. */
+int skyrim_bsa_unpacked_size_checked(const SkyrimBsa *a, size_t i, uint64_t *size);
 /* Reads and, if needed, inflates file i into a malloc'ed buffer (free it). Returns 0 or a negative error. */
 int skyrim_bsa_read(const SkyrimBsa *a, size_t i, uint8_t **out, size_t *size);
 

@@ -31,6 +31,7 @@ INPUTS = (
     'ios/runtime-port/lock_metrics.h', 'ios/runtime-port/lock_metrics.c',
     'ios/runtime-port/water_probe.h', 'ios/runtime-port/water_probe.cpp',
     'experiments/d3d9-present-grade/prepare.py', 'experiments/d3d9-present-grade/warm_grade.glsl',
+    'experiments/d3d9-present-grade/preset_lut.inc', 'experiments/d3d9-present-grade/preset_lut.glsl',
 )
 OBSERVATION_INPUTS = frozenset((
     'ios/runtime-port/performance_metrics.h',

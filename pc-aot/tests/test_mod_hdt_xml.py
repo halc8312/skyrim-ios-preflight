@@ -201,6 +201,28 @@ class HdtXmlTests(unittest.TestCase):
         result = subprocess.check_output([self.binary, *roots], text=True, timeout=10)
         return tuple(map(int, result.split()))
 
+    def diagnostics(self, *roots):
+        result = subprocess.run([self.binary, "--diagnostics", *roots], capture_output=True,
+                                text=True, timeout=10, check=True)
+        return [line for line in result.stderr.splitlines() if line.startswith("IOS_HDT_")]
+
+    def test_diagnostics_follow_winning_files_and_only_report_confirmed_placements(self):
+        self.assertEqual(self.diagnostics(self.base), ["IOS_HDT_XML schema=1 result=absent"])
+        self.write(self.base, b"not XML")
+        self.assertEqual(self.diagnostics(self.base), ["IOS_HDT_XML schema=1 result=invalid"])
+        self.write(self.base, b"<hdtSkinnedMesh/>")
+        self.assertEqual(self.diagnostics(self.base), ["IOS_HDT_XML schema=1 result=unrecognized"])
+        self.write(self.base, SYSTEM)
+        self.assertEqual(self.diagnostics(self.base), ["IOS_HDT_XML schema=1 result=unbound"])
+        self.write(self.base, default_motion_system())
+        self.assertEqual(self.diagnostics(self.base), [
+            "IOS_HDT_XML schema=1 result=bound",
+            "IOS_HDT_REST schema=1 sex=male source=unresolved pose=unreadable matched_bones=0 matched_pairs=0",
+            "IOS_HDT_REST schema=1 sex=female source=unresolved pose=unreadable matched_bones=0 matched_pairs=0"])
+        self.write(self.base, skeleton(["A"], [[]]), SKELETON)
+        self.assertIn("IOS_HDT_REST schema=1 sex=male source=loose pose=unconfirmed "
+                      "matched_bones=0 matched_pairs=0", self.diagnostics(self.base))
+
     def test_last_provider_wins_and_empty_profile(self):
         self.assertEqual(self.inspect(self.base), (0, 0, 0, 0, 0))
         override = self.root / "override"
@@ -216,6 +238,7 @@ class HdtXmlTests(unittest.TestCase):
         override = self.root / "override"
         path = self.write(override, bytes(1 + 1024 * 1024))
         self.assertEqual(self.inspect(self.base, override), (-1, 0, 0, 0, 2))
+        self.assertEqual(self.diagnostics(self.base, override), ["IOS_HDT_XML schema=1 result=unreadable"])
         path.unlink()
         path.symlink_to(self.base / XML)
         self.assertEqual(self.inspect(self.base, override)[:4], (-1, 0, 0, 0))
@@ -336,6 +359,9 @@ class HdtXmlTests(unittest.TestCase):
         result = self.starts(self.base)
         self.assertIn("skeleton 0 1 1 8 4", result)
         self.assertIn("skeleton 1 1 1 8 4", result)
+        self.assertEqual(self.diagnostics(self.base), ["IOS_HDT_XML schema=1 result=bound"] + [
+            f"IOS_HDT_REST schema=1 sex={sex} source=loose pose=calculated matched_bones=8 matched_pairs=4"
+            for sex in ("male", "female")])
         for sex, rows in enumerate(expected):
             self.check_starts(result, sex, rows)
 
@@ -432,8 +458,13 @@ class HdtXmlTests(unittest.TestCase):
         self.assertEqual(actual[:8], ["body " + n + " 0 0" for n in BONES])
         self.assertEqual(actual[-2:], ["skeleton 0 2 1 0 0", "skeleton 1 2 1 0 0"])
         self.assertEqual(self.starts(original, self.base)[-2:], ["starts 0 0", "starts 1 0"])
+        self.assertEqual(self.diagnostics(original, self.base), ["IOS_HDT_XML schema=1 result=bound"] + [
+            f"IOS_HDT_REST schema=1 sex={sex} source=original_bsa pose=unconfirmed matched_bones=0 matched_pairs=0"
+            for sex in ("male", "female")])
         self.write(self.base, b"broken", SKELETON)
         self.assertEqual(self.bindings(original, self.base)[-2:], ["skeleton 0 1 0 0 0", "skeleton 1 2 1 0 0"])
+        self.assertIn("IOS_HDT_REST schema=1 sex=male source=loose pose=unreadable matched_bones=0 matched_pairs=0",
+                      self.diagnostics(original, self.base))
 
 
 

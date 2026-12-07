@@ -358,37 +358,38 @@ static NSString *OptionBadges(SKFomod *f, SKFOption *o, BOOL optimize) {
     NSUInteger ops = 0;
     for (NSDictionary *op in o.files) {
         NSString *src = ResolveCI(f.moduleRoot, op[@"source"]);
-        if (!src) continue;
+        if (!src) { r.incomplete = 1; continue; }
         ++ops;
         NSString *dest = [op[@"destination"] stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
         BOOL folder = [op[@"folder"] boolValue];
         if (!folder && (!dest.length || [dest hasSuffix:@"/"]))
             dest = [dest stringByAppendingString:src.lastPathComponent];
         const char *relative = dest.UTF8String;
-        if (!relative) continue;
+        if (!relative) { r.incomplete = 1; continue; }
         char safe[1024] = "";
         int normalized = skyrim_zip_normalize(relative, strlen(relative), 1, safe, sizeof safe);
         if (folder && normalized >= 0) skyrim_mod_analyze_add_dir(src.fileSystemRepresentation, safe, &r);
         else if (!folder && normalized == 1) skyrim_mod_analyze_add_file(src.fileSystemRepresentation, safe, &r);
+        else r.incomplete = 1;
     }
     NSMutableArray *bad = [NSMutableArray array], *info = [NSMutableArray array];
-    if (r.skse_dlls) [bad addObject:T(@"⛔ SKSE DLL: won't run on iPhone", @"⛔ SKSEのDLL：iPhoneでは動きません")];
+    if (r.incomplete) [bad addObject:T(@"File check incomplete. Some entries could not be read or identified.", @"一部のファイルは読み取りまたは形式の判定ができませんでした。")];
+    if (r.skse_dlls) [bad addObject:T(@"Contains an SKSE DLL. Support depends on its functions.", @"SKSE DLLを含みます。対応は使用する機能によって異なります。")];
     if (r.se_plugins || r.esl) [bad addObject:T(@"⚠️ Special Edition plugin", @"⚠️ SE用プラグイン")];
     if (r.se_meshes) [bad addObject:T(@"⚠️ Special Edition meshes", @"⚠️ SE用メッシュ")];
-    if (r.skse_scripts) [bad addObject:T(@"⚠️ needs SKSE", @"⚠️ SKSEが必要")];
+    if (r.skse_scripts) [bad addObject:T(@"Scripts contain SKSE references", @"スクリプトにSKSEの記載あり")];
     if (r.mcm_scripts) [info addObject:T(@"SkyUI menu (MCM)", @"SkyUIのMCM用")];
-    if (r.textures_4k && optimize) [info addObject:T(@"4K textures (reduced automatically)", @"4Kテクスチャ（自動で縮小）")];
-    else if (r.textures_4k) [bad addObject:T(@"⚠️ 4K textures: heavy", @"⚠️ 4Kテクスチャ：重い")];
-    else if (r.texture_bytes >= (512ull << 20)) [bad addObject:T(@"⚠️ heavy textures", @"⚠️ テクスチャが重い")];
-    if (optimize && (r.bc7_textures || r.se_bsas)) [info addObject:T(@"SE formats converted automatically", @"SE形式は自動で変換")];
+    if (r.textures_4k) [info addObject:T(@"Contains textures of 4096 pixels or larger", @"4096ピクセル以上のテクスチャを含みます")];
+    if (optimize && (r.bc7_textures || r.se_bsas)) [info addObject:T(@"Conversion will be attempted on import", @"取り込み時に形式の変換を試みます")];
+    if (r.hkx_64bit) [bad addObject:T(@"64-bit HKX requires an LE replacement", @"64ビットHKXはLE用への差し替えが必要です")];
     NSString *text = [NSString stringWithFormat:@"%@ %@", o.name ?: @"", o.desc ?: @""];
     if (!r.skse_dlls && !r.skse_scripts && [text rangeOfString:@"SKSE" options:NSCaseInsensitiveSearch].location != NSNotFound)
         [info addObject:T(@"mentions SKSE", @"説明にSKSEの記載あり")];
     NSRegularExpression *se = [NSRegularExpression regularExpressionWithPattern:@"\\b(SSE|Special Edition|Anniversary Edition)\\b" options:NSRegularExpressionCaseInsensitive error:NULL];
     if (!r.se_plugins && [se firstMatchInString:text options:0 range:NSMakeRange(0, text.length)])
         [info addObject:T(@"mentions Special Edition", @"説明にSE向けの記載あり")];
-    if (!ops) [info addObject:T(@"no files (setting only)", @"ファイルなし（設定のみ）")];
-    else if (!bad.count) [bad addObject:T(@"✅ looks fine on iPhone", @"✅ iPhoneで使えそう")];
+    if (!o.files.count) [info addObject:T(@"no files (setting only)", @"ファイルなし（設定のみ）")];
+    else if (ops && !bad.count) [bad addObject:T(@"No known format issue found in the files checked.", @"検査したファイルに既知の形式の問題はありません。")];
     [bad addObjectsFromArray:info];
     return [bad componentsJoinedByString:@"　"];
 }

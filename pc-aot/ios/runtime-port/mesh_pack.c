@@ -4,6 +4,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "mesh_pack.h"
+#include "mod_file_generation.h"
 
 #include "bsa_classic.h"
 #include "mesh_opt_core.h"
@@ -76,12 +77,48 @@ uint64_t skyrim_meshpack_estimate(const char *const *archives, size_t narchives)
     Item *items; size_t count;
     uint64_t total = 0;
     if (collect((const SkyrimBsa *const *)bsa, narchives, &items, &count) == 0) {
-        for (size_t i = 0; i < count; ++i)
-            if (!ends_with(items[i].name, ".tri")) total += skyrim_bsa_unpacked_size(bsa[items[i].archive], items[i].index);
+        for (size_t i = 0; i < count; ++i) {
+            if (ends_with(items[i].name, ".tri")) continue;
+            uint64_t size;
+            if (skyrim_bsa_unpacked_size_checked(bsa[items[i].archive], items[i].index, &size) || size > UINT64_MAX - total) {
+                total = 0;
+                break;
+            }
+            total += size;
+        }
         free(items);
     }
     close_all(bsa, narchives);
     return total;
+}
+
+int skyrim_meshpack_sources_match(const char *const *paths, size_t count, const SkyrimFileGeneration *generations) {
+    if (!paths || !count || !generations) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        struct stat st;
+        if (!paths[i] || lstat(paths[i], &st) || !S_ISREG(st.st_mode) ||
+            !skyrim_file_generation_matches(&generations[i], &st)) return 0;
+    }
+    return 1;
+}
+
+int skyrim_meshpack_estimate_checked(const char *const *paths, size_t count,
+                                     SkyrimFileGeneration *generations, uint64_t *bytes) {
+    if (!bytes) return EINVAL;
+    *bytes = 0;
+    if (!paths || !count || !generations) return EINVAL;
+    for (size_t i = 0; i < count; ++i) {
+        struct stat st;
+        if (!paths[i]) return EINVAL;
+        if (lstat(paths[i], &st)) return errno;
+        if (!S_ISREG(st.st_mode)) return EINVAL;
+        generations[i] = skyrim_file_generation(&st);
+    }
+    uint64_t estimate = skyrim_meshpack_estimate(paths, count);
+    if (!skyrim_meshpack_sources_match(paths, count, generations)) return EAGAIN;
+    if (!estimate) return EIO;
+    *bytes = estimate;
+    return 0;
 }
 
 /* An archive member is always lower-case. collect() keeps the winning archive for each path. */

@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import uuid
+import zlib
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -47,7 +48,18 @@ def fixtures(directory):
                              struct.pack("<IIII4BIIIII16sII", 0x57E0E057, 0x10C0C010, 0, 8, pointers, 1, 0, 1,
                                          3, 2, 0, 0, 75, b"hk_2010.2.0-r1" + bytes((0, 0xFF)), 0, 0xFFFFFFFF))
     if os.environ.get("SKYRIM_IOS_ENB") == "1":
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        rgb = bytearray()
+        for green in (0, 255):
+            rgb.append(0)  # PNG row filter
+            for blue in (0, 255):
+                for red in (0, 255):
+                    rgb.extend((red, green, blue))
+        image = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", 4, 2, 8, 2, 0, 0, 0)) +
+                 chunk(b"IDAT", zlib.compress(rgb)) + chunk(b"IEND", b""))
         preset = {
+            "enbseries/color/Fixture.png": image,
             "enbseries.ini": b"[EFFECT]\nEnableEffect=true\n",
             "enbseries/enbeffect.fx": b"float4 PS():COLOR { return 1; }\n"
                                    b"technique T { pass P { PixelShader=compile ps_3_0 PS(); } }\n",
@@ -356,7 +368,7 @@ def project(work, sdl_prefix, archive_prefix):
     if enb_enabled:
         if not classic_enabled:
             raise SystemExit("The ENB preset simulator requires Classic support")
-        app_sources.extend(("enb_ini.c", "enb_fx.c", "enb_preset.c"))
+        app_sources.extend(("enb_ini.c", "enb_fx.c", "enb_preset.c", "enb_color_lut.c"))
     if classic_enabled or dll_enabled:
         dll_sources.append(DLL_PROBE / "classic_pex.c")
     if classic_enabled and dll_enabled:
@@ -578,12 +590,14 @@ def verify_enb(container, assets, summary):
     assert profile["plugins"] == [{"name": "Dragonborn.esm", "on": False}]
     assert len(profile["packages"]) == 2 and all(p["on"] for p in profile["packages"])
     names = set()
-    allowed = {"enbseries.ini", "enbseries/enbeffect.fx"}
+    allowed = {"enbseries.ini", "enbseries/enbeffect.fx", "enbseries/color/Fixture.png"}
     with ZipFile(assets / "Imports/00 AuthoredEnb.zip") as fixture:
         for package in profile["packages"]:
             root = base / "Mods" / package["id"]
             metadata = json.loads((root / "package.json").read_text())
             assert metadata["enbPresetOnly"] is True and metadata["plugins"] == [] and metadata["files"] == len(allowed)
+            if metadata["name"] == "00 AuthoredEnb":
+                assert profile["enbColorLut"] == {"package": package["id"], "file": "enbseries/color/Fixture.png"}
             names.add(metadata["name"])
             assert not any((root / "Data").iterdir())
             assert {p.relative_to(root / "EnbPreset").as_posix() for p in (root / "EnbPreset").rglob("*")

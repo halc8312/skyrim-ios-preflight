@@ -44,6 +44,12 @@ typedef struct {
 
 /* Bytes the optimised files will need at most (sum of the unpacked sizes of the candidates). 0 on error. */
 uint64_t skyrim_meshpack_estimate(const char *const *archives, size_t narchives);
+struct SkyrimFileGeneration;
+/* Estimate once on a worker. The caller supplies one stamp per archive and
+ * keeps it only until confirmation. A changed input yields EAGAIN. */
+int skyrim_meshpack_estimate_checked(const char *const *archives, size_t count,
+                                     struct SkyrimFileGeneration *generations, uint64_t *bytes);
+int skyrim_meshpack_sources_match(const char *const *archives, size_t count, const struct SkyrimFileGeneration *generations);
 
 /* 0 when every candidate was handled (even if some were kept as they were), negative on a setup error
  * (an archive cannot be read, out_dir cannot be created, a write failed). A stop requested by the

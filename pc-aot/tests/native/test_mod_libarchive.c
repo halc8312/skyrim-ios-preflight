@@ -2,8 +2,16 @@
 #include "mod_archive.h"
 #include "mod_deploy.h"
 #include "mod_libarchive.h"
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+static void observe_output(const char *relative, int fd, void *context) {
+    struct stat st;
+    assert(!fstat(fd, &st) && S_ISREG(st.st_mode));
+    printf("verified %s %llu\n", relative, (unsigned long long)st.st_size);
+    ++*(size_t *)context;
+}
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
     SkyrimArchiveList list;
@@ -27,7 +35,11 @@ int main(int argc, char **argv) {
     skyrim_archive_list_free(&list);
     if ((!strcmp(argv[1], "extract") || selection == SKYRIM_ARCHIVE_ENB_PRESET) && argc == 4) {
         size_t files; uint64_t bytes;
-        int r = skyrim_archive_extract(argv[2], prefix, selection, argv[3], &files, &bytes);
+        size_t observed = 0;
+        int r = selection == SKYRIM_ARCHIVE_GAME_DATA ?
+            skyrim_archive_extract_observed(argv[2], prefix, selection, argv[3], &files, &bytes, observe_output, &observed) :
+            skyrim_archive_extract(argv[2], prefix, selection, argv[3], &files, &bytes);
+        if (!r && selection == SKYRIM_ARCHIVE_GAME_DATA) assert(observed == files);
         printf("extract %s files %zu bytes %llu\n", skyrim_zip_error_name(r), files, (unsigned long long)bytes);
     }
     return 0;

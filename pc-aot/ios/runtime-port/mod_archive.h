@@ -66,6 +66,11 @@ const char *skyrim_archive_selected_path(const char *path, const char *prefix, S
  * normalized path from this archive, optionally with a prefix removed).
  * Parent directories are created; existing files are never replaced. */
 int skyrim_zip_extract(SkyrimZip *zip, size_t index, const char *dest_root, const char *relative);
+/* The descriptor is borrowed, after all declared bytes were written and checked.
+ * Discard observations if extraction subsequently fails, including on close. */
+typedef void (*SkyrimArchiveObservedFile)(const char *relative, int fd, void *context);
+int skyrim_zip_extract_observed(SkyrimZip *zip, size_t index, const char *dest_root, const char *relative,
+                                SkyrimArchiveObservedFile observe, void *context);
 void skyrim_zip_close(SkyrimZip *zip);
 const char *skyrim_zip_error_name(int status);
 

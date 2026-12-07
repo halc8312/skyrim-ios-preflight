@@ -20,6 +20,7 @@ static BOOL canHit(XCUIElement *element) {
 
 @interface ModScreensTests : XCTestCase
 @property(nonatomic,strong) XCUIApplication *app;
+@property(nonatomic) BOOL usesRTL;
 @end
 
 typedef NS_ENUM(NSUInteger, SKPickerLocation) {
@@ -139,6 +140,12 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertTrue([bar waitForExistenceWithTimeout:8], @"Missing navigation bar %@", title);
     XCUIElement *nativeBack = bar.buttons[@"BackButton"];
     if (nativeBack.exists) { [nativeBack tap]; return; }
+    if (bar.buttons[@"settings-done"].exists) {
+        XCUIElement *categoryBack=[bar.buttons matchingPredicate:[NSPredicate predicateWithFormat:@"identifier != %@", @"settings-done"]].firstMatch;
+        XCTAssertTrue(categoryBack.hittable);
+        [categoryBack tap];
+        return;
+    }
     CGRect barFrame = elementFrame(bar);
     XCTAssertFalse(CGRectIsNull(barFrame), @"Invalid navigation bar on %@", title);
     XCUIElement *back = nil;
@@ -147,7 +154,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         CGRect frame = elementFrame(button);
         if (CGRectIsNull(frame)) continue;
         CGFloat x = CGRectGetMidX(frame);
-        if (x < leading && button.hittable) { back = button; leading = x; }
+        if ((self.usesRTL ? x > leading : x < leading) && button.hittable) { back = button; leading = x; }
     }
     XCTAssertNotNil(back, @"Missing leading back button on %@. %@", title, bar.debugDescription);
     [back tap];
@@ -470,14 +477,16 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [[self findRow:@"Add an archive or character preset"] tap];
     [self pick:@"00 AuthoredEnb.zip" folder:NO importedPackage:@"00 AuthoredEnb"];
     [self openModDetails:@"00 AuthoredEnb"];
-    [self findRow:@"ENB presets are available for diagnostics. Rendering is unavailable."];
+    [self findRow:@"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer."];
+    [self.app.buttons[@"Color LUT"] tap];
+    [self.app.buttons[@"enbseries/color/Fixture.png"] tap];
     [self capture:@"enb-preset-archive"];
     [self goBackFrom:@"00 AuthoredEnb"];
 
     [[self findRow:@"Add a folder"] tap];
     [self pick:@"01 AuthoredEnbFolder" folder:YES importedPackage:@"01 AuthoredEnbFolder"];
     [self openModDetails:@"01 AuthoredEnbFolder"];
-    [self findRow:@"ENB presets are available for diagnostics. Rendering is unavailable."];
+    [self findRow:@"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer."];
     [self capture:@"enb-preset-folder"];
 
     [self.app terminate];
@@ -489,6 +498,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self.app terminate];
     self.app.launchArguments = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US", @"-StartAtDisplayGrade"];
     [self.app launch];
+    [[self findRow:@"Graphics & frame rate"] tap];
     XCUIElement *grade = [self findRow:@"Display colors"];
     XCTAssertTrue(grade.staticTexts[@"Original"].exists);
     [grade tap];
@@ -496,6 +506,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self.app terminate];
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-ExpectWarmDisplay"];
     [self.app launch];
+    [[self findRow:@"Graphics & frame rate"] tap];
     grade = [self findRow:@"Display colors"];
     XCTAssertTrue(grade.staticTexts[@"Warm tones"].exists);
     [self capture:@"warm-display-after-restart"];
@@ -536,6 +547,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 
 - (void)chooseECELanguage:(NSString *)choice fromRow:(NSString *)title {
+    NSDictionary *pages=@{@"App language":@"Language & saves", @"لغة التطبيق":@"اللغة والحفظ", @"アプリの言語":@"言語とセーブ"};
+    [[self findRow:pages[title]] tap];
     XCUIElement *button = self.app.buttons[choice];
     // While the table settles after restoring its scroll position, a touch
     // may only stop its motion. Only repeat a tap if no sheet has appeared.
@@ -544,6 +557,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         [[row coordinateWithNormalizedOffset:CGVectorMake(.33, .5)] tap];
         if ([button waitForExistenceWithTimeout:6]) {
             [button tap];
+            self.usesRTL=[choice isEqualToString:@"العربية"];
+            [self goBackFrom:[choice isEqual:@"العربية"] ? @"اللغة والحفظ" : @"言語とセーブ"];
             return;
         }
         if (self.app.sheets.firstMatch.exists || self.app.alerts.firstMatch.exists) break;
@@ -1160,11 +1175,12 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 - (void)checkAdditionalAppLanguages {
     NSString *languageRow = @"App language";
     for (NSArray<NSString *> *choice in @[
-        @[@"العربية", @"لغة التطبيق", @"نص اللعبة — بعد إعادة التشغيل", @"الوضع الخفيف"],
-        @[@"Español", @"Idioma de la app", @"Texto del juego — tras reiniciar", @"Modo ligero"],
-        @[@"Français", @"Langue de l’app", @"Texte du jeu — après redémarrage", @"Mode léger"]]) {
+        @[@"العربية", @"لغة التطبيق", @"نص اللعبة — بعد إعادة التشغيل", @"الوضع الخفيف", @"اللغة والحفظ", @"الرسومات ومعدل الإطارات"],
+        @[@"Español", @"Idioma de la app", @"Texto del juego — tras reiniciar", @"Modo ligero", @"Idioma y partidas guardadas", @"Gráficos y fotogramas por segundo"],
+        @[@"Français", @"Langue de l’app", @"Texte du jeu — après redémarrage", @"Mode léger", @"Langue et sauvegardes", @"Graphismes et fréquence d’images"]]) {
         [[self findRow:languageRow] tap];
         [self.app.buttons[choice[0]] tap];
+        self.usesRTL=[choice[0] isEqualToString:@"العربية"];
         languageRow = choice[1];
         XCUIElement *row = [self findRow:languageRow];
         XCUIElement *value = row.staticTexts[choice[0]];
@@ -1177,16 +1193,23 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
             XCTAssertGreaterThan(CGRectGetMidX(labelFrame), CGRectGetMidX(valueFrame));
             [self capture:@"settings-language-arabic"];
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+            [self goBackFrom:choice[4]];
             [[self findRow:@"إدارة التعديلات"] tap];
             [self checkECEPresetsInArabic:YES];
             [self goBackFrom:@"التعديلات"];
+            [[self findRow:choice[4]] tap];
 #endif
         }
         XCTAssertTrue([self findRow:choice[2]].staticTexts[@"English"].exists);
+        [self goBackFrom:choice[4]];
+        [[self findRow:choice[5]] tap];
         XCTAssertTrue([self findRow:choice[3]].exists);
+        [self goBackFrom:choice[5]];
+        [[self findRow:choice[4]] tap];
     }
     [[self findRow:languageRow] tap];
     [self.app.buttons[@"English"] tap];
+    self.usesRTL=NO;
 }
 
 - (void)testNativeMenuControls {
@@ -1258,9 +1281,32 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 
 - (void)testActualSettingsModScreens {
+    NSArray *original=self.app.launchArguments;
+    self.app.launchArguments=[original arrayByAddingObject:@"-TestSettingsLifecycle"];
+    [self.app launch];
+    XCUIElement *gear=self.app.buttons[@"skyrim-pad-settings"];
+    XCTAssertTrue([gear waitForExistenceWithTimeout:10]);
+    [gear tap];
+    [[self findRow:@"Controls & layout"] tap];
+    [self goBackFrom:@"Controls & layout"];
+    [self openHub];
+    [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
+    [self.app activate];
+    XCTAssertTrue([self.app.navigationBars[@"MOD"] waitForExistenceWithTimeout:12]);
+    [self goBackFrom:@"MOD"];
+    XCUIElement *done=self.app.buttons[@"settings-done"];
+    [done tap];
+    NSPredicate *dismissed=[NSPredicate predicateWithFormat:@"exists == NO"];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[[[XCTNSPredicateExpectation alloc] initWithPredicate:dismissed object:done]] timeout:10], XCTWaiterResultCompleted);
+    [gear tap];
+    [done tap];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[[[XCTNSPredicateExpectation alloc] initWithPredicate:dismissed object:done]] timeout:10], XCTWaiterResultCompleted);
+    [self.app terminate];
+    self.app.launchArguments=original;
     [self.app launch];
     XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:10]);
     [self capture:@"settings"];
+    [[self findRow:@"Graphics & frame rate"] tap];
     [[self findRow:@"FPS limit"] tap];
     [self.app.buttons[@"45"] tap];
     XCTAssertTrue([self findRow:@"FPS limit"].staticTexts[@"45"].exists);
@@ -1306,6 +1352,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertTrue([self findRow:@"Lightweight mode"].staticTexts[@"Off"].exists);
     XCTAssertTrue([self findRow:@"Load fewer cells (experimental)"].staticTexts[@"Off"].exists);
     [self capture:@"settings-lightweight"];
+    [self goBackFrom:@"Graphics & frame rate"];
+    [[self findRow:@"Diagnostics & benchmarks"] tap];
     [[self findRow:@"Sample water rendering"] tap];
     XCUIElement *waterProbe = self.app.alerts[@"Sample water rendering"];
     XCTAssertTrue([waterProbe waitForExistenceWithTimeout:5]);
@@ -1317,9 +1365,12 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self findRow:@"Select benchmark profile for restart"];
     [self capture:@"benchmark-profile-setup"];
     [self goBackFrom:@"Benchmark"];
+    [self goBackFrom:@"Diagnostics & benchmarks"];
+    [[self findRow:@"Language & saves"] tap];
     [self checkAdditionalAppLanguages];
     [[self findRow:@"App language"] tap];
     [self.app.buttons[@"日本語"] tap];
+    [self goBackFrom:@"言語とセーブ"];
     [[self findRow:@"MODの管理"] tap];
     XCTAssertTrue([self.app.staticTexts[@"MODはまだありません"] waitForExistenceWithTimeout:8]);
     [self findRow:@"セーブの確認"];
@@ -1335,11 +1386,14 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"セーブの確認"];
 #endif
     [self goBackFrom:@"MOD"];
+    [[self findRow:@"言語とセーブ"] tap];
     [[self findRow:@"アプリの言語"] tap];
     [self.app.buttons[@"English"] tap];
+    [self goBackFrom:@"Language & saves"];
     [self openHub];
     XCTAssertTrue(self.app.staticTexts[@"No MODs yet"].exists);
     [self capture:@"empty-hub"];
+    [[self findRow:@"Texture & mesh optimization"] tap];
     XCTAssertTrue([self findRow:@"Optimize meshes"].staticTexts[@"Off"].exists);
     XCUIElement *merge = [self findRow:@"Merge same-material shapes (experimental)"].switches.firstMatch;
     XCTAssertEqualObjects([merge.value description], @"0");
@@ -1400,15 +1454,19 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self findRow:@"⚠️ Incompatible 64-bit HKX detected (1). Use Skyrim LE files."];
     [self goBackFrom:@"AuthoredZip"];
     [self goBackFrom:@"MOD"];
+    [[self findRow:@"Language & saves"] tap];
     [[self findRow:@"App language"] tap];
     [self.app.buttons[@"日本語"] tap];
+    [self goBackFrom:@"言語とセーブ"];
     [[self findRow:@"MODの管理"] tap];
     [self openModDetails:@"AuthoredZip"];
     [self findRow:@"⚠️ LE非対応の64ビットHKXが1件あります。LE用のファイルを使ってください。"];
     [self goBackFrom:@"AuthoredZip"];
     [self goBackFrom:@"MOD"];
+    [[self findRow:@"言語とセーブ"] tap];
     [[self findRow:@"アプリの言語"] tap];
     [self.app.buttons[@"English"] tap];
+    [self goBackFrom:@"Language & saves"];
     [self openHub];
 
     [[self findRow:@"Default"] tap];

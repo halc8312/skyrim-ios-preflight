@@ -51,20 +51,28 @@ int main(int argc, char **argv) {
     int detail = argc > 1 && !strcmp(argv[1], "--bindings");
     int centers_mode = argc > 1 && !strcmp(argv[1], "--centers");
     int starts_mode = argc > 1 && !strcmp(argv[1], "--starts");
-    if (detail || centers_mode || starts_mode) { ++argv; --argc; }
+    int diagnostics = argc > 1 && !strcmp(argv[1], "--diagnostics");
+    if (detail || centers_mode || starts_mode || diagnostics) { ++argv; --argc; }
     size_t provider = SIZE_MAX, size = 0;
     unsigned char *data = NULL;
     int found = skyrim_hdt_default_xml_read((const char *const *)(argv + 1), (size_t)(argc - 1),
                                              &provider, &data, &size);
     SkyrimHdtSystem system = {0};
     SkyrimHdtMassCenters centers;
-    SkyrimHdtXmlStatus status = (centers_mode || starts_mode) ? skyrim_hdt_xml_mass_centers(data, size, &system, &centers)
+    SkyrimHdtXmlStatus status = (centers_mode || starts_mode || diagnostics) ? skyrim_hdt_xml_mass_centers(data, size, &system, &centers)
                                              : skyrim_hdt_xml_system(data, size, &system);
     printf("%d %d %u %u %zu\n", found, (int)status, system.bodies, system.constraints,
            provider == SIZE_MAX ? 0 : provider + 1);
     if (centers_mode) {
         check_invalid_frames();
         show_centers(&system, &centers);
+    }
+    if (diagnostics) {
+        SkyrimHdtSkeleton result[2];
+        if (system.bindings_known)
+            skyrim_hdt_inspect_skeletons(&system, (const char *const *)(argv + 1), (size_t)(argc - 1), true,
+                                         &centers, result);
+        skyrim_hdt_log_inspection(found, status, &system, result);
     }
     if ((detail || starts_mode) && system.bindings_known) {
         SkyrimHdtSkeleton result[2];
