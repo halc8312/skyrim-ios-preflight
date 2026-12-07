@@ -454,7 +454,80 @@ static bool json_call(SkseSettingsMethod method) {
     return run_values(M32(M32(object) + RUN_SLOT * 4), object, REGISTRY, RESULT) != 0;
 }
 
-void check_staged_insert(SkseClassicSettings *settings, uint64_t epoch, const char *phase) {
+static void float_member_call(SkseSettingsMethod method, uint32_t bits, bool option, uint32_t expected) {
+    argument(2, 4, bits);
+    argument(3, 5, option);
+    const uint32_t type = method == SKSE_SETTINGS_FLOAT_LIST_HAS ? 5 : 3;
+    const bool ran = json_call(method);
+    if (!ran || M32(RESULT) != type || M32(RESULT + 4) != expected) {
+        fprintf(stderr, "FloatList method=%u input=%08x option=%u ran=%u result=%u/%08x expected=%u/%08x\n",
+                (unsigned)method, bits, option, ran, M32(RESULT), M32(RESULT + 4), type, expected);
+        abort();
+    }
+}
+
+static void check_float_members(const char *phase) {
+    const uint32_t negative_zero = UINT32_C(0x80000000), negative = UINT32_C(0xc0600000); /* -3.5 */
+    strcpy(GPTR(FILE_TEXT), "Sample/floatmembers");
+    strcpy(GPTR(KEY_TEXT), "numbers");
+    if (!strcmp(phase, "float-write")) {
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_HAS, 0, false, 0);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_FIND, 0, false, UINT32_MAX);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_REMOVE, 0, true, 0);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, negative_zero, false, 0);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_HAS, 0, false, 1);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_FIND, 0, false, 0);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, 0, false, UINT32_MAX);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, 0, true, 1);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_REMOVE, negative_zero, false, 1);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_FIND, negative_zero, false, 0);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, negative_zero, true, 1);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, negative, false, 2);
+        static const uint32_t extremes[] = {1u, 0x3f800000u, 0x3f800001u, 0x7f7fffffu};
+        for (unsigned i = 0; i < sizeof extremes / sizeof *extremes; ++i) {
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, extremes[i], false, 3 + i);
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_FIND, extremes[i], false, 3 + i);
+        }
+        for (unsigned i = 0; i < sizeof extremes / sizeof *extremes; ++i)
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_REMOVE, extremes[i], true, 1);
+        static const SkseSettingsMethod methods[] = {SKSE_SETTINGS_FLOAT_LIST_ADD, SKSE_SETTINGS_FLOAT_LIST_HAS,
+            SKSE_SETTINGS_FLOAT_LIST_FIND, SKSE_SETTINGS_FLOAT_LIST_REMOVE};
+        for (unsigned i = 0; i < sizeof methods / sizeof *methods; ++i) {
+            argument(2, 4, 0x7fc00001u);
+            assert(!json_call(methods[i]) && M32(RESULT) == 3 && M32(RESULT + 4) == 1);
+        }
+    } else {
+        if (!strcmp(phase, "float-decimal")) strcpy(GPTR(FILE_TEXT), "Sample/decimalzero");
+        assert(json_call(SKSE_SETTINGS_LOAD) && M32(RESULT + 4) == 1);
+        if (!strcmp(phase, "float-decimal")) {
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_FIND, negative_zero, false, 0);
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_REMOVE, 0, true, 2);
+            return;
+        }
+        /* JsonUtil saves exact zero as an integer token. Its value lookup
+         * distinguishes these reloaded integers from floating-point zero. */
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_HAS, 0, false, 0);
+        float_member_call(SKSE_SETTINGS_FLOAT_LIST_FIND, negative_zero, false, UINT32_MAX);
+        if (!strcmp(phase, "float-reload")) {
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_REMOVE, 0, true, 0);
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_FIND, negative, false, 2);
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, negative, false, UINT32_MAX);
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, negative, true, 3);
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_REMOVE, negative, false, 1);
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_ADD, negative, true, 3);
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_REMOVE, negative, true, 2);
+        } else {
+            assert(!strcmp(phase, "float-verify"));
+            float_member_call(SKSE_SETTINGS_FLOAT_LIST_FIND, negative, false, UINT32_MAX);
+            assert(json_call(SKSE_SETTINGS_FLOAT_LIST_COUNT) && M32(RESULT + 4) == 2);
+            return;
+        }
+    }
+    argument(1, 5, 0);
+    assert(json_call(SKSE_SETTINGS_SAVE) && M32(RESULT + 4) == 1);
+}
+
+void check_staged_json_lists(SkseClassicSettings *settings, uint64_t epoch, const char *phase) {
     SkyrimPapyrusUtilSettings scope = {.settings = settings, .epoch = epoch, .uptime_ms = 4300};
     SkyrimPapyrusUtilBackend backend;
     skyrim_papyrusutil_settings_backend(&scope, &backend);
@@ -467,6 +540,11 @@ void check_staged_insert(SkseClassicSettings *settings, uint64_t epoch, const ch
     strcpy(GPTR(KEY_TEXT), "shared");
     argument(0, 2, FILE_TEXT);
     argument(1, 2, KEY_TEXT);
+    if (!strncmp(phase, "float-", 6)) {
+        check_float_members(phase);
+        assert(skse_classic_values_retire(FIXTURE_EPOCH));
+        return;
+    }
     if (!strcmp(phase, "seed")) {
         argument(2, 3, 17);
         assert(json_call(SKSE_SETTINGS_SET_INT) && M32(RESULT + 4) == 17);

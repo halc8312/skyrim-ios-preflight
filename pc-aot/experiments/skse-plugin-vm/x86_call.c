@@ -2331,11 +2331,11 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
         operation = opcode == 0x28 ? VECTOR_LOAD : VECTOR_STORE;
         aligned_access = true;
         break;
-    case 0x2e: // UCOMISS and COMISS set identical flags with masked exceptions.
+    case 0x2e: // 66 0F 2E is UCOMISD. Bare 0F 2E/2F compare binary32.
     case 0x2f:
-        if (prefix) return false;
+        if (prefix && !(opcode == 0x2e && prefix == OPERAND_SIZE)) return false;
         operation = VECTOR_COMPARE_FLOAT;
-        width = 4;
+        width = prefix ? 8 : 4;
         break;
     case 0x58: // ADDSS xmm, xmm/m32
     case 0x59: // MULSS xmm, xmm/m32
@@ -2483,12 +2483,14 @@ static bool vector_instruction(Vm *vm, uint32_t opcode, unsigned prefix) {
         else if (add_finite_float(a, b, &sum)) write_bits(xmm, 4, sum);
         else fail(vm, SKSE_X86_UNSUPPORTED_INSTRUCTION);
     } else if (operation == VECTOR_COMPARE_FLOAT) {
-        /* Default masked SSE exceptions. Order the binary32 encodings
-         * without host floating-point operations or flushing subnormals. */
-        const uint32_t a = little_endian(xmm, 4), b = little_endian(other, 4);
-        const uint32_t sign = UINT32_C(0x80000000);
+        /* The default MXCSR masks exceptions. Move the sign to bit 63
+         * for both formats so integer ordering also handles subnormals. */
+        const uint64_t a = width == 8 ? little_quad(xmm) : (uint64_t)little_endian(xmm, 4) << 32;
+        const uint64_t b = width == 8 ? little_quad(other) : (uint64_t)little_endian(other, 4) << 32;
+        const uint64_t sign = UINT64_C(1) << 63;
+        const uint64_t infinity = width == 8 ? UINT64_C(0x7ff0000000000000) : UINT64_C(0x7f80000000000000);
         vm->flags &= ~(OF | SF | AF | ZF | PF | CF);
-        if ((a & ~sign) > 0x7f800000u || (b & ~sign) > 0x7f800000u)
+        if ((a & ~sign) > infinity || (b & ~sign) > infinity)
             vm->flags |= ZF | PF | CF;
         else if (a == b || !((a | b) & ~sign))
             vm->flags |= ZF;

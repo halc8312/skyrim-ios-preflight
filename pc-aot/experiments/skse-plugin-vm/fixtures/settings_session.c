@@ -1123,10 +1123,10 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[6], "read")) {
         read_check(inputs);
 #ifdef SKYRIM_TEST_PAPYRUSUTIL_SCALARS
-    } else if (!strcmp(argv[6], "ordered-insert")) {
-        extern void check_staged_insert(SkseClassicSettings *, uint64_t, const char *);
+    } else if (!strcmp(argv[6], "json-lists")) {
+        extern void check_staged_json_lists(SkseClassicSettings *, uint64_t, const char *);
         SkseClassicSettings *settings = open_settings(&inputs);
-        check_staged_insert(settings, inputs.epoch, argv[7]);
+        check_staged_json_lists(settings, inputs.epoch, argv[7]);
         skse_classic_settings_close(settings);
     } else if (!strcmp(argv[6], "util") || !strcmp(argv[6], "global-util") ||
                !strcmp(argv[6], "global-only") || !strcmp(argv[6], "global-combo")) {

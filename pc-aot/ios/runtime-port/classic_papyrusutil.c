@@ -62,6 +62,10 @@ static const ClassicValueFunction functions[] = {
     {"JsonUtil", "IntListInsertAt", 39, 5, 4, {2, 2, 3, 3}},
     {"JsonUtil", "FloatListInsertAt", 40, 5, 4, {2, 2, 3, 4}},
     {"JsonUtil", "StringListInsertAt", 41, 5, 4, {2, 2, 3, 2}},
+    {"JsonUtil", "FloatListAdd", 42, 3, 4, {2, 2, 4, 5}},
+    {"JsonUtil", "FloatListHas", 43, 5, 3, {2, 2, 4}},
+    {"JsonUtil", "FloatListFind", 44, 3, 3, {2, 2, 4}},
+    {"JsonUtil", "FloatListRemove", 45, 3, 4, {2, 2, 4, 5}},
     {"StorageUtil", "GetIntValue", STORAGE_GET, 3, 3, {CLASSIC_VALUES_FORM, 2, 3}},
     {"StorageUtil", "SetIntValue", STORAGE_SET, 3, 3, {CLASSIC_VALUES_FORM, 2, 3}},
 #ifdef SKYRIM_CLASSIC_SETTINGS_BACKEND

@@ -41,6 +41,8 @@ static const uint64_t doubles[] = {
     UINT64_C(0xfff0000000000000), UINT64_C(0x7ff8123456789abc), // negative infinity and quiet NaN
     UINT64_C(0xfff923456789abcd), UINT64_C(0x7ff0000000000001), // negative quiet NaN and tiny signaling payload
     UINT64_C(0xfff0123456789abc), UINT64_C(0x7ff0000100000000), // signed signaling payloads
+    UINT64_C(0x0010000000000000), UINT64_C(0x8010000000000000), // smallest normal binary64
+    UINT64_C(0x7fefffffffffffff), UINT64_C(0xffefffffffffffff), // largest finite binary64 magnitudes
 };
 
 #ifdef SKSE_NATIVE_SSE_REFERENCE
@@ -256,6 +258,54 @@ static void check_addss(void) {
     }
 }
 
+/* Compare the six arithmetic flags to a native x86 CPU using default
+ * masked exceptions. Upper XMM lanes carry unrelated data. */
+static uint32_t compare_double(uint64_t left, uint64_t right, bool memory) {
+#ifdef SKSE_NATIVE_SSE_REFERENCE
+    const unsigned old = _mm_getcsr();
+    _mm_setcsr(0x1f80);
+    uint32_t flags;
+#define UCOMISD_FLAGS(preload, source) \
+    __asm__ volatile("movsd %[lhs], %%xmm0\n\t" preload \
+        "movl $0x7fffffff, %%eax\n\taddl $1, %%eax\n\tmovb $0xd5, %%ah\n\tsahf\n\t" \
+        "ucomisd " source ", %%xmm0\n\tlahf\n\tseto %%al" \
+        : "=&a"(flags) : [lhs] "m"(left), [rhs] "m"(right) : "xmm0", "xmm1", "cc")
+    if (memory) UCOMISD_FLAGS("", "%[rhs]");
+    else UCOMISD_FLAGS("movsd %[rhs], %%xmm1\n\t", "%%xmm1");
+#undef UCOMISD_FLAGS
+    _mm_setcsr(old);
+    return ((flags >> 8) & 0xd5u) | ((flags & 1u) << 11);
+#else
+    uint8_t bytes[DATA_OFFSET + 8] = {0};
+    size_t used = 0;
+    instruction(bytes, &used, 0xf3, 0x6f, 0x05, SCRATCH);      // MOVDQU xmm0, [lhs]
+    instruction(bytes, &used, 0xf3, 0x6f, 0x0d, SCRATCH + 16); // MOVDQU xmm1, [rhs]
+    const uint8_t set_flags[] = {0x68, 0xd5, 0x08, 0, 0, 0x9d}; // Set all arithmetic flags.
+    memcpy(bytes + used, set_flags, sizeof set_flags);
+    used += sizeof set_flags;
+    instruction(bytes, &used, 0x66, 0x2e, memory ? 0x05 : 0xc1, IMAGE + DATA_OFFSET);
+    bytes[used++] = 0x9c; // PUSHFD
+    bytes[used++] = 0x58; // POP eax
+    bytes[used++] = 0xc3;
+    memset(scratch, 0x5a, sizeof scratch);
+    memcpy(scratch, &left, 8);
+    memcpy(scratch + 16, &right, 8);
+    memcpy(bytes + DATA_OFFSET, &right, 8);
+    SksePeImage image = {.base = IMAGE, .size = sizeof bytes, .bytes = bytes, .section_count = 2,
+                         .sections = {{0, (uint32_t)used, SKSE_PE_READ | SKSE_PE_EXEC}, {DATA_OFFSET, 8, SKSE_PE_READ}}};
+    SkseX86Result result = skse_x86_call(&image, IMAGE, (SkseX86Scratch){SCRATCH, scratch, sizeof scratch},
+                                         NULL, 0, 30, (SkseX86Services){0}, SKSE_X86_CDECL);
+    assert(result.status == SKSE_X86_OK);
+    if (memory && !left && !right) {
+        image.sections[1].length = 7;
+        SkseX86Result truncated = skse_x86_call(&image, IMAGE, (SkseX86Scratch){SCRATCH, scratch, sizeof scratch},
+                                                NULL, 0, 30, (SkseX86Services){0}, SKSE_X86_CDECL);
+        assert(truncated.status == SKSE_X86_MEMORY_FAULT && truncated.fault_address == IMAGE + DATA_OFFSET);
+    }
+    return result.eax & 0x8d5;
+#endif
+}
+
 int main(void) {
 #ifndef SKSE_NATIVE_SSE_REFERENCE
     check_boundaries();
@@ -270,6 +320,12 @@ int main(void) {
         sample(WIDEN_PAIR, input);
     }
     size_t count = sizeof doubles / sizeof doubles[0];
+    for (size_t i = 0; i < count; ++i) {
+        for (size_t j = 0; j < count; ++j) {
+            printf("UCOMISD %zu %zu reg=%03x mem=%03x\n", i, j,
+                   compare_double(doubles[i], doubles[j], false), compare_double(doubles[i], doubles[j], true));
+        }
+    }
     for (size_t i = 0; i < count; ++i) {
         _Alignas(16) const uint64_t input[2] = {doubles[i], doubles[count - i - 1]};
         sample(NARROW, input);

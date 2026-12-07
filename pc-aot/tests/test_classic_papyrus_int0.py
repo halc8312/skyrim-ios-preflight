@@ -259,7 +259,7 @@ class ClassicInt0StagingTests(unittest.TestCase):
                             extra_sources=(fixture, PORT / "classic_vm_epoch.c", PORT / "classic_papyrusutil.c",
                                            PORT / "mod_plugins.c"))
         for phase in ("seed", "edit", "reload"):
-            self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "ordered-insert", phase, "unused")
+            self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "json-lists", phase, "unused")
             private_file, = store.rglob("storageutildata/sample/inserts.json")
             if phase == "seed":
                 private_file.write_bytes(b'{"intList":{"shared":[11,22]},"floatList":{"shared":[1.5,2.5]},'
@@ -269,6 +269,17 @@ class ClassicInt0StagingTests(unittest.TestCase):
                 self.assertEqual(saved["intList"]["shared"], [11, 77, 22])
                 self.assertEqual(saved["floatList"]["shared"], [1.5, -2.5, 2.5])
                 self.assertEqual(saved["stringList"]["shared"], ["A", "Enchanted Silver Ring", "B"])
+        for phase in ("float-write", "float-reload", "float-verify"):
+            self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "json-lists", phase, "unused")
+            saved, = store.rglob("storageutildata/sample/floatmembers.json")
+            expected = [0, 0, -3.5] if phase == "float-write" else [0, 0]
+            numbers = json.loads(saved.read_bytes())["floatList"]["numbers"]
+            self.assertEqual(numbers, expected)
+            self.assertTrue(all(type(value) is int for value in numbers[:2]))
+        decimal = saved.with_name("decimalzero.json")
+        decimal.touch(mode=0o600)
+        decimal.write_bytes(b'{"floatList":{"numbers":[0.0,-0.0]}}')
+        self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "json-lists", "float-decimal", "unused")
         for mode in ("disabled", "enable", scripts / "StorageUtil.pex"):
             self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "util",
                              scripts / "PapyrusUtil.pex", mode)
