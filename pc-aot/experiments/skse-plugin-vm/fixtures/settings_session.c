@@ -805,6 +805,56 @@ static void check_json_lists(const SkseSettingsInputs *inputs) {
     skse_classic_settings_close(settings);
 }
 
+static void check_json_typed_edits(const SkseSettingsInputs *inputs) {
+    const uint64_t epoch = inputs->epoch;
+    SkseClassicSettings *settings = open_settings(inputs);
+    SkseClassicScalar args[] = {string("Sample/edits"), string("shared"), scalar(3, 0), scalar(4, 0)};
+    const SkseClassicScalar save[] = {args[0], scalar(5, 0)};
+    expect_json_list(settings, epoch, SKSE_SETTINGS_LOAD, args, 1, scalar(5, 1));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_INT_LIST_GET, args, 3, scalar(3, 17));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_GET, args, 3, scalar(4, 0x3fc00000));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_STRING_LIST_GET, args, 3, string("Old"));
+    SkseClassicScalarResult refused = {.bits = 19};
+    uint64_t ticket = 17;
+    args[3] = scalar(4, UINT32_C(0x7fc00000));
+    assert(skse_classic_settings_invoke(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_SET, args, 4, 0,
+        &refused, &ticket, NULL) == SKSE_SETTINGS_ARGUMENT);
+    args[3] = scalar(3, 123);
+    assert(skse_classic_settings_invoke(settings, epoch, SKSE_SETTINGS_STRING_LIST_SET, args, 4, 0,
+        &refused, &ticket, NULL) == SKSE_SETTINGS_ARGUMENT);
+    assert(refused.bits == 19 && ticket == 17);
+    args[3] = scalar(4, 0xc0200000); /* -2.5 */
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_SET, args, 4, args[3]);
+    args[3] = string("New");
+    expect_json_list(settings, epoch, SKSE_SETTINGS_STRING_LIST_SET, args, 4, args[3]);
+    args[2] = scalar(3, 19);
+    args[3] = string("Ignored");
+    expect_json_list(settings, epoch, SKSE_SETTINGS_STRING_LIST_SET, args, 4, args[3]);
+    args[2] = scalar(3, UINT32_MAX);
+    args[3] = scalar(4, 0x40b00000);
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_SET, args, 4, args[3]);
+    assert(call(settings, epoch, SKSE_SETTINGS_SAVE, save, 2).bits == 1);
+    skse_classic_settings_close(settings);
+    settings = open_settings(inputs);
+    expect_json_list(settings, epoch, SKSE_SETTINGS_LOAD, args, 1, scalar(5, 1));
+    args[2] = scalar(3, 0);
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_GET, args, 3, scalar(4, 0xc0200000));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_STRING_LIST_GET, args, 3, string("New"));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_CLEAR, args, 2, scalar(3, 2));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_CLEAR, args, 2, scalar(3, 0));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_STRING_LIST_COUNT, args, 2, scalar(3, 1));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_STRING_LIST_CLEAR, args, 2, scalar(3, 1));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_STRING_LIST_CLEAR, args, 2, scalar(3, 0));
+    assert(call(settings, epoch, SKSE_SETTINGS_SAVE, save, 2).bits == 1);
+    skse_classic_settings_close(settings);
+    settings = open_settings(inputs);
+    expect_json_list(settings, epoch, SKSE_SETTINGS_LOAD, args, 1, scalar(5, 1));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_INT_LIST_GET, args, 3, scalar(3, 17));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_STRING_LIST_COUNT, args, 2, scalar(3, 0));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_COUNT, args, 2, scalar(3, 0));
+    skse_classic_settings_close(settings);
+}
+
 static void check_json_float_list(const SkseSettingsInputs *inputs) {
     SkseClassicSettings *settings = open_settings(inputs);
     const uint64_t epoch = inputs->epoch;
@@ -1123,6 +1173,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[6], "actors")) check_storage_actors(inputs, storage_pex, size);
         else check_storage_globals(inputs, storage_pex, size);
         free(storage_pex);
+    } else if (!strcmp(argv[6], "typed-edits")) {
+        check_json_typed_edits(&inputs);
     } else if (!strcmp(argv[6], "startup-list")) {
         check_startup_compatibility_list(&inputs);
     } else if (!strcmp(argv[6], "view")) {

@@ -606,7 +606,8 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
     assert(skyrim_papyrusutil_models_method("StorageUtil", "StringListSet", 4));
     assert(!skyrim_papyrusutil_models_method("StorageUtil", "IntListAdd", 3));
     assert(!skyrim_papyrusutil_models_method("StorageUtil", "IntListToArray", 2));
-    assert(!skyrim_papyrusutil_models_method("JsonUtil", "StringListSet", 4));
+    assert(skyrim_papyrusutil_models_method("JsonUtil", "StringListSet", 4));
+    assert(!skyrim_papyrusutil_models_method("JsonUtil", "StringListSet", 3));
     assert(!skyrim_papyrusutil_models_method(NULL, NULL, 0));
     const unsigned storage_count = globals ? SKSE_GLOBAL_METHOD_LIMIT : storage ? 2u : 0u;
     assert(skyrim_papyrusutil_storage_count() == storage_count);
@@ -696,9 +697,23 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
     assert(run_values(M32(M32(lookup) + RUN_SLOT * 4), lookup, REGISTRY, RESULT));
     assert(M32(RESULT) == 2 && is_fixture_string(M32(RESULT + 4)) &&
            !strcmp(GSTR(M32(RESULT + 4)), "test_key"));
+    argument(3, 2, FILE_TEXT);
+    const uint32_t replace = objects[SKSE_SETTINGS_STRING_LIST_SET];
+    assert(run_values(M32(M32(replace) + RUN_SLOT * 4), replace, REGISTRY, RESULT));
+    assert(M32(RESULT) == 2 && is_fixture_string(M32(RESULT + 4)) &&
+           !strcmp(GSTR(M32(RESULT + 4)), GSTR(FILE_TEXT)));
     const uint32_t remove = objects[SKSE_SETTINGS_STRING_LIST_REMOVE_AT];
     assert(run_values(M32(M32(remove) + RUN_SLOT * 4), remove, REGISTRY, RESULT));
     assert(M32(RESULT) == 5 && M32(RESULT + 4) == 1);
+    for (unsigned i = SKSE_SETTINGS_FLOAT_LIST_CLEAR; i <= SKSE_SETTINGS_STRING_LIST_CLEAR; ++i) {
+        const uint32_t object = objects[i];
+        assert(run_values(M32(M32(object) + RUN_SLOT * 4), object, REGISTRY, RESULT));
+        assert(M32(RESULT) == 3 && M32(RESULT + 4) == 0);
+    }
+    argument(3, 4, 0xc0200000);
+    const uint32_t set_float = objects[SKSE_SETTINGS_FLOAT_LIST_SET];
+    assert(run_values(M32(M32(set_float) + RUN_SLOT * 4), set_float, REGISTRY, RESULT));
+    assert(M32(RESULT) == 4 && M32(RESULT + 4) == 0xc0200000);
     if (globals) {
         /* A refused target or list length leaves the DLL running. A fault
          * after the DLL changed a value retires it and must be visible. */

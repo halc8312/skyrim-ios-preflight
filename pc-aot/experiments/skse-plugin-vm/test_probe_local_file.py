@@ -314,7 +314,13 @@ def check_owned_settings_sequence(test, binary, dll, bootstrap, root, scripts, e
     base_file = game / "Data/SKSE/Plugins/WearableLanternsData/profile1.json"
     standard_file = game / "Data/SKSE/Plugins/StorageUtilData/profile1.json"
     base_bytes = b'{"int":{"brightness":208}}'
-    for phase in ("write", "records", "actors", "globals", "startup-list", "read", "keyword", "standard", "base"):
+    for phase in ("write", "records", "actors", "globals", "startup-list", "read", "keyword", "standard", "typed-edits", "base"):
+        if phase == "typed-edits":
+            sibling, = store.rglob("storageutildata/sample/typedlists.json")
+            seeded = sibling.with_name("edits.json")
+            seeded.touch(mode=0o600)
+            seeded.write_bytes(b'{"intList":{"shared":[17]},"floatList":{"shared":[1.5,0.25]},'
+                               b'"stringList":{"shared":["Old"]}}')
         if phase == "base":
             test.assertEqual(list(game.iterdir()), [])
             base_file.parent.mkdir(parents=True)
@@ -326,7 +332,7 @@ def check_owned_settings_sequence(test, binary, dll, bootstrap, root, scripts, e
         result = subprocess.run([binary, dll, scripts / "JsonUtil.pex", bootstrap, game, store,
                                  phase, executable, owner_digest, *extra],
                                 capture_output=True, text=True, timeout=30)
-        test.assertEqual(result.returncode, 0, result.stderr)
+        test.assertEqual(result.returncode, 0, f"{phase}: {result.stderr}")
         if phase == "actors":
             # Only the omitted NPC and the over-budget Save should fault.
             test.assertEqual(len(result.stderr.splitlines()), 2, result.stderr)
@@ -334,6 +340,8 @@ def check_owned_settings_sequence(test, binary, dll, bootstrap, root, scripts, e
             test.assertRegex(result.stderr, r"StorageUtil capture vm=4 .*work=750000\b")
     test.assertEqual(base_file.read_bytes(), base_bytes)
     test.assertEqual(standard_file.read_bytes(), base_bytes)
+    edits, = store.rglob("storageutildata/sample/edits.json")
+    test.assertEqual(json.loads(edits.read_bytes()), {"intList": {"shared": [17]}, "stringList": {}, "floatList": {}})
     standard, = store.rglob("storageutildata/profile1.json")
     test.assertEqual(json.loads(standard.read_bytes()), {"int": {"brightness": 64}})
     nested, = store.rglob("storageutildata/sample/config/values.json")
