@@ -25,7 +25,7 @@ def prototype(source,converter,codec):
     cpp=cpp.replace('mutex _specializationLock;', 'mutex _specializationLock;\nmap<vector<pair<uint32_t,MVKShaderMacroValue>>, shared_ptr<PrototypeFlight>> _prototypeFlights;')
     cpp=cpp.replace('uint64_t blocked=0, fail=0;', 'function<void()> nested; uint64_t throwKey=0; bool nestedMayProceed=false;\n    uint64_t blocked=0, fail=0;')
     cpp=cpp.replace('if (val.value.ui64 == _owner->blocked)', 'if (val.value.ui64 == _owner->blocked && !(_owner->nestedMayProceed && prototypeCompileDepth>1))')
-    cpp=cpp.replace('auto val=macros->front().second;', 'auto val=macros->front().second;\n        if (_owner->nested) {auto once=move(_owner->nested); _owner->nested={}; once();}')
+    cpp=cpp.replace('auto val=macros->front().second;', 'auto val=macros->front().second;\n        if (_owner->nested) {auto once=std::move(_owner->nested); _owner->nested={}; once();}')
     cpp=cpp.replace('_mtlLibrary = val.value.ui64', 'if (val.value.ui64==_owner->throwKey) throw runtime_error("authored compile exception");\n        _mtlLibrary = val.value.ui64')
     cpp=cpp.replace('owner.waitEntered(count);', 'owner.waitEntered(1); waitFollowers(7);')
     cpp=cpp.replace('constexpr unsigned count=8;', 'testFollowers=0; auto before=compiles.load();\n        constexpr unsigned count=8;')
@@ -92,7 +92,9 @@ class MacroFlightTests(base.MoltenLibraryTests):
             cpp.write_text(prototype(source,converter/'SPIRVToMSLConverter.h',codec))
             flags=['-std=c++17','-O2','-pthread','-Wall','-Wextra','-Werror','-Wno-unused-function']
             if os.getenv('SKYRIM_TEST_SANITIZERS')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
-            subprocess.run([cxx,*flags,str(cpp),'-o',str(tmp/'flight')],check=True,timeout=60)
+            metrics = base.metrics_object(tmp, flags)
+            subprocess.run([cxx, *flags, str(cpp), str(metrics), '-I', str(ROOT/'ios/runtime-port'),
+                            '-o', str(tmp/'flight')], check=True, timeout=60)
             result=subprocess.run([str(tmp/'flight')],capture_output=True,text=True,timeout=25)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('same_key_compile=8->1 production_enabled=false',result.stdout)
