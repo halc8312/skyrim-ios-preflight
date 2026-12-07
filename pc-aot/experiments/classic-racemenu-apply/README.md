@@ -505,3 +505,37 @@ runtime still needs a witnessed association between the live guest stream
 and its backing descriptor, including buffered or prefetched reads, before
 it can use this evidence during character editing. Another open by filename
 or a matching length alone cannot supply that association.
+
+### What to observe on the device
+
+The current `IOS_ECE_TRI` record distinguishes archive, loose and unknown
+sources. Its read ticket reaches the Win32 file shim only for a qualified
+loose stream. Multiple game file handles can share a cached archive file
+descriptor while maintaining different read positions. The original archive
+Open can read the size header before face parsing starts, and the backing
+reader can satisfy the request from an existing buffer. An earlier archive
+open, including one on the same thread, cannot identify the selected member.
+
+For a future diagnostic build, limit the observation to one requested
+female Argonian CharGen head per menu opening. Start at resource selection,
+before compressed Open, and stop at cache construction, rejection or timeout.
+
+1. On the first opening after launch, pair the selected path, returned stream
+   and retained archive owner through that specific Open. While the backing
+   object is live, resolve its file handle to a held descriptor. Check file
+   identity against the current profile winner and compare the entry range,
+   compression, expanded length and digest with the existing matcher. For
+   a buffered read, require the same backing identity and covered range.
+   An unobserved link leaves the source unverified.
+2. Close and reopen the editor in the same launch. On a cache hit, look for
+   an earlier verified construction of the same live TRI and entry serial.
+   Repeat with a copied profile containing a loose override. Check that
+   retirement, profile changes and overrides invalidate the old association.
+3. Report one bounded result per attempt, using a launch-local ordinal,
+   source class, physical/buffered/cache path, match results for backing
+   identity and member, and construction or retirement outcome. Keep paths,
+   file handles, offsets, pointers, digests and character data out of logs.
+
+These observations have not been captured on an iPhone. The existing
+archive fixture cannot establish whether a particular device load was cold
+or buffered, or which source populated a pre-existing cache entry.
