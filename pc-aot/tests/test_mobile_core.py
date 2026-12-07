@@ -124,6 +124,8 @@ int main(void) {
 #include <pthread.h>
 #include <stdio.h>
 #include "ios_runtime.h"
+#include "cpu_sampler.h"
+#include "performance_metrics.h"
 typedef struct { int width, height; } SDL_Window;
 static SDL_Window *ui_window;
 static uint64_t submitted_render_size;
@@ -133,12 +135,16 @@ static int metrics_active = 1;
 static pthread_mutex_t frame_metrics_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int on_main = 1;
 static int calls;
+static unsigned gap_count;
+static uint64_t clock_ns = 1, gap_start, gap_end;
 #define pthread_main_np test_main_thread
-enum { SKYRIM_PERF_FRAME_GAP };
 static void atomic_max(uint64_t *limit, uint64_t value) { if (*limit < value) *limit = value; }
-static uint64_t monotonic_ns(void) { return 1; }
-static void skyrim_perf_interval(int metric, uint64_t start, uint64_t end, int a, int b) {
-    (void)metric; (void)start; (void)end; (void)a; (void)b;
+static uint64_t monotonic_ns(void) { return clock_ns; }
+void skyrim_perf_interval(unsigned metric, uint64_t start, uint64_t end, int failed, uint64_t sleeps) {
+    assert(metric == SKYRIM_PERF_FRAME_GAP && start < end && !failed && !sleeps);
+}
+void skyrim_cpu_sampler_frame_gap(uint64_t start, uint64_t end) {
+    ++gap_count; gap_start = start; gap_end = end;
 }
 static void skyrim_benchmark_frame(uint64_t now) { (void)now; }
 static void skyrim_mobile_frame(void) { ++frames; }
@@ -178,6 +184,20 @@ int main(void) {
     skyrim_ios_render_submitted(1564, 720);
     assert(skyrim_ios_render_size_submitted(1564, 720));
     assert(!skyrim_ios_render_size_submitted(0, 0));
+
+    clock_ns += SKYRIM_PERF_STALL_THRESHOLD_NS;
+    skyrim_ios_present_result(0);
+    assert(gap_count == 0);
+    uint64_t last_success = clock_ns;
+    clock_ns += SKYRIM_PERF_STALL_THRESHOLD_NS + 1;
+    skyrim_ios_present_result(-1);
+    assert(gap_count == 0);
+    skyrim_ios_present_result(0);
+    assert(gap_count == 1 && gap_start == last_success && gap_end == clock_ns);
+    metrics_active = 0;
+    clock_ns += SKYRIM_PERF_STALL_THRESHOLD_NS + 1;
+    skyrim_ios_present_result(0);
+    assert(gap_count == 1);
 }
 ''')
             flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread"]
