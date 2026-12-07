@@ -195,6 +195,26 @@ class PapyrusInputTests(unittest.TestCase):
         self.check_refused({errno.EFBIG}, PAPYRUS)
         self.assertFalse(self.settings.exists())
 
+    def test_startup_reason_distinguishes_missing_files_from_failed_lookup_and_unpaired_mod(self):
+        def check(reason, *packages):
+            subprocess.run([self.binary, self.support, PROFILE, *packages],
+                           env={**os.environ, "SKYRIM_TEST_PAPYRUS_INPUT_ISSUE": reason},
+                           check=True, capture_output=True, timeout=8)
+        dll = self.view / "data/skSe/Plugins/STORAGEUTIL.DLL"
+        pex = self.view / "data/SCRIPTS/JsonUtil.pex"
+        dll.unlink()
+        check("dll", PAPYRUS)
+        dll.symlink_to(self.top / "outside")
+        check("unknown", PAPYRUS)
+        dll.unlink()
+        dll.write_bytes(DLL)
+        pex.unlink()
+        check("json", PAPYRUS)
+        pex.write_bytes(PEX)
+        self.write(self.overlay, "Data/Scripts/JsonUtil.pex", PEX)
+        check("pair", PAPYRUS, OVERLAY)
+        check("unknown", OVERLAY, PAPYRUS)
+
     def test_optional_lantern_snapshots_leave_the_base_pair_available(self):
         esp, pex = b"authored Lantern plugin", b"authored StorageUtil script"
         script = self.write(self.view, "data/SCRIPTS/StorageUtil.pex", pex)

@@ -134,6 +134,25 @@ def fixtures(directory):
         with ZipFile(inputs / "AuthoredDLL.zip", "w", ZIP_DEFLATED) as archive:
             archive.writestr("Data/SKSE/Plugins/Paired.dll", primary())
             archive.writestr("Data/SKSE/Plugins/OwnedWorker.dll", helper())
+        # Pre-upgrade packages. The old scanner counted DLLs in nested tools
+        # and repeated occurrences of one PEX function as an SKSE dependency.
+        repeated = b"GetNthChar"
+        script = b"\xfa\x57\xc0\xde\x03\x02\x00\x01" + bytes(14) + struct.pack(">H", 3)
+        script += (struct.pack(">H", len(repeated)) + repeated) * 3
+        for name, files, old_report in (
+            ("Earlier file check", {"Tools/SKSE/Plugins/Example.dll": b"tool", "Scripts/Names.pex": script},
+             {"skseDlls": 1, "skseScripts": 1}),
+            ("Earlier unchecked DLL", {"SKSE/Plugins/Paired.dll": primary()}, {"scanVersion": 1, "skseDlls": 0}),
+        ):
+            pid = str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+            package = directory / "LegacyFileCheck" / pid
+            for relative, content in files.items():
+                path = package / "Data" / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            (package / "package.json").write_text(json.dumps({"id": pid, "name": name, "archive": name + ".zip",
+                "files": len(files), "bytes": sum(map(len, files.values())), "plugins": [], "report": old_report}),
+                encoding="utf-8")
 
     original = directory / "Original/Data/interface/screens/owned.txt"
     original.parent.mkdir(parents=True)
@@ -578,7 +597,10 @@ def verify_dll_package(base, assets):
 
 def verify_dll(container, assets, summary):
     base = verify_original(container, assets, summary)
-    assert len(list((base / "Mods").glob("*/package.json"))) == 1
+    assert len(list((base / "Mods").glob("*/package.json"))) == 3
+    for original in (assets / "LegacyFileCheck").rglob("*"):
+        if original.is_file():
+            assert (base / "Mods" / original.relative_to(assets / "LegacyFileCheck")).read_bytes() == original.read_bytes()
     verify_dll_package(base, assets)
 
 

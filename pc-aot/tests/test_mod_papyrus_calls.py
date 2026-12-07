@@ -36,12 +36,44 @@ class ModPapyrusCalls(unittest.TestCase):
         main = root / "main.c"
         main.write_text(r'''
 #include "mod_papyrus_calls.h"
+#include <assert.h>
 #include <stdio.h>
 #include <strings.h>
 static bool model(const char *cls, const char *name, unsigned count) {
     return !strcasecmp(cls,"StorageUtil") && !strcasecmp(name,"TestMatch") && count == 2;
 }
 int main(int argc, char **argv) {
+    if (argc == 1) {
+        SkyrimPapyrusCall call = {.script = "StorageUtil", .modeled = true};
+        SkyrimPapyrusLaunch launch = {.captured = true, .common = PAPYRUS_SWITCH_OFF,
+            .storage = PAPYRUS_STORAGE_LANGUAGE, .util = PAPYRUS_UTIL_SCRIPT};
+        assert(skyrim_papyrus_call_status(&call, true, true, false, &launch) == PAPYRUS_OTHER_PROFILE);
+        assert(skyrim_papyrus_call_status(&call, true, false, true, &launch) == PAPYRUS_SWITCH_OFF);
+        launch.common = PAPYRUS_NO_JSON_SCRIPT;
+        assert(skyrim_papyrus_call_status(&call, true, false, true, &launch) == PAPYRUS_NO_JSON_SCRIPT);
+        launch.common = PAPYRUS_UNEXPLAINED;
+        assert(skyrim_papyrus_call_status(&call, true, false, true, &launch) == PAPYRUS_UNEXPLAINED);
+        launch.settings_ready = true;
+        assert(skyrim_papyrus_call_status(&call, true, false, true, &launch) == PAPYRUS_STORAGE_LANGUAGE);
+        launch.storage = PAPYRUS_STORAGE_SAVE;
+        assert(skyrim_papyrus_call_status(&call, true, false, true, &launch) == PAPYRUS_STORAGE_SAVE);
+        launch.storage = PAPYRUS_STORAGE_SCRIPT;
+        assert(skyrim_papyrus_call_status(&call, true, false, true, &launch) == PAPYRUS_STORAGE_SCRIPT);
+        assert(skyrim_papyrus_call_status(&call, true, true, true, &launch) == PAPYRUS_REQUESTED);
+        call.script = "PapyrusUtil";
+        assert(skyrim_papyrus_call_status(&call, true, false, true, &launch) == PAPYRUS_UTIL_SCRIPT);
+        call.script = "JsonUtil";
+        assert(skyrim_papyrus_call_status(&call, true, false, true, &launch) == PAPYRUS_UNEXPLAINED);
+        launch.captured = false;
+        assert(skyrim_papyrus_call_status(&call, true, false, false, &launch) == PAPYRUS_UNEXPLAINED);
+        call.modeled = false;
+        assert(skyrim_papyrus_call_status(&call, true, false, false, &launch) == PAPYRUS_ARGUMENT_COUNT);
+        call.native = true;
+        assert(skyrim_papyrus_call_status(&call, false, false, false, &launch) == PAPYRUS_UNSUPPORTED_NATIVE);
+        call.native = false;
+        assert(skyrim_papyrus_call_status(&call, false, false, false, &launch) == PAPYRUS_UNRESOLVED);
+        return 0;
+    }
     if (argc != 2) return 1;
     SkyrimPapyrusCalls report;
     skyrim_papyrus_calls(argv[1], model, &report);
@@ -73,6 +105,9 @@ int main(int argc, char **argv) {
         result = subprocess.run([self.binary, root or self.root], capture_output=True, text=True, check=True, timeout=10)
         counts, *rows = result.stdout.lower().splitlines()
         return counts, sorted(rows)
+
+    def test_report_uses_only_the_runtime_profile_and_verified_startup_reasons(self):
+        subprocess.run([self.binary], check=True, timeout=8)
 
     def test_directory_access_rejects_a_link_at_either_level(self):
         parent = self.root / "package"

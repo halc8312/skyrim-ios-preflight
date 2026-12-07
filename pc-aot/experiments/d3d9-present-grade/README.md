@@ -4,6 +4,16 @@ This experiment adds one authored display-space color grade to the last DXVK dra
 
 ## Integration point and cost
 
+### User-selected color tables
+
+An ENB-enabled host accepts a horizontal RGB cube from an imported preset. In Settings → MOD, open the preset, choose **Color LUT** and select the PNG. Enable that package in the current profile and restart the app. The source must be an 8-bit RGB/RGBA PNG with dimensions `N² × N`, with red increasing across a slice, green down and blue across slices (`2 ≤ N ≤ 64`). A profile can choose one table. **Use display settings** restores the ordinary display-color setting after restart. The table also works with the base game alone.
+
+DXVK uploads the cube when its backing image is created. The present shader uses two filtered color samples and mixes adjacent blue slices. It retains the game's alpha and applies the D3D9 gamma ramp after the table. Game HUD colors are included. A failed image upload restores the original display path, including the game's gamma ramp. The GPU test exercises that recovery on existing and newly created swapchains. Its HUD order test draws the same opaque panel before and after the color transform and checks every pixel. A point that precedes all HUD draws in the running game still needs verification.
+
+The Azurean author requires the Special Edition ENB/ENB Helper and Azurite weather system. Its weather-dependent lighting, depth effects and DLLs need additional engine integration. A compatible PNG from a user's preset can be selected independently. The author-provided **Azurite Weathers Lite for LE** lists both Dawnguard and Dragonborn as requirements. Its ESP and assets use the app's usual MOD import and master checks. [Azurean requirements](https://www.nexusmods.com/skyrimspecialedition/mods/53119), [Azurite Weathers Lite LE requirements](https://www.nexusmods.com/skyrim/mods/110802).
+
+The integration and cost figures below refer to the original warm display grade.
+
 Skydream's device and swapchain `Present` wrappers both reach `D3D9SwapChainEx::PresentImage`. DXVK already binds the game's backbuffer as input and a separate acquired image as output on the swapchain's private context. The grade runs after the existing sample, filter or sample average and before the game's optional gamma ramp. When a sync interval repeats an image, each repetition derives from the original backbuffer. [D3D9 bridge](https://github.com/meizfl/skydream/blob/ecf814f58292d70ad5cfb19a5c61b5d8d8006a4a/runtime/d3d9_bridge.cpp#L496), [swapchain](https://github.com/meizfl/skydream/blob/ecf814f58292d70ad5cfb19a5c61b5d8d8006a4a/third_party/dxvk/src/d3d9/d3d9_swapchain.cpp#L804), [present blitter](https://github.com/meizfl/skydream/blob/ecf814f58292d70ad5cfb19a5c61b5d8d8006a4a/third_party/dxvk/src/dxvk/dxvk_swapchain_blitter.cpp#L23).
 
 | Backbuffer | Existing presentation path | Extra work with the grade |

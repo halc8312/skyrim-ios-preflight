@@ -138,7 +138,9 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     + "\n#define SKYRIM_IOS_MOD_HOOKS 1\n#define SKYRIM_IOS_CLASSIC_PAPYRUSUTIL 1\n"
     + r'''
 enum { SKYRIM_FEATURE_PAPYRUSUTIL = 1, PC_GUEST_MOD_HOOK_VM_LIFECYCLE = 4 };
-static BOOL dllTrialPending, registrationDeferred, settingsRequested, settingsStaged;
+#include "mod_papyrus_calls.h"
+static BOOL dllTrialPending, registrationDeferred, settingsRequested;
+static SkyrimPapyrusLaunch papyrusLaunch;
 static BOOL frozenEnabled, genericReady;
 static unsigned selectedHooks;
 static const char *skyrim_feature_key(unsigned f) { assert(f == SKYRIM_FEATURE_PAPYRUSUTIL); return "papyrusutil"; }
@@ -383,9 +385,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     frozenEnabled = NO; assert(!SettingsLaunchAllowed()); frozenEnabled = YES;
     selectedHooks = 0; assert(!SettingsLaunchAllowed()); selectedHooks = PC_GUEST_MOD_HOOK_VM_LIFECYCLE;
     launchPackageIds = @[]; assert(!SettingsLaunchAllowed()); launchPackageIds = @[named];
-    assert(skyrim_mods_start_dll_trial(YES) && settingsStaged && bridgeSelection == 2 && bridgeCalls == baseline + 1);
+    assert(skyrim_mods_start_dll_trial(YES) && papyrusLaunch.settings_ready && bridgeSelection == 2 && bridgeCalls == baseline + 1);
     assert(!SkyUITrialSelected(launchSetup));
-    assert(prepareForPlay(NO, game) && skyrim_mods_start_dll_trial(NO) && !settingsStaged && bridgeSelection == 0);
+    assert(prepareForPlay(NO, game) && skyrim_mods_start_dll_trial(NO) && !papyrusLaunch.settings_ready && bridgeSelection == 0);
     genericReady = YES;
     assert(prepareForPlay(NO, game) && skyrim_mods_start_dll_trial(NO) && bridgeSelection == 2);
     running[@"skyuiTrial"] = @YES;

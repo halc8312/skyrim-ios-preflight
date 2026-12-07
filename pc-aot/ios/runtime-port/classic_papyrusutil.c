@@ -98,23 +98,28 @@ static ClassicValueFunction selected[ALL_FUNCTIONS];
 static atomic_ullong published, calls, refused_stale, commits, discards, errors;
 
 static bool contains_method(const ClassicValueFunction *table, size_t count,
-                            const char *script, const char *name, unsigned arity) {
-    if (!script || !name || arity > CLASSIC_VALUES_ARGS) return false;
+                            const char *script, const char *name, int arity) {
+    if (!script || !name) return false;
     for (size_t i = 0; i < count; ++i) {
         const ClassicValueFunction *row = &table[i];
-        if (row->count == arity && !strcasecmp(row->class_name, script) && !strcasecmp(row->name, name))
+        if ((arity < 0 || row->count == (unsigned)arity) &&
+            !strcasecmp(row->class_name, script) && !strcasecmp(row->name, name))
             return true;
     }
     return false;
 }
 
 bool skyrim_papyrusutil_models_method(const char *script, const char *name, unsigned arity) {
-    return contains_method(functions, ALL_FUNCTIONS, script, name, arity);
+    return arity <= CLASSIC_VALUES_ARGS && contains_method(functions, ALL_FUNCTIONS, script, name, (int)arity);
+}
+
+bool skyrim_papyrusutil_models_name(const char *script, const char *name) {
+    return contains_method(functions, ALL_FUNCTIONS, script, name, -1);
 }
 
 bool skyrim_papyrusutil_requested_method(const char *script, const char *name, unsigned arity) {
-    return contains_method(selected, (size_t)atomic_load_explicit(&published, memory_order_acquire),
-                           script, name, arity);
+    return arity <= CLASSIC_VALUES_ARGS && contains_method(selected,
+        (size_t)atomic_load_explicit(&published, memory_order_acquire), script, name, (int)arity);
 }
 
 static SkyrimPapyrusUtilBackend backend;

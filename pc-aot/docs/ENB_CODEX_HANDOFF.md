@@ -4,7 +4,15 @@
 
 ## 1. いまの状態
 
-### 起動時のプリセット診断（2026-12-01）
+### プロファイルごとに選べる色調LUT（2026-12-07）
+
+ENBを有効にしたホストでは「設定 → MOD → 取り込んだENBプリセットの詳細 → 色調LUT」で横一列のRGB LUT画像を選び、MODを有効にしてアプリを完全に起動し直すと、通常のDXVK描画で色調を適用します。対応するPNGと通常版ゲーム本体で試せます。色はゲームのHUDにも掛かり、UIKitの操作ボタンは元の色のままです。対応レイアウト、ゲーム内の明るさとの順序、GPUでの失敗時の復帰と検証は[描画試験](../experiments/d3d9-present-grade/README.md)にあります。
+
+今回の起動記録は `IOS_ENB_LAUNCH schema=2 status=… fx=0 lut=…` です。`lut` は0が選択なし・無効、1がホストに画像を引き渡し済み、2が読み込み・受付の失敗です。実際のGPU上の生成は起動記録の後になります。`fx` はプリセットのシェーダー本体をゲーム中に実行したかを区別します。旧バージョンの診断は下記の書式で読めます。
+
+Azurean ENBの作者指定はSE用ENBとENB Helper SEを使います。天候連動、深度効果、最終画像のHUD前への挿入は本編では未確認です。Azurite Weathers LiteのLE版にはDawnguardとDragonbornが必要です。自作のLE天候プラグインではマスター不足時の判定、WTHRと空のテクスチャの配置、元データの保持をPCで試験しています。[Azurean ENB](https://www.nexusmods.com/skyrimspecialedition/mods/53119)、[Azurite Weathers Lite LE](https://www.nexusmods.com/skyrim/mods/110802)。
+
+### 以前のプリセット診断（2026-12-01）
 
 `SKYRIM_IOS_CLASSIC_SKSE=1 SKYRIM_IOS_ENB=1 scripts/build-title-host.sh` で、ホストのビルド対象に試作の実行器・ランタイム・D3D9シェーダーコンパイラを加えます。`SKYRIM_IOS_ENB` は既定でオフです。この構成でアプリの詳細診断を有効にすると、起動時に確定したプロファイルの有効なMODから最優先の `Data/enbseries.ini` と、単体プリセットの`EnbPreset/enbseries.ini`を探します。元のゲームのDataは候補に含めません。同じビルドでは「設定 → MOD」から単体プリセットをZIP・フォルダ・対応版の7z/RARで追加できます。候補を1つに絞ったアーカイブまたはフォルダを選んでください。複数の`enbseries.ini`を含むものと、Windows実行ファイルしかないものは単体プリセットとして取り込みません。ゲームデータやFOMODがあるMODは従来の取り込みを使用します。
 

@@ -453,8 +453,26 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 
 - (void)testInstalledModDllDiagnostics {
+    self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-InspectLegacyFileCheck"];
     [self.app launch];
     [self openHub];
+    NSString *outdated = @"Open this MOD to update its file check.";
+    NSString *clean = @"No known format issue found in the files checked.";
+    NSPredicate *before = [NSPredicate predicateWithFormat:@"label CONTAINS %@", outdated];
+    NSPredicate *after = [NSPredicate predicateWithFormat:@"label CONTAINS %@", clean];
+    XCUIElement *old = [self findRow:@"Earlier file check"];
+    XCTAssertTrue([old.staticTexts matchingPredicate:before].firstMatch.exists);
+    XCTAssertFalse([old.staticTexts matchingPredicate:[NSPredicate predicateWithFormat:@"label CONTAINS %@", @"SKSE"]].firstMatch.exists);
+    [self openModDetails:@"Earlier file check"];
+    XCTAssertTrue([self.app.staticTexts[clean] waitForExistenceWithTimeout:10]);
+    XCTAssertFalse(self.app.navigationBars[@"Earlier file check"].buttons[@"Check DLLs"].exists);
+    XCTAssertFalse([self.app.staticTexts matchingPredicate:[NSPredicate predicateWithFormat:@"label CONTAINS %@", @"scripts contain SKSE references"]].firstMatch.exists);
+    [self goBackFrom:@"Earlier file check"];
+    old = [self findRow:@"Earlier file check"];
+    XCTAssertTrue([old.staticTexts matchingPredicate:after].firstMatch.exists);
+    [self openModDetails:@"Earlier unchecked DLL"];
+    XCTAssertTrue([self.app.navigationBars[@"Earlier unchecked DLL"].buttons[@"Check DLLs"] waitForExistenceWithTimeout:10]);
+    [self goBackFrom:@"Earlier unchecked DLL"];
     [self checkInstalledModDllDiagnostics];
 }
 #endif

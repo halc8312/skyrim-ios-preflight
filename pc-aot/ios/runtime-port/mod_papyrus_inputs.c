@@ -154,13 +154,18 @@ int skyrim_papyrus_inputs_open(int support_fd, const char *profile_id,
     if (error) return error;
 
     error = snapshot(inputs.game_fd, dll_path, DLL_LIMIT, &inputs.dll, &inputs.dll_size);
-    if (!error) error = snapshot(inputs.game_fd, pex_path, PEX_LIMIT, &inputs.pex, &inputs.pex_size);
+    if (error == ENOENT) out->problem = SKYRIM_PAPYRUS_DLL_ABSENT;
+    if (!error) {
+        error = snapshot(inputs.game_fd, pex_path, PEX_LIMIT, &inputs.pex, &inputs.pex_size);
+        if (error == ENOENT) out->problem = SKYRIM_PAPYRUS_JSON_ABSENT;
+    }
     if (!error && (!inputs.dll_size || !inputs.pex_size)) error = ENOEXEC;
     if (!error) {
         int mods = owned_directory_at(support_fd, "Mods", &support, false);
         if (mods < 0) error = errno;
         else {
             error = validate_package_pair(mods, &support, package_ids, count, &inputs);
+            if (error == ENOENT || error == ESTALE) out->problem = SKYRIM_PAPYRUS_PAIR_UNCONFIRMED;
             close(mods);
         }
     }

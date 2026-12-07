@@ -567,6 +567,13 @@ static UIViewController *sculptEditorFixture(void) {
             [profile URLByAppendingPathComponent:@"Documents/My Games/Skyrim/CME_save"]);
 #endif
         copyFixture(baseline, plugins);
+        if ([NSProcessInfo.processInfo.arguments containsObject:@"-InspectLegacyFileCheck"]) {
+            NSURL *legacy = [fixtures URLByAppendingPathComponent:@"LegacyFileCheck"];
+            NSURL *mods = [profile.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Mods"];
+            for (NSURL *package in [NSFileManager.defaultManager contentsOfDirectoryAtURL:legacy
+                    includingPropertiesForKeys:nil options:0 error:NULL])
+                copyFixture(package, [mods URLByAppendingPathComponent:package.lastPathComponent]);
+        }
         if (bundledEce)
             copyFixture([fixtures URLByAppendingPathComponent:@"EceMods"],
                 [profile.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Mods"]);

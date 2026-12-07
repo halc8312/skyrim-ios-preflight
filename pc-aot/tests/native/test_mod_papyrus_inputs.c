@@ -10,6 +10,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -43,6 +45,11 @@ int main(int argc, char **argv) {
     int error = skyrim_papyrus_inputs_open(root, argv[2], (const char *const *)argv + 3,
                                           (size_t)(argc - 3), &inputs);
     printf("%d", error);
+    const char *problem = getenv("SKYRIM_TEST_PAPYRUS_INPUT_ISSUE");
+    if (problem) {
+        const char *const issues[] = {"unknown", "dll", "json", "pair"};
+        assert(inputs.problem < sizeof issues / sizeof issues[0] && !strcmp(problem, issues[inputs.problem]));
+    }
     if (error) {
         require_empty(&inputs);
     } else {

@@ -13,6 +13,22 @@
 #include <unistd.h>
 
 static const char *const classes[] = {"StorageUtil", "JsonUtil", "PapyrusUtil", "ActorUtil", "MiscUtil", "ObjectUtil"};
+
+SkyrimPapyrusCallStatus skyrim_papyrus_call_status(const SkyrimPapyrusCall *call, bool known_name,
+    bool requested, bool same_profile, const SkyrimPapyrusLaunch *launch) {
+    if (!call->modeled) {
+        if (known_name) return PAPYRUS_ARGUMENT_COUNT;
+        return call->native ? PAPYRUS_UNSUPPORTED_NATIVE : PAPYRUS_UNRESOLVED;
+    }
+    if (!launch->captured) return PAPYRUS_UNEXPLAINED;
+    if (!same_profile) return PAPYRUS_OTHER_PROFILE;
+    if (requested) return PAPYRUS_REQUESTED;
+    if (launch->common != PAPYRUS_UNEXPLAINED) return launch->common;
+    if (!launch->settings_ready) return PAPYRUS_UNEXPLAINED;
+    if (!strcasecmp(call->script, "StorageUtil")) return launch->storage;
+    if (!strcasecmp(call->script, "PapyrusUtil")) return launch->util;
+    return PAPYRUS_UNEXPLAINED;
+}
 enum { CLASSES = sizeof classes / sizeof classes[0], MAX_ENTRIES = 4096, MAX_FILES = 256, MAX_BYTES = 32 << 20, MAX_SITES = 32768,
        MAX_ARCHIVES = 8, MAX_METADATA = 8 << 20 };
 

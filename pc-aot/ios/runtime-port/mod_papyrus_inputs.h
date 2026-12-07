@@ -17,6 +17,9 @@ typedef struct {
     /* True only when StorageUtil.pex won from the DLL/JsonUtil package and
      * matched the installed view. An unowned snapshot is for lanterns only. */
     bool storage_pex_owned;
+    /* Set only for a known failure in the effective game view. */
+    enum { SKYRIM_PAPYRUS_INPUT_UNKNOWN, SKYRIM_PAPYRUS_DLL_ABSENT,
+           SKYRIM_PAPYRUS_JSON_ABSENT, SKYRIM_PAPYRUS_PAIR_UNCONFIRMED } problem;
 } SkyrimPapyrusInputs;
 
 /* Open the app's private settings directory and snapshot one paired package

@@ -126,6 +126,43 @@ class ModArchiveTests(unittest.TestCase):
                 (presets / "FACE.JSLOT").write_bytes(b"different")
                 self.assertEqual(self.run_driver("read-preset", root, "Face.jslot"), f"error {errno.EEXIST}\n")
 
+    def test_le_weather_override_and_sky_texture_reach_only_the_profile_view(self):
+        # Authored Classic TES4 + WTHR records. The load-order suite separately
+        # exercises all combinations of the two expansion masters.
+        def sub(kind, data):
+            return struct.pack("<4sH", kind, len(data)) + data
+
+        def record(kind, form_id, payload):
+            return struct.pack("<4sIIIIHH", kind, len(payload), 0, form_id, 0, 43, 0) + payload
+
+        masters = (b"Skyrim.esm", b"Dawnguard.esm", b"Dragonborn.esm")
+        header = sub(b"HEDR", struct.pack("<fII", 1.7, 2, 0x801))
+        for master in masters:
+            header += sub(b"MAST", master + b"\0") + sub(b"DATA", bytes(8))
+        weather = record(b"WTHR", 0x03000800, sub(b"EDID", b"AuthoredBlueSky\0"))
+        group = struct.pack("<4sI4sIHHI", b"GRUP", 24 + len(weather), b"WTHR", 0, 0, 0, 0) + weather
+        assets = {"AuthoredWeather.esp": record(b"TES4", 0, header) + group,
+                  "textures/sky/sky.dds": b"authored cloud texture override"}
+        with tempfile.TemporaryDirectory(dir=self.dir) as tmp:
+            root = Path(tmp)
+            game = root / "original"
+            sky = game / "Data/textures/sky/sky.dds"
+            sky.parent.mkdir(parents=True)
+            sky.write_bytes(b"original sky")
+            pkg = self.make_zip("le-weather.zip", {"Release/Data/" + k: v for k, v in assets.items()})
+            archive = pkg.read_bytes()
+            self.assertIn("root 1 [Release/Data/]", self.run_driver("root", pkg))
+            data = root / "package"
+            data.mkdir()
+            self.run_driver("extract", pkg, data)
+            view = root / "view"
+            self.assertIn("deploy 0", self.run_driver("deploy", game, view, root / "conflicts.tsv", "weather", data))
+            for relative, expected in assets.items():
+                self.assertEqual((view / "Data" / relative).read_bytes(), expected)
+            self.assertEqual(sky.read_bytes(), b"original sky")
+            self.assertFalse((game / "Data/AuthoredWeather.esp").exists())
+            self.assertEqual(pkg.read_bytes(), archive)
+
     def test_bare_enb_is_staged_outside_the_game_data_with_no_binaries(self):
         archive = self.make_zip("bare-preset.zip", {
             "Preset/EnbSeries.INI": b"[EFFECT]\nEnableEffect=true\n",

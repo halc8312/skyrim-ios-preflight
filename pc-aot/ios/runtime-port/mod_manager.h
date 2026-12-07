@@ -37,6 +37,9 @@ void skyrim_mods_report_mesh_launch(void);
 int skyrim_mods_acquire_papyrus_inputs(SkyrimPapyrusInputs *inputs);
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
 int skyrim_mods_acquire_settings_for_play(SkyrimPapyrusInputs *inputs);
+#include "mod_papyrus_calls.h"
+/* Record a confirmed startup failure while opening one of the selected APIs. */
+void skyrim_mods_note_papyrus_status(SkyrimPapyrusCallStatus status, bool storage);
 #endif
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_SKSE

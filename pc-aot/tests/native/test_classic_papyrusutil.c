@@ -3,6 +3,7 @@
 #define _DEFAULT_SOURCE
 #include "x86.h"
 #include "classic_papyrusutil.h"
+#include "classic_papyrus_status.h"
 #include "classic_vm_epoch.h"
 #include <assert.h>
 #include <pthread.h>
@@ -122,6 +123,11 @@ static void expect(uint64_t calls, uint64_t stale, uint64_t commits, uint64_t di
 }
 
 int main(int argc, char **argv) {
+    assert(skyrim_papyrusutil_models_name("jSonUtil", "GetINTValue"));
+    assert(skyrim_papyrusutil_models_method("JsonUtil", "GetIntValue", 3));
+    assert(!skyrim_papyrusutil_models_method("JsonUtil", "GetIntValue", UINT32_MAX));
+    assert(!skyrim_papyrusutil_models_name("ActorUtil", "GetIntValue"));
+    assert(!skyrim_papyrusutil_models_name(NULL, NULL));
     SkyrimPapyrusUtilBackend backend = {fake_invoke, fake_commit, fake_discard, fake_read, fake_copy, NULL, NULL};
     if (argc == 2 && !strcmp(argv[1], "keyword")) {
         check_keyword_publication(&backend);

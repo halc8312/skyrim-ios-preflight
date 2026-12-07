@@ -117,7 +117,11 @@ static void close_papyrusutil_scope(void) {
 }
 
 static void publish_papyrusutil(void) {
-    if (!classic_input_verified || !skyrim_mods_feature_enabled(SKYRIM_FEATURE_PAPYRUSUTIL)) return;
+    if (!skyrim_mods_feature_enabled(SKYRIM_FEATURE_PAPYRUSUTIL)) return;
+    if (!classic_input_verified) {
+        skyrim_mods_note_papyrus_status(PAPYRUS_GAME_IDENTITY, false);
+        return;
+    }
     SkyrimPapyrusInputs selected;
     const int acquired = skyrim_mods_acquire_settings_for_play(&selected);
     if (acquired) {
@@ -136,6 +140,8 @@ static void publish_papyrusutil(void) {
     SkseClassicSettings *settings = NULL;
     SkseSettingsStatus status = skse_classic_settings_open(&inputs, &settings);
     if (status != SKSE_SETTINGS_OK) {
+        if (status == SKSE_SETTINGS_VERSION || status == SKSE_SETTINGS_SIGNATURE)
+            skyrim_mods_note_papyrus_status(PAPYRUS_PAIR_API, false);
         skyrim_mods_release_papyrus_inputs(&selected);
         fprintf(stderr, "IOS_PAPYRUSUTIL_OPEN status=%u\n", (unsigned)status);
         return;
@@ -143,6 +149,8 @@ static void publish_papyrusutil(void) {
     if (selected.util_pex) {
         SkseSettingsStatus util = skse_classic_settings_enable_util(settings, inputs.epoch,
             selected.util_pex, selected.util_pex_size);
+        if (util == SKSE_SETTINGS_VERSION || util == SKSE_SETTINGS_SIGNATURE)
+            skyrim_mods_note_papyrus_status(PAPYRUS_SCRIPT_API, false);
         if (util != SKSE_SETTINGS_OK)
             fprintf(stderr, "IOS_PAPYRUSUTIL_UTIL skipped=%u\n", (unsigned)util);
     }
@@ -153,6 +161,8 @@ static void publish_papyrusutil(void) {
     if (save_hooks && selected.storage_pex_owned) {
         const SkseSettingsStatus result = skse_classic_storage_enable_globals(settings, inputs.epoch,
             selected.storage_pex, selected.storage_pex_size);
+        if (result == SKSE_SETTINGS_VERSION || result == SKSE_SETTINGS_SIGNATURE)
+            skyrim_mods_note_papyrus_status(PAPYRUS_SCRIPT_API, true);
         if (result != SKSE_SETTINGS_OK)
             fprintf(stderr, "IOS_PAPYRUSUTIL_STORAGE skipped=%u\n", (unsigned)result);
     }

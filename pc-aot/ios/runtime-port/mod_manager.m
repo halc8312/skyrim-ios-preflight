@@ -91,7 +91,8 @@
 #include "classic_dll.h"
 #include "mod_highheel_scene_requests.h"
 static BOOL dllTrialPending;
-static BOOL registrationDeferred, settingsRequested, settingsStaged;
+static BOOL registrationDeferred, settingsRequested;
+static SkyrimPapyrusLaunch papyrusLaunch;
 #endif
 /* classic_skse_control.h, in the staged skse_system.c */
 void skyrim_classic_control_form_deleted(struct CPU *cpu, uint32_t vm, uint64_t handle);
@@ -1010,7 +1011,9 @@ static uint32_t SelectModHooks(uint32_t requested, BOOL inventoryFit, bool heelT
         NSUUID *profileId = [[NSUUID alloc] initWithUUIDString:activeProfile];
         const BOOL supportsLoad = (compiled & PC_GUEST_MOD_HOOK_FRESH_LOAD) &&
             (plan->groups & PC_GUEST_MOD_HOOK_FRESH_LOAD_REQUIRED) == PC_GUEST_MOD_HOOK_FRESH_LOAD_REQUIRED;
-        if (supportsLoad && profileId && skyrim_mobile_classic_game_language(&text, &voices)) {
+        const BOOL hasLanguage = supportsLoad && profileId && skyrim_mobile_classic_game_language(&text, &voices);
+        if (supportsLoad && profileId && !hasLanguage) papyrusLaunch.storage = PAPYRUS_STORAGE_LANGUAGE;
+        if (hasLanguage) {
             uuid_t idBytes;
             [profileId getUUIDBytes:idBytes];
             if (skyrim_save_app_configure_storage(saveProfile.fileSystemRepresentation, idBytes, text, voices))
@@ -1228,6 +1231,17 @@ static void FreezeFeatures(NSDictionary *profile, NSString *game) {
     }
     if (enabledKeys.count) launchSetup[@"features"] = enabledKeys;
     __atomic_store_n(&launchFeatureMask, mask, __ATOMIC_RELAXED);
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+    if (!settingsRequested) papyrusLaunch.common = PAPYRUS_SWITCH_OFF;
+    else if (launchWithoutMods) papyrusLaunch.common = PAPYRUS_SAFE_MODE;
+    else if (launchPluginListFailed) papyrusLaunch.common = PAPYRUS_PLUGIN_LIST;
+    else if (!ValidId(activeProfile) || reasons[SKYRIM_FEATURE_PAPYRUSUTIL] == 6)
+        papyrusLaunch.common = PAPYRUS_NAMED_PROFILE;
+    else if (reasons[SKYRIM_FEATURE_PAPYRUSUTIL] == 2) papyrusLaunch.common = PAPYRUS_NO_PROVIDER;
+    else if (reasons[SKYRIM_FEATURE_PAPYRUSUTIL] == 4) papyrusLaunch.common = PAPYRUS_NO_HOOK;
+    if (papyrusLaunch.storage == PAPYRUS_UNEXPLAINED && !(pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_FRESH_LOAD))
+        papyrusLaunch.storage = PAPYRUS_STORAGE_SAVE;
+#endif
 }
 
 void skyrim_mods_report_features_at_exit(void) {
@@ -1309,7 +1323,7 @@ static BOOL SettingsLaunchAllowed(void) {
 
 BOOL skyrim_mods_start_dll_trial(BOOL settingsPublished) {
     if (settingsPublished && !SettingsLaunchAllowed()) return NO;
-    settingsStaged = settingsPublished;
+    papyrusLaunch.settings_ready = settingsPublished;
     const BOOL trialReady = dllTrialPending &&
         SKStartDllTrial((pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_VM_LIFECYCLE) != 0);
     dllTrialPending = NO;
@@ -1328,6 +1342,7 @@ BOOL skyrim_mods_prepare_skyui_trial(BOOL skyui_listed, NSString *game_view) {
     BOOL selectNow = YES;
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
     dllTrialPending = PlanDllTrial(profile, game_view);
+    papyrusLaunch = (SkyrimPapyrusLaunch){.captured = true};
     settingsRequested = FeatureSelected(profile, SKYRIM_FEATURE_PAPYRUSUTIL);
     /* High Heels needs the SkyUI selection during FreezeFeatures. Without
      * SkyUI, keep the original callbacks until a DLL provider is staged. */
@@ -1805,7 +1820,30 @@ int skyrim_mods_acquire_papyrus_inputs(SkyrimPapyrusInputs *inputs) {
 }
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
 int skyrim_mods_acquire_settings_for_play(SkyrimPapyrusInputs *inputs) {
-    return AcquirePapyrusInputs(inputs, YES);
+    int error = AcquirePapyrusInputs(inputs, YES);
+    if (!inputs) return error;
+    if (!error) {
+        if (!inputs->util_pex) papyrusLaunch.util = PAPYRUS_UTIL_SCRIPT;
+        if (!inputs->storage_pex_owned && papyrusLaunch.storage == PAPYRUS_UNEXPLAINED)
+            papyrusLaunch.storage = PAPYRUS_STORAGE_SCRIPT;
+    } else {
+        switch (inputs->problem) {
+            case SKYRIM_PAPYRUS_DLL_ABSENT: papyrusLaunch.common = PAPYRUS_NO_DLL; break;
+            case SKYRIM_PAPYRUS_JSON_ABSENT: papyrusLaunch.common = PAPYRUS_NO_JSON_SCRIPT; break;
+            case SKYRIM_PAPYRUS_PAIR_UNCONFIRMED: papyrusLaunch.common = PAPYRUS_UNVERIFIED_PAIR; break;
+            default: break;
+        }
+    }
+    return error;
+}
+
+void skyrim_mods_note_papyrus_status(SkyrimPapyrusCallStatus status, bool storage) {
+    if (status == PAPYRUS_GAME_IDENTITY || status == PAPYRUS_PAIR_API)
+        papyrusLaunch.common = status;
+    else if (status == PAPYRUS_SCRIPT_API) {
+        if (storage) papyrusLaunch.storage = status;
+        else papyrusLaunch.util = status;
+    }
 }
 #endif
 #endif
@@ -1991,6 +2029,20 @@ static void RecordExtractedTexture(const char *relative, int fd, void *context) 
     observed[key] = [NSData dataWithBytes:&value length:sizeof value];
 }
 
+static const NSInteger PackageFileCheckVersion = 2;
+
+/* Inspect only the installed layout. Conversion belongs exclusively to import. */
+static NSDictionary *ScanPackageFiles(NSString *data) {
+    SkyrimModReport r;
+    if (!data.length || skyrim_mod_analyze(data.fileSystemRepresentation, &r)) return nil;
+    return @{@"scanVersion":@(PackageFileCheckVersion), @"incomplete":@(r.incomplete), @"plugins":@(r.plugins), @"sePlugins":@(r.se_plugins), @"esl":@(r.esl), @"bsas":@(r.bsas),
+        @"seBsas":@(r.se_bsas), @"foreignBsas":@(r.foreign_bsas), @"textures":@(r.textures), @"dx10":@(r.dx10_textures),
+        @"bc7":@(r.bc7_textures), @"tex4k":@(r.textures_4k), @"noMips":@(r.textures_no_mips), @"maxTexture":@(r.max_texture),
+        @"textureMB":@(r.texture_bytes >> 20), @"meshes":@(r.meshes), @"seMeshes":@(r.se_meshes), @"foreignMeshes":@(r.foreign_meshes),
+        @"hkx64":@(r.hkx_64bit), @"scripts":@(r.scripts), @"skseScripts":@(r.skse_scripts), @"mcm":@(r.mcm_scripts), @"skseDlls":@(r.skse_dlls),
+        @"unknownTextures":@(r.textures_unknown), @"textureBytes":@(r.texture_bytes)};
+}
+
 static BOOL ProcessStaged(NSString *data, NSMutableDictionary *package, NSDictionary<NSString *, NSData *> *observed,
                           NSString **message) {
     (void)message;
@@ -2052,14 +2104,7 @@ static BOOL ProcessStaged(NSString *data, NSMutableDictionary *package, NSDictio
         free(counts);
     }
     package[@"optimized"] = opt;
-    SkyrimModReport r;
-    skyrim_mod_analyze(data.fileSystemRepresentation, &r);
-    package[@"report"] = @{@"scanVersion":@2, @"incomplete":@(r.incomplete), @"plugins":@(r.plugins), @"sePlugins":@(r.se_plugins), @"esl":@(r.esl), @"bsas":@(r.bsas),
-        @"seBsas":@(r.se_bsas), @"foreignBsas":@(r.foreign_bsas), @"textures":@(r.textures), @"dx10":@(r.dx10_textures),
-        @"bc7":@(r.bc7_textures), @"tex4k":@(r.textures_4k), @"noMips":@(r.textures_no_mips), @"maxTexture":@(r.max_texture),
-        @"textureMB":@(r.texture_bytes >> 20), @"meshes":@(r.meshes), @"seMeshes":@(r.se_meshes), @"foreignMeshes":@(r.foreign_meshes),
-        @"hkx64":@(r.hkx_64bit), @"scripts":@(r.scripts), @"skseScripts":@(r.skse_scripts), @"mcm":@(r.mcm_scripts), @"skseDlls":@(r.skse_dlls),
-        @"unknownTextures":@(r.textures_unknown), @"textureBytes":@(r.texture_bytes)};
+    package[@"report"] = ScanPackageFiles(data) ?: @{@"scanVersion":@(PackageFileCheckVersion), @"incomplete":@YES};
     return YES;
 }
 
@@ -3512,6 +3557,7 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #endif
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
 @property(nonatomic, strong) NSURL *dllProbeFolder;
+- (void)updateDllCheckForPackage:(NSString *)pid report:(NSDictionary *)report;
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 @property(nonatomic, copy) NSDictionary<NSNumber *,void (^)(void)> *eceActions;
@@ -3533,6 +3579,59 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, NSDictionary *package,
                               NSString *file, NSData *data, const SkyrimRaceMenuPreset *preset);
 #endif
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+static NSString *PapyrusCallStatusText(SkyrimPapyrusCallStatus status) {
+    switch (status) {
+    case PAPYRUS_UNEXPLAINED: return T(@"No registration request was found. The startup checks did not identify why.",
+        @"登録要求を確認できませんでした。起動時の情報では理由を特定できません。");
+    case PAPYRUS_UNSUPPORTED_NATIVE: return T(@"Unsupported native function",
+        @"未対応のネイティブ関数");
+    case PAPYRUS_UNRESOLVED: return T(@"No native match · May be a script function",
+        @"対応するネイティブ関数なし · スクリプト関数の可能性あり");
+    case PAPYRUS_ARGUMENT_COUNT: return T(@"This function name is supported with a different number of arguments.",
+        @"この関数名には対応していますが、呼び出しの引数の数が異なります。");
+    case PAPYRUS_OTHER_PROFILE: return T(@"This profile was not used at startup. Restart with it selected to check registration.",
+        @"今回の起動は別のプロファイルです。このプロファイルを選んで再起動すると登録状況を確認できます。");
+    case PAPYRUS_SWITCH_OFF: return T(@"PapyrusUtil 3.3 was off when this profile started.",
+        @"このプロファイルの起動時にはPapyrusUtil 3.3がオフでした。");
+    case PAPYRUS_SAFE_MODE: return T(@"Disabled by safe mode.",
+        @"セーフモードで無効になりました。");
+    case PAPYRUS_PLUGIN_LIST: return T(@"The startup plugin list could not be verified.",
+        @"起動時のプラグイン一覧を確認できませんでした。");
+    case PAPYRUS_NAMED_PROFILE: return T(@"PapyrusUtil requires a named profile. Select one and restart.",
+        @"PapyrusUtilには追加したプロファイルが必要です。選択して再起動してください。");
+    case PAPYRUS_NO_PROVIDER: return T(@"The startup scan did not detect a StorageUtil DLL in the active mod packages.",
+        @"起動時に、有効なMODからStorageUtilのDLLを検出できませんでした。");
+    case PAPYRUS_NO_HOOK: return T(@"This game build lacks the Papyrus registration hook.",
+        @"このゲームビルドにはPapyrusの登録に必要なフックがありません。");
+    case PAPYRUS_GAME_IDENTITY: return T(@"The LE executable required for PapyrusUtil could not be verified at startup.",
+        @"PapyrusUtilに必要なLEの実行ファイルを起動時に確認できませんでした。");
+    case PAPYRUS_NO_DLL: return T(@"StorageUtil.dll was missing from the running game view.",
+        @"起動時のゲームフォルダにStorageUtil.dllがありませんでした。");
+    case PAPYRUS_NO_JSON_SCRIPT: return T(@"JsonUtil.pex was missing from the running game view.",
+        @"起動時のゲームフォルダにJsonUtil.pexがありませんでした。");
+    case PAPYRUS_UNVERIFIED_PAIR: return T(@"Startup could not verify StorageUtil.dll and JsonUtil.pex from the same winning mod.",
+        @"起動時に同じ優先MODのStorageUtil.dllとJsonUtil.pexを確認できませんでした。");
+    case PAPYRUS_PAIR_API: return T(@"The selected DLL and JsonUtil.pex failed the PapyrusUtil 3.3 version or API check.",
+        @"起動時に選ばれたDLLとJsonUtil.pexが、PapyrusUtil 3.3の版またはAPIの検査に合格しませんでした。");
+    case PAPYRUS_UTIL_SCRIPT: return T(@"Startup could not verify a winning PapyrusUtil.pex from the mod supplying the DLL.",
+        @"起動時に、DLLを提供したMODのPapyrusUtil.pexが優先されていることを確認できませんでした。");
+    case PAPYRUS_STORAGE_SCRIPT: return T(@"Startup could not verify a winning StorageUtil.pex from the mod supplying the DLL.",
+        @"起動時に、DLLを提供したMODのStorageUtil.pexが優先されていることを確認できませんでした。");
+    case PAPYRUS_SCRIPT_API: return T(@"The selected class script failed the PapyrusUtil 3.3 version or API check.",
+        @"起動時に選ばれたクラスのスクリプトが、PapyrusUtil 3.3の版またはAPIの検査に合格しませんでした。");
+    case PAPYRUS_STORAGE_LANGUAGE: return T(@"StorageUtil could not identify the game language at startup. Select the game text language and restart.",
+        @"StorageUtilが起動時のゲーム言語を確認できませんでした。ゲームの文字言語を選んで再起動してください。");
+    case PAPYRUS_STORAGE_SAVE: return T(@"StorageUtil could not prepare per-save storage at startup.",
+        @"起動時にStorageUtilのセーブ別の保存機能を準備できませんでした。");
+    case PAPYRUS_REQUESTED: return T(@"Partial support · Registration requested this launch",
+        @"一部対応 · 今回の起動で登録を要求済み");
+    case PAPYRUS_STATUS_COUNT: break;
+    }
+    return nil;
+}
+#endif
+
 @implementation SKListController
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 - (void)viewDidAppear:(BOOL)animated {
@@ -3546,6 +3645,8 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
     NSString *progress = T(@"Checking scripts and LE archives…", @"スクリプトとLE用アーカイブを確認中…");
     if (busy) { skyrim_mobile_show_notice(progress); return; }
     NSString *data = CanonicalSupportPath([PackageDir(self.callsPackage) stringByAppendingPathComponent:@"Data"]);
+    NSString *inspectedProfile = [SelectedProfile()[@"id"] copy];
+    NSString *inspectedPackage = [self.callsPackage copy];
     SKListController *results = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     results.title = self.title;
     results.lines = @[progress];
@@ -3576,29 +3677,34 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
                                            @"StorageUtilでは全体（None）とプレイヤーを対象とする一部の関数を使えます。NPC別の値や、ゲーム内の物を並べたリストには未対応です。")];
                         break;
                     }
-                NSArray<NSString *> *labels = @[
-                    T(@"Unsupported native function", @"未対応のネイティブ関数"),
-                    T(@"No native match · May be a script function", @"対応するネイティブ関数なし · スクリプト関数の可能性あり"),
-                    T(@"Not prepared this launch · Name and argument count match", @"今回の起動では未準備 · 関数名と引数の数が一致"),
-                    T(@"Partial support · Registration requested this launch", @"一部対応 · 今回の起動で登録を要求済み")];
-                unsigned char assessment[SKYRIM_PAPYRUS_CALL_ROWS];
-                BOOL missing = NO;
+                const BOOL sameProfile = [inspectedProfile isEqual:activeProfile];
+                if (report->count && sameProfile && papyrusLaunch.captured && inspectedPackage &&
+                    ![launchPackageIds containsObject:inspectedPackage])
+                    [lines addObject:T(@"This mod was not loaded at startup. The list shows calls found in its files.",
+                                       @"このMODは今回の起動で読み込まれていません。一覧にはファイル内で見つかった呼び出しを表示します。")];
+                if (report->count && sameProfile && papyrusLaunch.captured &&
+                    [inspectedProfile isEqual:SelectedProfile()[@"id"]] &&
+                    FeatureSelected(SelectedProfile(), SKYRIM_FEATURE_PAPYRUSUTIL) != settingsRequested)
+                    [lines addObject:T(@"The PapyrusUtil switch has changed since startup. Restart to apply it.",
+                                       @"起動後にPapyrusUtilのスイッチが変わりました。変更は再起動後に反映されます。")];
+                SkyrimPapyrusCallStatus assessment[SKYRIM_PAPYRUS_CALL_ROWS];
                 for (unsigned i = 0; i < report->count; ++i) {
                     const SkyrimPapyrusCall *call = &report->calls[i];
-                    if (!call->modeled) assessment[i] = call->native ? 0 : 1;
-                    else if (skyrim_papyrusutil_requested_method(call->script, call->name, call->arity)) assessment[i] = 3;
-                    else { assessment[i] = 2; missing = YES; }
+                    const bool knownName = !call->modeled && skyrim_papyrusutil_models_name(call->script, call->name);
+                    const bool requested = sameProfile && call->modeled &&
+                        skyrim_papyrusutil_requested_method(call->script, call->name, call->arity);
+                    assessment[i] = skyrim_papyrus_call_status(call, knownName, requested, sameProfile, &papyrusLaunch);
                 }
-                if (missing)
-                    [lines addObject:T(@"For functions not prepared, check the PapyrusUtil 3.3 switch under MOD features and which mod supplies the scripts. Restart after changes.",
-                                       @"未準備の関数があります。「MODの機能」でPapyrusUtil 3.3の設定を、競合画面でスクリプトの優先順位を確認してください。変更は再起動後に反映されます。")];
-                for (unsigned group = 0; group < labels.count; ++group)
+                for (unsigned group = 0; group < PAPYRUS_STATUS_COUNT; ++group) {
+                    BOOL first = YES;
                     for (unsigned i = 0; i < report->count; ++i) {
                         const SkyrimPapyrusCall *call = &report->calls[i];
                         if (group != assessment[i]) continue;
-                        [lines addObject:[NSString stringWithFormat:T(@"%@.%@ · Arguments %u\n%@", @"%@.%@ · 引数 %u個\n%@"),
-                            @(call->script), [NSString stringWithUTF8String:call->name], call->arity, labels[group]]];
+                        if (first) { [lines addObject:PapyrusCallStatusText(assessment[i])]; first = NO; }
+                        [lines addObject:[NSString stringWithFormat:T(@"%@.%@ · Arguments %u", @"%@.%@ · 引数 %u個"),
+                            @(call->script), [NSString stringWithUTF8String:call->name], call->arity]];
                     }
+                }
             }
             free(report);
             results.lines = lines;
@@ -3608,11 +3714,15 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
 }
 #endif
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    if (self.dllProbeFolder)
+- (void)updateDllCheckForPackage:(NSString *)pid report:(NSDictionary *)report {
+    if ([report[@"skseDlls"] unsignedIntValue] && ValidId(pid)) {
+        self.dllProbeFolder = [NSURL fileURLWithPath:PackageDir(pid) isDirectory:YES];
         self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:T(@"Check DLLs", @"DLLを診断")
             style:UIBarButtonItemStylePlain target:self action:@selector(checkInstalledDlls)];
+    } else if (self.dllProbeFolder) {
+        self.dllProbeFolder = nil;
+        self.navigationItem.rightBarButtonItem = nil;
+    }
 }
 - (void)checkInstalledDlls {
     UIViewController *check = skyrim_mod_dll_probe_controller(SKCurrentUILanguage(), self.dllProbeFolder);
@@ -3942,11 +4052,56 @@ static UIBarButtonItem *EnbColorButton(NSString *packageId, NSString *profileId)
 }
 #endif
 
-static NSArray<NSString *> *ReportLines(NSDictionary *package) {
+/* A published package UUID identifies immutable Data across profiles. Never
+ * update package.json: the mesh and deployment paths use its original identity. */
+static NSCache<NSString *, NSDictionary *> *UpdatedFileReports(void) {
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 256; });
+    return cache;
+}
+
+static NSDictionary *CurrentFileReport(NSDictionary *package) {
+    NSDictionary *saved = package[@"report"];
+    if (![saved isKindOfClass:NSDictionary.class]) saved = nil;
+    id version = saved[@"scanVersion"];
+    if (IsEnbPresetPackage(package) || IsMeshPackage(package) ||
+        ([version isKindOfClass:NSNumber.class] && [version integerValue] >= PackageFileCheckVersion)) return saved;
+    return ValidId(package[@"id"]) ? [UpdatedFileReports() objectForKey:package[@"id"]] : nil;
+}
+
+static NSString *const FileReportUpdated = @"SKModFileReportUpdated";
+
+/* Only opening the details of an older package requests a scan. A serial
+ * utility queue also lets a second opening reuse the first successful scan. */
+static void UpdateInstalledFileReport(NSString *pid, void (^completion)(NSDictionary *)) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("SkyrimIOS.mod-file-check",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
+    dispatch_async(queue, ^{
+        NSDictionary *report = [UpdatedFileReports() objectForKey:pid];
+        if (!report) {
+            NSString *data = CanonicalSupportPath([PackageDir(pid) stringByAppendingPathComponent:@"Data"]);
+            char resolved[PATH_MAX];
+            // Resolve the system container alias only. Reject links from the installed copy.
+            if (data && realpath(data.fileSystemRepresentation, resolved) && !strcmp(data.fileSystemRepresentation, resolved))
+                report = ScanPackageFiles(data);
+            if (report && ![report[@"incomplete"] boolValue]) [UpdatedFileReports() setObject:report forKey:pid];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (report && ![report[@"incomplete"] boolValue])
+                [NSNotificationCenter.defaultCenter postNotificationName:FileReportUpdated object:pid];
+            completion(report);
+        });
+    });
+}
+
+static NSArray<NSString *> *ReportLines(NSDictionary *package, NSDictionary *r) {
     if (IsEnbPresetPackage(package)) return @[EnbPresetGuidance()];
-    NSDictionary *r = package[@"report"], *o = package[@"optimized"];
-    if (![r isKindOfClass:NSDictionary.class]) return IsMeshPackage(package) ? @[] :
-        @[T(@"No saved file check for this package.", @"このパッケージのファイル検査記録はありません。")];
+    NSDictionary *o = package[@"optimized"];
+    if (!r) return IsMeshPackage(package) ? @[] :
+        @[T(@"Open this MOD to update its file check.", @"このMODの詳細を開くと、導入済みのファイルを再検査します。")];
     NSMutableArray *bad = [NSMutableArray array], *warn = [NSMutableArray array], *info = [NSMutableArray array];
     unsigned (^n)(NSString *) = ^unsigned(NSString *k) { return [r[k] unsignedIntValue]; };
     if (n(@"sePlugins")) [bad addObject:[NSString stringWithFormat:T(@"%u plugins have a Special Edition header. Use the Skyrim LE release.", @"SE形式のプラグインが%u件あります。Skyrim LE用を選んでください。"), n(@"sePlugins")]];
@@ -3980,11 +4135,18 @@ static NSArray<NSString *> *ReportLines(NSDictionary *package) {
             [warn addObject:[NSString stringWithFormat:T(@"⚠️ %u texture(s) could not be converted", @"⚠️ 変換できなかったテクスチャ %u個"),
                 [o[@"unsupported"] unsignedIntValue] + [o[@"failed"] unsignedIntValue]]];
     }
-    if (!bad.count && !warn.count) [info insertObject:n(@"scanVersion") >= 2 ?
+    if (!bad.count && !warn.count) [info insertObject:n(@"scanVersion") >= PackageFileCheckVersion ?
         T(@"No known format issue found in the files checked.", @"検査したファイルに既知の形式の問題はありません。") :
         T(@"Earlier file check recorded no format warning.", @"以前のファイル検査に形式の警告は記録されていません。") atIndex:0];
     [bad addObjectsFromArray:warn]; [bad addObjectsFromArray:info];
     return bad;
+}
+
+static NSString *PackageSummary(NSDictionary *package) {
+    NSString *size = [NSByteCountFormatter stringFromByteCount:[package[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile];
+    NSString *count = [NSString stringWithFormat:T(@"%@ · %@ files", @"%@ · %@ファイル"), size, package[@"files"] ?: @0];
+    NSString *finding = ReportLines(package, CurrentFileReport(package)).firstObject;
+    return finding ? [NSString stringWithFormat:@"%@\n%@", count, finding] : count;
 }
 
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
@@ -4628,12 +4790,10 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
             @"JsonUtil.Save stores new settings per profile. A matching PapyrusUtil.pex adds GetVersion and numeric helpers.",
             @"JsonUtil.Saveで新しい設定をプロファイル別に保存します。対応するPapyrusUtil.pexがあればGetVersionと一部の数値関数も使えます。")];
         if (settingsRequested && [self.shownProfileID isEqual:activeProfile]) {
-            NSString *current = settingsStaged ? T(@"Settings functions prepared at startup.", @"起動時に設定用の関数を準備しました。")
-                : launchWithoutMods ? T(@"Disabled by safe mode.", @"セーフモードで無効になりました。")
-                : launchPluginListFailed ? T(@"The startup plugin list could not be verified.", @"起動時のプラグイン一覧を確認できませんでした。")
-                : T(@"Settings unavailable this session. Check the profile and both files.", @"今回は設定用の関数を使用できません。プロファイルと両方のファイルを確認してください。");
+            NSString *current = papyrusLaunch.settings_ready ? T(@"Settings functions prepared at startup.", @"起動時に設定用の関数を準備しました。")
+                : PapyrusCallStatusText(papyrusLaunch.common);
             status = [status stringByAppendingFormat:@"\n%@", current];
-            if (settingsStaged) {
+            if (papyrusLaunch.settings_ready) {
                 NSString *storage;
                 if (skyrim_save_app_globals_prepared()) {
                     storage = T(@"StorageUtil is ready for per-save numbers, text and lists of these values. Targets are global (None) or the player.",
@@ -4649,15 +4809,9 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                         @"起動後のStorageUtil呼び出し · 全体 %llu回 · プレイヤー %llu回 · うちリスト %llu回 · 対象を確認できず中止 %llu回"),
                         totals.global, totals.player, totals.lists, totals.unverified];
                     storage = storage ? [storage stringByAppendingFormat:@"\n%@", activity] : activity;
-                } else if (!skyrim_mobile_classic_text_language()) {
-                    storage = T(@"For StorageUtil, select the game text language and restart the app.",
-                                @"StorageUtilを使うには、ゲームの文字言語を選んでアプリを起動し直してください。");
-                } else if (!(pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_FRESH_LOAD)) {
-                    storage = T(@"StorageUtil could not prepare per-save storage at startup.",
-                                @"起動時にStorageUtilのセーブ別の保存機能を準備できませんでした。");
                 } else {
-                    storage = T(@"For per-save values, check that this mod's StorageUtil.pex is present and wins conflicts.",
-                                @"セーブ別の値を扱うには、このMODのStorageUtil.pexがあり、競合で優先されているか確認してください。");
+                    storage = PapyrusCallStatusText(papyrusLaunch.storage == PAPYRUS_UNEXPLAINED
+                                                   ? PAPYRUS_STORAGE_SAVE : papyrusLaunch.storage);
                 }
                 status = [status stringByAppendingFormat:@"\n%@", storage];
             }
@@ -5104,7 +5258,7 @@ static BOOL ModInboxArchive(NSURL *url) {
 - (void)setMeshEnabled:(BOOL)enabled packageID:(NSString *)pid profileID:(NSString *)targetProfileID;
 @property(nonatomic, strong) NSMutableArray<NSMutableDictionary *> *rows;   /* selected choices and available packages */
 @property(nonatomic, strong) NSDictionary<NSString *, NSDictionary *> *packages;
-@property(nonatomic, strong) NSDictionary<NSString *, NSString *> *summaries;   /* computed once per reload */
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *summaries;
 @property(nonatomic) BOOL pickingGenerated;
 @property(nonatomic) BOOL showsOptimization;
 @property(nonatomic) BOOL openEceSetupOnAppearance;
@@ -5889,6 +6043,7 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
     self.tableView.estimatedRowHeight = 60; self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:T(@"Reorder", @"並べ替え") style:UIBarButtonItemStylePlain target:self action:@selector(toggleReorder)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(modsChanged:) name:@"SKModsChanged" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fileReportUpdated:) name:FileReportUpdated object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(importNoticeChanged:) name:ImportNoticeChanged object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(meshChanged) name:@"SKMeshOptChanged" object:nil];
     [self reload];
@@ -5897,6 +6052,21 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 - (void)modsChanged:(NSNotification *)notification {
     (void)notification;
     [self reload];
+}
+- (void)fileReportUpdated:(NSNotification *)notification {
+    NSString *pid = notification.object;
+    NSDictionary *package = self.packages[pid];
+    if (!package) return;
+    self.summaries[pid] = PackageSummary(package);
+    for (NSIndexPath *path in self.tableView.indexPathsForVisibleRows) {
+        if (path.section == HubMods && path.row < self.rows.count && [self.rows[path.row][@"id"] isEqual:pid]) {
+            UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:path];
+            cell.detailTextLabel.text = self.summaries[pid];
+            if (!self.tableView.hasUncommittedUpdates)
+                [self.tableView reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
+            break;
+        }
+    }
 }
 - (void)importNoticeChanged:(NSNotification *)notification {
     (void)notification;
@@ -5911,11 +6081,7 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
     NSMutableDictionary *summaries = [NSMutableDictionary dictionary];
     for (NSDictionary *p in InstalledPackages()) {
         byId[p[@"id"]] = p;
-        NSString *size = [NSByteCountFormatter stringFromByteCount:[p[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile];
-        NSMutableArray *bits = [NSMutableArray arrayWithObject:[NSString stringWithFormat:T(@"%@ · %@ files", @"%@ · %@ファイル"), size, p[@"files"] ?: @0]];
-        NSArray *report = ReportLines(p);
-        if (report.count) [bits addObject:report.firstObject];
-        summaries[p[@"id"]] = [bits componentsJoinedByString:@"\n"];
+        summaries[p[@"id"]] = PackageSummary(p);
     }
     self.packages = byId; self.summaries = summaries;
     /* Available packages are displayed off before the user chooses them. */
@@ -6022,6 +6188,7 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         NSDictionary *pkg = self.packages[row[@"id"]];
         c.textLabel.text = pkg[@"name"] ?: @"?";
         c.detailTextLabel.text = self.summaries[row[@"id"]];
+        c.detailTextLabel.numberOfLines = 0;
         UISwitch *toggle = [UISwitch new]; toggle.on = [row[@"on"] boolValue]; toggle.tag = p.row;
         [toggle addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged];
         c.accessoryView = toggle;
@@ -6614,7 +6781,13 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         SKListController *detail = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
         NSMutableArray *lines = [NSMutableArray arrayWithObject:[NSString stringWithFormat:T(@"File: %@", @"元のファイル：%@"), pkg[@"archive"] ?: @"?"]];
         if ([pkg[@"plugins"] count]) [lines addObject:[NSString stringWithFormat:T(@"Plugins: %@", @"プラグイン：%@"), [pkg[@"plugins"] componentsJoinedByString:@", "]]];
-        [lines addObjectsFromArray:ReportLines(pkg)];
+        NSDictionary *analysis = CurrentFileReport(pkg);
+        BOOL needsCheck = !analysis && ValidId(pkg[@"id"]) && !IsMeshPackage(pkg) && !IsEnbPresetPackage(pkg);
+        NSUInteger reportRow = lines.count;
+        if (needsCheck)
+            [lines addObject:T(@"Checking the installed files…", @"導入済みのファイルを検査中…")];
+        else
+            [lines addObjectsFromArray:ReportLines(pkg, analysis)];
         if (pkg[@"generatedFor"]) {
             NSDictionary *profile = SelectedProfile();
             NSString *warning = GeneratedOutputWarning(pkg, GeneratedInputFingerprint(profile, EnabledPackageIds(profile)));
@@ -6659,13 +6832,26 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         }
 #endif
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
-        NSDictionary *analysis = pkg[@"report"];
-        if ([analysis isKindOfClass:NSDictionary.class] && [analysis[@"skseDlls"] unsignedIntValue]) {
-            NSString *directory = PackageDir(pkg[@"id"]);
-            if (directory) detail.dllProbeFolder = [NSURL fileURLWithPath:directory isDirectory:YES];
-        }
+        [detail updateDllCheckForPackage:pkg[@"id"] report:analysis];
 #endif
         [self.navigationController pushViewController:detail animated:YES];
+        if (needsCheck) {
+            __weak SKListController *weakDetail = detail;
+            UpdateInstalledFileReport(pkg[@"id"], ^(NSDictionary *result) {
+                SKListController *screen = weakDetail;
+                if (!screen) return;
+                NSArray *findings = result ? ReportLines(pkg, result) :
+                    @[T(@"Could not read the installed files. Reopen this MOD to try again.",
+                        @"導入済みのファイルを読み取れませんでした。このMODの詳細を開き直すと再試行します。")];
+                NSMutableArray *updated = [screen.lines mutableCopy];
+                [updated replaceObjectsInRange:NSMakeRange(reportRow, 1) withObjectsFromArray:findings];
+                screen.lines = updated;
+#ifdef SKYRIM_IOS_SKSE_DLL_PROBE
+                [screen updateDllCheckForPackage:pkg[@"id"] report:result];
+#endif
+                [screen.tableView reloadData];
+            });
+        }
         break;
     }
     case HubAdd:
