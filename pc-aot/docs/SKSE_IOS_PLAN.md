@@ -75,6 +75,12 @@ and the managed VM identity have separate ownership scopes. Authored actor
 records pass the hosted tests. Live NPC StorageUtil calls and iPhone save
 recovery still need verification.
 
+The December 7 host exposes 34 JsonUtil, 58 StorageUtil and 7 PapyrusUtil
+typed methods. The owned 3.3 DLL and PEX checks cover integer and string
+list additions, duplicate removal, case-insensitive string lookups and
+reload. Existing float lists support counting, indexed reads and indexed
+removal. Value-based float searches still stop in the interpreted DLL.
+
 The other host checks cover Wearable Lanterns input and meter notifications,
 separate RaceMenu and ECE imports, deployment recovery, selected DLC and generated
 asset placement, and both Fuz subtitle routes. The fixed ECE 1.59 DLL and menu
@@ -104,13 +110,26 @@ It copies a selected `.jslot` into
 view receives that package when its profile enables it. The ordinary app's picker calls the same entry point and attaches the
 staged package to the profile selected at import.
 
-The current test uses authored bytes to verify placement, safe filenames,
-preservation of an existing preset and separation of the two launch
-views. The test treats the preset contents as an opaque import fixture.
+Open an enabled package in Settings → Manage MODs. Each loose LE preset
+under its staged `Data/SKSE/Plugins/CharGen/Presets/` has a Nose Height row
+with its relative filename, including subfolders. This works for direct files
+and for preset packs imported as archives or folders. Select a row, restart
+the app, then open character creation. A later enabled package at the same
+path takes precedence. The pending selection stores the profile's package ID,
+relative path and per-file SHA-256. Startup checks the current winner and the
+deployed bytes before offering the bounded standard slider value to the menu.
+Game/save persistence and visual results require an iPhone check.
+
+The native tests cover direct staging, ZIP discovery, same-named files in
+different folders, collision precedence, disabled overrides and unsafe paths.
+On a Mac, the authored UIKit scenario selects one of two same-named presets,
+attempts to select an overridden file, then restarts and consumes the original
+selection through the normal startup reader. Its character-menu inputs are synthetic.
 
 ```sh
 cd pc-aot
 python3 -B -m unittest discover -s tests -p test_mod_archive.py -v
+scripts/check-mod-simulator.sh OUTPUT SDL_PREFIX SIMULATOR_ARCHIVE_PREFIX racemenu-presets
 ```
 
 The author source identifies Classic 3.4.5.0 as `chargen.dll`. Its serializer
