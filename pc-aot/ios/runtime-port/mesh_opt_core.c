@@ -217,7 +217,8 @@ typedef struct {
     size_t *name_len;
     size_t ntypes;
     size_t sizes_off;         /* where the block size table starts in the header */
-    size_t first_block, end_blocks;
+    size_t first_block, end_blocks, strings_off;
+    uint32_t strings_count;
 } Nif;
 
 static int is_type(const Nif *h, long block, const char *name) {
@@ -266,6 +267,8 @@ static int nif_header(const uint8_t *b, size_t size, Nif *h) {
     for (uint32_t i = 0; i < nblocks; ++i) h->blocks[i].size = u32(&r);
     const uint32_t nstrings = u32(&r);
     u32(&r);
+    h->strings_off = r.o;
+    h->strings_count = nstrings;
     if (nstrings > 1000000) r.bad = 1;
     for (uint32_t i = 0; !r.bad && i < nstrings; ++i) { const uint32_t len = u32(&r); skip(&r, len); }
     const uint32_t ngroups = u32(&r);
@@ -800,6 +803,72 @@ static int parse_kids(const Nif *h, size_t pi, Kids *k) {
     skip(&r, (size_t)effects * 4);
     if (r.bad || r.o != r.n) { free(k->refs); k->refs = NULL; return -1; }
     return 0;
+}
+
+int skyrim_classic_skeleton_matches(const uint8_t *bytes, size_t size, const char *const *names,
+                                    unsigned count, unsigned *matches) {
+    Nif h;
+    unsigned hits[64] = {0};
+    if (!bytes || size > 8u * 1024u * 1024u || !names || !count || count > 64 || !matches) return 0;
+    for (unsigned i = 0; i < count; ++i) if (!names[i] || !*names[i]) return 0;
+    if (nif_header(bytes, size, &h)) return 0;
+    int ok = 0;
+    uint32_t *queue = NULL;
+    uint8_t *seen = NULL;
+    const uint8_t **strings = NULL;
+    if (h.nblocks > 4096 || h.strings_count > 8192 || size - h.end_blocks != 8 ||
+        get32(bytes + h.end_blocks) != 1) goto end;
+    uint32_t root = get32(bytes + h.end_blocks + 4);
+    if (!is_type(&h, root, "NiNode") && !is_type(&h, root, "BSFadeNode")) goto end;
+    strings = calloc(h.strings_count + 1, sizeof *strings);
+    queue = calloc(h.nblocks, sizeof *queue);
+    seen = calloc(h.nblocks, sizeof *seen);
+    if (!strings || !queue || !seen) goto end;
+    size_t pos = h.strings_off;
+    for (unsigned i = 0; i < h.strings_count; ++i) {
+        strings[i] = bytes + pos;
+        pos += 4 + (size_t)get32(strings[i]); /* bounds already checked by nif_header */
+    }
+    queue[0] = root;
+    seen[root] = 1;
+    size_t tail = 1;
+    for (size_t head = 0; head < tail; ++head) {
+        uint32_t index = queue[head];
+        if (!is_type(&h, index, "NiNode") && !is_type(&h, index, "BSFadeNode")) {
+            if (is_type(&h, index, "NiTriShape") || is_type(&h, index, "NiTriStrips") ||
+                is_type(&h, index, "BSSegmentedTriShape")) continue;
+            goto end;
+        }
+        Kids kids;
+        if (parse_kids(&h, index, &kids)) goto end;
+        uint32_t name = get32(bytes + h.blocks[index].off);
+        int valid = name == UINT32_MAX || name < h.strings_count;
+        if (valid && name != UINT32_MAX) {
+            const uint8_t *entry = strings[name];
+            size_t len = get32(entry);
+            for (unsigned i = 0; i < count; ++i)
+                if (strlen(names[i]) == len && !memcmp(names[i], entry + 4, len)) ++hits[i];
+        }
+        for (unsigned j = 0; valid && j < kids.count; ++j) {
+            uint32_t child = kids.refs[j];
+            if (child == UINT32_MAX) continue;
+            valid = child < h.nblocks && !seen[child];
+            if (valid) {
+                seen[child] = 1;
+                queue[tail++] = child;
+            }
+        }
+        free(kids.refs);
+        if (!valid) goto end;
+    }
+    memcpy(matches, hits, count * sizeof *matches);
+    ok = 1;
+end:
+    free(queue);
+    free(seen);
+    free(strings);
+    nif_free(&h);
+    return ok;
 }
 
 /* Appends b's vertices, triangles and match groups to a (a is untouched when this fails). */

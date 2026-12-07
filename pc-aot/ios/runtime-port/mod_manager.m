@@ -4557,7 +4557,8 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
 }
 - (void)inspectHdtXml:(NSString *)pid {
     NSMutableArray<NSString *> *labels=[NSMutableArray array];
-    NSArray<NSString *> *roots=DataRootsFor(EnabledPackageIds(SelectedProfile()),labels,NULL);
+    BOOL firstIsOriginal=NO;
+    NSArray<NSString *> *roots=DataRootsFor(EnabledPackageIds(SelectedProfile()),labels,&firstIsOriginal);
     SKListController *result=[[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     result.title=@"HDT Physics Extensions";
     result.footer=@"SKSE/Plugins/hdtPhysicsExtensionsDefaultBBP.xml";
@@ -4572,11 +4573,49 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
         if (paths) {
             for (NSUInteger i=0;i<roots.count;++i) paths[i]=roots[i].fileSystemRepresentation;
             found=skyrim_hdt_default_xml_read(paths,roots.count,&provider,&bytes,&size);
-            free(paths);
         }
         SkyrimHdtSystem system={0};
         SkyrimHdtXmlStatus status=found==1 ? skyrim_hdt_xml_system(bytes,size,&system) : HDT_XML_INVALID;
         free(bytes);
+        NSMutableArray<NSString *> *details=[NSMutableArray array];
+        if (system.bindings_known) {
+            SkyrimHdtSkeleton skeletons[2];
+            skyrim_hdt_inspect_skeletons(&system,paths,roots.count,firstIsOriginal,skeletons);
+            for (unsigned sex=0;sex<2;++sex) {
+                SkyrimHdtSkeleton *record=&skeletons[sex];
+                NSString *title=sex ? T(@"Female skeleton", @"女性の骨格") : T(@"Male skeleton", @"男性の骨格");
+                NSString *source=nil;
+                if (record->source==HDT_SOURCE_VANILLA_BSA)
+                    source=T(@"Skyrim - Meshes.bsa (original reference)", @"Skyrim - Meshes.bsa（原版との比較）");
+                else if (record->source==HDT_SOURCE_LOOSE && record->provider<labels.count)
+                    source=labels[record->provider];
+                [details addObject:source ? [NSString stringWithFormat:@"%@ · %@",title,source] : title];
+                if (!record->inspected) {
+                    [details addObject:T(@"Default skeleton could not be verified.", @"標準の骨格ファイルを確認できませんでした。")];
+                    continue;
+                }
+                [details addObject:[NSString stringWithFormat:
+                    T(@"Unique bone matches: %u/%u · Matched constraint pairs: %u/%u", @"骨が一意に一致：%u/%u · 両端が一致した拘束：%u/%u"),
+                    record->matched_bodies,system.bodies,record->matched_pairs,system.constraints]];
+                NSMutableArray *missing=[NSMutableArray array], *ambiguous=[NSMutableArray array];
+                for (unsigned i=0;i<system.bodies;++i) {
+                    if (!record->hits[i]) [missing addObject:@(system.names[i])];
+                    else if (record->hits[i]>1) [ambiguous addObject:@(system.names[i])];
+                }
+                if (missing.count) [details addObject:[NSString stringWithFormat:T(@"Missing bones: %@", @"見つからない骨：%@"),[missing componentsJoinedByString:@", "]]];
+                if (ambiguous.count) [details addObject:[NSString stringWithFormat:T(@"Duplicate bone names: %@", @"重複する骨名：%@"),[ambiguous componentsJoinedByString:@", "]]];
+            }
+            if (system.constraints) [details addObject:T(@"Constraint endpoints in the XML", @"XMLで拘束が結ぶ骨")];
+            for (unsigned j=0;j<system.constraints;++j) {
+                unsigned *e=system.endpoints[j];
+                [details addObject:[NSString stringWithFormat:@"%@ ↔ %@",@(system.names[e[0]]),@(system.names[e[1]])]];
+            }
+            [details addObject:T(@"This compares loose skeletons or the original archive. In-game skeleton selection and physics still need verification.", @"個別に配置した骨格、または原版アーカイブとの比較です。ゲーム内で選択される骨格と物理動作は別途確認が必要です。")];
+        } else if (status==HDT_XML_SYSTEM) {
+            [details addObject:T(@"The bone names or constraint endpoints could not be verified.", @"骨名または拘束の接続先を確認できませんでした。")];
+        }
+        const unsigned bodyCount=system.bodies, constraintCount=system.constraints;
+        free(paths);
         dispatch_async(dispatch_get_main_queue(), ^{
             SKListController *list=weak;
             if (!list || ![list.navigationController.viewControllers containsObject:list] || ![SelectedProfile()[@"id"] isEqual:pid]) return;
@@ -4586,10 +4625,11 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
             NSString *summary;
             if (!found) summary=T(@"No default HDT physics XML was found in this profile.", @"このプロファイルにHDTの標準物理XMLがありません。");
             else if (found<0) summary=T(@"Could not read the selected XML. Check conflicting names and the 1 MiB limit.", @"XMLを読み取れません。ファイル名の競合と1 MiBの上限を確認してください。");
-            else if (status==HDT_XML_SYSTEM) summary=[NSString stringWithFormat:T(@"Rigid bodies: %u · Constraints: %u", @"剛体：%u · 拘束：%u"),system.bodies,system.constraints];
+            else if (status==HDT_XML_SYSTEM) summary=[NSString stringWithFormat:T(@"Rigid bodies: %u · Constraints: %u", @"剛体：%u · 拘束：%u"),bodyCount,constraintCount];
             else if (status==HDT_XML_UNRECOGNIZED) summary=T(@"This XML format is outside the HDT PE 14.28 default-system check.", @"このXML形式はHDT PE 14.28の標準物理設定の検査対象外です。");
             else summary=T(@"The XML or its physics object references could not be verified.", @"XMLの構造または物理オブジェクトの参照を確認できません。");
             [lines addObject:summary];
+            [lines addObjectsFromArray:details];
             list.lines=lines;
             [list.tableView reloadData];
         });

@@ -1066,3 +1066,13 @@
 "This preset's 18 standard sliders cannot all be copied exactly." = "Impossible de copier exactement les 18 réglages standard de ce préréglage.";
 "Could not create a new ECE slot in this profile." = "Impossible de créer un nouvel emplacement ECE dans ce profil.";
 "Copies the 18 standard face sliders to a new ECE slot. You can then confirm the change in character creation. Head parts, tint, sculpting and custom shapes are excluded." = "Copie les 18 réglages standard du visage dans un nouvel emplacement ECE. Vous pouvez ensuite confirmer la modification dans la création de personnage. Les parties de la tête, les teintes, la sculpture et les formes personnalisées sont exclues.";
+"Female skeleton" = "Squelette féminin";
+"Male skeleton" = "Squelette masculin";
+"Skyrim - Meshes.bsa (original reference)" = "Skyrim - Meshes.bsa (référence originale)";
+"Default skeleton could not be verified." = "Impossible de vérifier le squelette par défaut.";
+"Unique bone matches: %u/%u · Matched constraint pairs: %u/%u" = "Os avec correspondance unique : %u/%u · Paires de contraintes correspondantes : %u/%u";
+"Missing bones: %@" = "Os manquants : %@";
+"Duplicate bone names: %@" = "Noms d’os en double : %@";
+"Constraint endpoints in the XML" = "Extrémités des contraintes dans le XML";
+"This compares loose skeletons or the original archive. In-game skeleton selection and physics still need verification." = "La comparaison porte sur les squelettes installés séparément ou sur l’archive originale. Le choix du squelette et la physique en jeu restent à vérifier.";
+"The bone names or constraint endpoints could not be verified." = "Impossible de vérifier les noms des os ou les extrémités des contraintes.";

@@ -85,7 +85,7 @@ static unsigned char *read_file(const char *path, size_t limit, size_t *size) {
     return bytes;
 }
 
-int skyrim_hdt_default_xml_read(const char *const *roots, size_t count, size_t *provider,
+static int read_hdt_resource(const char *const *roots, size_t count, const char *relative, size_t limit, size_t *provider,
                                 unsigned char **bytes, size_t *size) {
     if ((!roots && count) || !provider || !bytes || !size) return -1;
     *provider = SIZE_MAX;
@@ -93,14 +93,31 @@ int skyrim_hdt_default_xml_read(const char *const *roots, size_t count, size_t *
     *size = 0;
     for (size_t i = count; i-- > 0;) {
         char path[PATH_MAX_BYTES];
-        int found = resolve(roots[i], "SKSE/Plugins/hdtPhysicsExtensionsDefaultBBP.xml", path, sizeof path);
+        int found = resolve(roots[i], relative, path, sizeof path);
         if (!found) continue;
         if (found < 0) return -1;
         *provider = i;
-        *bytes = read_file(path, SKYRIM_HDT_XML_LIMIT, size);
+        *bytes = read_file(path, limit, size);
         return *bytes ? 1 : -1;
     }
     return 0;
+}
+
+int skyrim_hdt_default_xml_read(const char *const *roots, size_t count, size_t *provider,
+                                unsigned char **bytes, size_t *size) {
+    return read_hdt_resource(roots, count, "SKSE/Plugins/hdtPhysicsExtensionsDefaultBBP.xml",
+                             SKYRIM_HDT_XML_LIMIT, provider, bytes, size);
+}
+
+const char *skyrim_hdt_skeleton_path(bool female) {
+    return female ? "meshes/actors/character/character assets female/skeleton_female.nif"
+                  : "meshes/actors/character/character assets/skeleton.nif";
+}
+
+int skyrim_hdt_loose_skeleton_read(const char *const *roots, size_t count, bool female,
+                                   size_t *provider, unsigned char **bytes, size_t *size) {
+    return read_hdt_resource(roots, count, skyrim_hdt_skeleton_path(female),
+                             HDT_SKELETON_LIMIT, provider, bytes, size);
 }
 
 static SkyrimSkyUIRequirement check_skse_script(const char *path) {

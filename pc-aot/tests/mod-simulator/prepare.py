@@ -157,6 +157,7 @@ def fixtures(directory):
             sys.path.insert(0, str(HERE.parent))
             try:
                 from test_mesh_opt import build_nif, shape_block, shape_data
+                from test_mod_hdt_xml import SKELETON, binding_xml, skeleton
             finally:
                 sys.path.pop(0)
             # The UI hands a real local NIF URL to the system share sheet.
@@ -192,14 +193,13 @@ def fixtures(directory):
                 skse.mkdir(parents=True)
                 # Only the filename is used by the feature inventory. No executable is loaded.
                 (skse / "hdtPhysicsExtensions.dll").write_bytes(b"fixture")
-                xml = (b'<hkpackfile classversion="9" contentsversion="hk_2013.1.0-r1" toplevelobject="#s">'
-                       b'<hksection name="__data__"><hkobject name="#s" class="hkpPhysicsSystem">'
-                       b'<hkparam name="rigidBodies" numelements="1">#body</hkparam>'
-                       b'<hkparam name="constraints" numelements="0"/></hkobject>'
-                       b'<hkobject name="#body" class="hkpRigidBody"/></hksection></hkpackfile>')
+                xml = binding_xml()
                 (skse / "hdtPhysicsExtensionsDefaultBBP.xml").write_bytes(xml)
-                metadata["files"] += 2
-                metadata["bytes"] += len(xml) + len(b"fixture")
+                rig = package / "Data" / SKELETON
+                rig.parent.mkdir(parents=True, exist_ok=True)
+                rig.write_bytes(skeleton(["Root", "A", "B"], [[1, 2], [], []]))
+                metadata["files"] += 3
+                metadata["bytes"] += len(xml) + len(b"fixture") + rig.stat().st_size
                 plugins.append({"name": plugin.name, "on": True})
             if os.environ.get("SKYRIM_TEST_RACEMENU_UI") == "1":
                 for kind, height in ([("Elf", -0.375), ("Nord", 0.125)] if i == 1 else [("nord", 0.75)]):

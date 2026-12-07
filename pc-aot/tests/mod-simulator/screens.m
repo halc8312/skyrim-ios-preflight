@@ -579,10 +579,15 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCUIElement *physics = self.app.cells[@"mod-hdt-physics-xml"];
     XCTAssertTrue([physics waitForExistenceWithTimeout:8]);
     [physics tap];
-    NSString *summary = arabic ? @"الأجسام الصلبة: 1 · القيود: 0" : @"剛体：1 · 拘束：0";
+    NSString *summary = arabic ? @"الأجسام الصلبة: 2 · القيود: 1" : @"剛体：2 · 拘束：1";
     NSString *source = arabic ? @"مصدر الإعدادات: Face 1" : @"設定ファイルの提供元：Face 1";
     XCTAssertTrue([self.app.staticTexts[summary] waitForExistenceWithTimeout:8]);
     XCTAssertTrue(self.app.staticTexts[source].exists);
+    NSString *skeleton = arabic ? @"الهيكل العظمي للذكر · Face 1" : @"男性の骨格 · Face 1";
+    NSString *matches = arabic ? @"العظام ذات التطابق الفريد: 2/2 · أزواج القيود المطابقة: 1/1"
+                               : @"骨が一意に一致：2/2 · 両端が一致した拘束：1/1";
+    XCTAssertTrue(self.app.staticTexts[skeleton].exists);
+    XCTAssertTrue(self.app.staticTexts[matches].exists);
     [self goBackFrom:@"HDT Physics Extensions"];
 #endif
     XCUIElement *ece = self.app.cells[@"mod-ece-preview"];
