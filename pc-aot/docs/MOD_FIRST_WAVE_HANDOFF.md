@@ -42,6 +42,13 @@
 
 実装とPC試験の根拠は[第一弾の開発記録](STATUS.md)、[固定版・配布バージョン](SKSE_IOS_PLAN.md#first-wave-gameplay-checks)、[型付き関数の公開](../ios/runtime-port/classic_papyrusutil.c)、[素材の配置試験](../tests/test_mod_archive.py)、[HDTの標準XMLの試験](../tests/test_mod_hdt_xml.py)を参照。
 
+### 通常版67でPapyrusUtilのリスト保存を試す
+
+1. JsonUtilの保存ファイルがまだない新しいプロファイルを作る。PapyrusUtil 3.3と確認用の `PapyrusUtil-List-Check.zip` を追加して有効にし、「MODの機能 → PapyrusUtil 3.3（一部対応）」のスイッチと `ClassicListCheck.esp` をオンにする。
+2. アプリを完全に終了して開き直し、コピーしたセーブかニューゲームで始める。ゲームに入って約8秒後に説明が出る。説明を閉じ、続く確認メッセージの「Start」を選ぶ。
+3. 「WRITE PASS」と6桁の番号が出たら、新しいスロットに手動保存する。保存が終わったらアプリを完全に終了する。「WRITE FAIL」が出た場合はその場で試験を終了する。
+4. 同じプロファイルで今のセーブをロードする。約8秒後に「READ PASS」と先ほどと同じ6桁の番号が出れば、整数・文字列・小数の3種類のリストを再起動後に読み戻せた。
+
 ## 2026-11-21　Linux環境での引き継ぎ
 
 この記録はClaudeのLinux環境で確認した当時の範囲を示す。現在の実装、対応範囲と実機確認状況は [STATUS.md](STATUS.md) と [第一弾計画](MOD_FIRST_WAVE_PLAN.md) を参照。
