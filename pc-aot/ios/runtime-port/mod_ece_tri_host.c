@@ -41,6 +41,16 @@ static atomic_uint reported;
 static uint64_t launch;
 static atomic_bool nose_observed;
 static atomic_uint nose_attempts;
+static bool detailed_diagnostics;
+static atomic_uint argonian_reports;
+enum ArgonianPhase { NoPreview, Preview, Face, Head, Lookup, Returned, HeadEnded };
+enum ArgonianStream { NoLocalParse, LooseParser, ArchiveParser, OtherParser };
+static _Thread_local struct {
+    enum ArgonianPhase phase;
+    uint32_t menu, actor, preview, race, face, path;
+    enum ArgonianStream stream;
+    bool entry;
+} argonian;
 static pthread_mutex_t tri_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { uint32_t entry, tri; uint64_t serial; SkyrimEcePart part; } EceCachedTri;
 static EceCachedTri tri_cache[TRI_CACHE_LIMIT];
@@ -77,6 +87,7 @@ void skyrim_ece_tri_allow_input(const char *sha256, bool detailed) {
     verified_input = sha256 &&
         !strcmp(sha256, "d97eb0cc0ceef0923d2234d42b382c0d033853356528b271bc043542b1f5e605");
     allowed=verified_input && detailed;
+    detailed_diagnostics = allowed;
 }
 
 bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest) {
@@ -101,6 +112,7 @@ bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest) {
             file->fd = -1;
     }
     ++launch;
+    atomic_store_explicit(&argonian_reports, 0, memory_order_relaxed);
     atomic_store_explicit(&nose_attempts, 0, memory_order_relaxed);
     configured = true;
     return true;
@@ -130,6 +142,7 @@ static void enter_launch(void) {
     nose_attempt = skyrim_ece_tri_read_pending = false;
     current.ticket = 0;
     observer_launch = launch;
+    argonian.phase = NoPreview;
 }
 
 static SkyrimEcePart configured_path(uint32_t name, bool allow_relative) {
@@ -155,6 +168,92 @@ static uint32_t entry_tri(uint32_t entry) {
     const uint32_t tri = word(entry + TRI_FROM_ENTRY);
     return tri >= FIRST_MAPPED && !(tri & 3) && tri <= UINT32_MAX - 3 &&
            word(tri) == RUNTIME_TRI_VTABLE ? tri : 0;
+}
+
+static bool argonian_path(uint32_t address) {
+    static const char member[] = "meshes\\actors\\character\\character assets\\femaleheadargonianchargen.tri";
+    if (address < FIRST_MAPPED || address > UINT32_MAX - sizeof member) return false;
+    const char *p = (const char *)MEM + address;
+    const char *expected = (*p == 'a' || *p == 'A') ? member + sizeof("meshes\\") - 1 : member;
+    for (size_t i = 0; ; ++i) {
+        char c = p[i];
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c == '/') c = '\\';
+        if (expected[i] != c) return false;
+        if (!c) return true;
+    }
+}
+
+/* Only called for the current player's scoped female Argonian descriptor.
+ * The original callbacks borrow live objects and never grant edit permission.
+ * No cache pointers or identifiers survive the owning descriptor call. */
+static bool argonian_event(enum SkyrimEceNoseNotice site, uint32_t a, uint32_t b,
+                           uint32_t c, uint32_t d, uint64_t ticket) {
+    switch (site) {
+    case SkyrimEceNoseFace:
+        if (argonian.phase == Preview && a == 0x885611 && b == argonian.menu &&
+            c == argonian.actor && d == argonian.preview && ticket && ticket <= UINT32_MAX) {
+            argonian.face = (uint32_t)ticket;
+            argonian.phase = Face;
+        }
+        break;
+    case SkyrimEceNoseHead:
+        if (argonian.phase == Face && a == 0x5A48D2 && b == argonian.face && c >= FIRST_MAPPED &&
+            c <= UINT32_MAX - 0x80 && d && MEM[c + 0x12] == 0x0C &&
+            word(c + 0x0C) == 0x51613 && word(c + 0x3C) == 1 && argonian_path(word(c + 0x7C))) {
+            argonian.path = word(c + 0x7C);
+            argonian.phase = Head;
+            return true;
+        }
+        if (argonian.phase == Head || argonian.phase == Lookup || argonian.phase == Returned)
+            argonian.phase = NoPreview;
+        break;
+    case SkyrimEceNoseLookup:
+        if (argonian.phase == Head && a == argonian.path && argonian_path(a)) {
+            argonian.phase = Lookup;
+            return true;
+        }
+        if (argonian.phase == Lookup) argonian.phase = NoPreview;
+        break;
+    case SkyrimEceNoseParse:
+        if (argonian.phase == Lookup) {
+            if (argonian.stream != NoLocalParse || !argonian_path(a)) {
+                argonian.phase = NoPreview;
+                break;
+            }
+            const uint32_t type = b >= FIRST_MAPPED && !(b & 3) && b <= UINT32_MAX - LOOSE_BACKING_STREAM - 3 ?
+                                  word(b) : 0;
+            if (type == ARCHIVE_STREAM || type == ARCHIVE_ENTRY_STREAM) argonian.stream = ArchiveParser;
+            else if (type == LOOSE_STREAM && !word(b + LOOSE_BACKING_STREAM)) argonian.stream = LooseParser;
+            else argonian.stream = OtherParser;
+        }
+        break;
+    case SkyrimEceNoseLookupEnd:
+        if (argonian.phase == Lookup) {
+            argonian.entry = entry_tri(a) != 0;
+            argonian.phase = Returned;
+        }
+        break;
+    case SkyrimEceNoseHeadEnd:
+        argonian.phase = argonian.phase == Returned ? HeadEnded : NoPreview;
+        break;
+    case SkyrimEceNoseEnd:
+        if (argonian.phase == HeadEnded && word(0x1B2E8E4) == argonian.actor &&
+            ece_nose_argonian_player(argonian.menu, argonian.preview, argonian.race)) {
+            static const char *const names[] = {"none", "loose", "archive", "other"};
+            const unsigned bit = 1u << (2u * (unsigned)argonian.stream + (unsigned)argonian.entry);
+            if (!(atomic_fetch_or_explicit(&argonian_reports, bit, memory_order_relaxed) & bit)) {
+                const int previous = errno;
+                fprintf(stderr, "IOS_ECE_ARGONIAN schema=1 stream=%s entry=%u\n",
+                        names[argonian.stream], (unsigned)argonian.entry);
+                errno = previous;
+            }
+        }
+        argonian.phase = NoPreview;
+        break;
+    default: break;
+    }
+    return false;
 }
 
 static void invalidate_entry(uint32_t entry) {
@@ -383,6 +482,28 @@ uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNo
                                     uint32_t second, uint32_t third, uint32_t fourth, uint64_t ticket) {
     if (!MEM || !configured || !cpu || rt_current_cpu() != cpu) return 0;
     enter_launch();
+    if (detailed_diagnostics && cpu == nose_owner) {
+        if (site == SkyrimEceNoseMenu || site == SkyrimEceNoseMenuEnd) {
+            argonian.phase = NoPreview;
+        } else if (site == SkyrimEceNoseBegin) {
+            if (argonian.phase != NoPreview) { argonian.phase = NoPreview; return 0; }
+            if (third && ece_nose_argonian_player(first, second, third)) {
+                argonian.menu = first;
+                argonian.actor = word(0x1B2E8E4);
+                argonian.preview = second;
+                argonian.race = third;
+                argonian.phase = Preview;
+                argonian.stream = NoLocalParse;
+                argonian.entry = false;
+                return 1;
+            }
+        } else if (argonian.phase != NoPreview) {
+            const bool follow = argonian_event(site, first, second, third, fourth, ticket);
+            /* Keep independent, pre-existing resource lifetime callbacks active. */
+            if (site != SkyrimEceNoseParse && site != SkyrimEceNoseParsed && site != SkyrimEceNoseConstructed &&
+                site != SkyrimEceNoseRetiring && site != SkyrimEceNoseParseDone) return follow;
+        }
+    }
     /* The stock loader can populate the cache before any preview exists. */
     if (site == SkyrimEceNoseParse) {
         uint64_t source = 0;

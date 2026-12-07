@@ -516,9 +516,29 @@ Open can read the size header before face parsing starts, and the backing
 reader can satisfy the request from an existing buffer. An earlier archive
 open, including one on the same thread, cannot identify the selected member.
 
-For a future diagnostic build, limit the observation to one requested
-female Argonian CharGen head per menu opening. Start at resource selection,
-before compressed Open, and stop at cache construction, rejection or timeout.
+With the existing ECE observer configured, turn on **Detailed diagnostics**
+and fully restart. In a copied profile use the normal character editor,
+select a female Argonian and move the standard nose-height slider. Send
+diagnostics after the first use. Reopen the editor in the same launch and
+repeat. To compare an installed loose replacement, repeat after a restart
+in a separate copied profile with that replacement enabled.
+
+`IOS_ECE_ARGONIAN schema=1` reports what happened between head lookup and
+return for that player's original head part. `stream=archive` or `loose`
+identifies the type passed to the parser on the same thread. `other`
+includes wrapped streams. `none` means no parser was observed on this
+thread during the lookup, which can happen on cache reuse. `entry=1`
+means the lookup returned an entry with a live TRI of the expected type.
+The record does not identify the backing file, identify the winning mod,
+or distinguish a disk read from the backing archive's internal buffer.
+Each combination appears once per launch. A repeated identical observation
+therefore adds no new line. Editing this head stays disabled.
+The existing observer also has a per-launch limit on standard slider
+attempts, so use a fresh launch when starting the comparison.
+
+Proving the backing member in a future diagnostic build requires starting
+at resource selection, before compressed Open, and stopping at cache
+construction, rejection or timeout.
 
 1. On the first opening after launch, pair the selected path, returned stream
    and retained archive owner through that specific Open. While the backing

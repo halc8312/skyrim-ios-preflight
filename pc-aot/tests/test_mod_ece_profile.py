@@ -185,6 +185,8 @@ class EceProfileTests(unittest.TestCase):
                         part = records[int.from_bytes(value, "little")][1]
                         if dict(part).get(b"PNAM") == struct.pack("<I", 1):
                             head.append(part)
+                            if race == 0x13740 and sex == 1:
+                                self.assertEqual(int.from_bytes(value, "little"), 0x51613)
                 self.assertEqual(len(head), 1)
                 stem = (prefix + "head" + label).encode()
                 self.assertTrue(dict(head[0])[b"MODL"].lower().endswith(stem + b".nif\0"))
@@ -378,6 +380,19 @@ class EceProfileTests(unittest.TestCase):
             ])
             cache = [line for line in completed.stderr.decode().splitlines() if line.startswith("IOS_ECE_CACHE")]
             self.assertEqual(cache, ["IOS_ECE_CACHE schema=1 verified=0", "IOS_ECE_CACHE schema=1 verified=1"])
+            probe = subprocess.run([binary, root, entry], capture_output=True, check=True, timeout=30,
+                                   env={**os.environ, "SKYRIM_TEST_ARGONIAN_PHASES": "1"})
+            case = None
+            argonian = []
+            for line in probe.stderr.decode().splitlines():
+                if line.startswith("TEST_ARGONIAN case="):
+                    case = int(line.split("=")[1])
+                elif line.startswith("IOS_ECE_ARGONIAN "):
+                    argonian.append((case, line))
+            self.assertEqual(argonian, [
+                (i, "IOS_ECE_ARGONIAN schema=1 " + fields) for i, fields in enumerate((
+                    "stream=archive entry=1", "stream=none entry=1", "stream=loose entry=1",
+                    "stream=other entry=1", "stream=none entry=0"), start=6)])
             heels = [line for line in completed.stderr.decode().splitlines() if line.startswith("IOS_CLASSIC_HIGHHEEL_PEX")]
             self.assertEqual(heels, [
                 "IOS_CLASSIC_HIGHHEEL_PEX schema=1 phase=0 verified=0",

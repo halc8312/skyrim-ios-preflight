@@ -165,6 +165,54 @@ static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
            GOOD_CACHE, GOOD_FRESH };
     int data = open("Data", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     assert(data >= 0);
+    if (getenv("SKYRIM_TEST_ARGONIAN_PHASES")) {
+        enum { WRONG_SEX, WRONG_HEAD, FOREIGN_PARSE, REENTER, RELAUNCH, SWITCH_ACTOR,
+               READ_ARCHIVE, NO_LOCAL_PARSE, READ_LOOSE, WRAPPED_LOOSE, NO_ENTRY, REPEAT, DISABLED };
+        strcpy(GSTR(RELATIVE_PATH), "Actors\\Character\\Character Assets\\FemaleHeadArgonianCharGen.tri");
+        M32(RACE + 0x0C) = 0x13740;
+        M32(HEAD + 0x7C) = RELATIVE_PATH;
+        for (unsigned test = WRONG_SEX; test <= DISABLED; ++test) {
+            fprintf(stderr, "TEST_ARGONIAN case=%u\n", test);
+            if (test == DISABLED) {
+                skyrim_ece_tri_retire();
+                skyrim_ece_tri_allow_input("d97eb0cc0ceef0923d2234d42b382c0d033853356528b271bc043542b1f5e605", false);
+                skyrim_ece_tri_enable_verified_trial();
+                assert(skyrim_ece_tri_configure(data, replay));
+            }
+            M8(BASE + 0x24) = test != WRONG_SEX;
+            M32(HEAD + 0x0C) = test == WRONG_HEAD ? 0x51623 : 0x51613;
+            assert(NOSE(Menu, 0xA5CE2B, MENU, 0, 0, 0));
+            const bool active = NOSE(Begin, MENU, BASE, RACE, 0, 0) != 0;
+            assert(active == (test != WRONG_SEX && test != DISABLED));
+            NOSE(Face, 0x885611, MENU, ACTOR, BASE, FACE);
+            const bool head = NOSE(Head, 0x5A48D2, FACE, HEAD, GEOMETRY, 0) != 0;
+            assert(head == (active && test != WRONG_HEAD));
+            const bool lookup = NOSE(Lookup, RELATIVE_PATH, 0, 0, 0, 0) != 0;
+            assert(lookup == head);
+            M32(ECE_STREAM) = test == READ_LOOSE || test == WRAPPED_LOOSE ? 0x110CD68 : 0x110CBE4;
+            M32(ECE_STREAM + 0x30) = test == WRAPPED_LOOSE ? OTHER_TRI : 0;
+            if (test != NO_LOCAL_PARSE && test != NO_ENTRY) {
+                assert(!NOSE(Parse, test == FOREIGN_PARSE ? NOSE_NAME : RELATIVE_PATH, ECE_STREAM, 0, 0, 0));
+                assert(!skyrim_ece_tri_read_pending);
+            }
+            if (test == REENTER) assert(!NOSE(Menu, 0xA5CE2B, MENU, 0, 0, 0));
+            if (test == RELAUNCH) {
+                skyrim_ece_tri_retire();
+                assert(skyrim_ece_tri_configure(data, replay));
+            }
+            if (lookup) NOSE(LookupEnd, test == NO_ENTRY ? 0 : ENTRY, 0, 0, 0, 0);
+            if (head) NOSE(HeadEnd, 0, 0, 0, 0, 0);
+            if (test == SWITCH_ACTOR) M32(ECE_PLAYER) = 0;
+            if (active) NOSE(End, 0, 0, 0, 0, 0);
+            M32(ECE_PLAYER) = ACTOR;
+            NOSE(MenuEnd, 0, 0, 0, 0, 0);
+            assert(!skyrim_ece_nose_app_observed());
+            SkyrimEcePartInfo info;
+            assert(!skyrim_ece_tri_part_source(cpu, RELATIVE_PATH, ENTRY, TRI, &info));
+        }
+        close(data);
+        return;
+    }
     for (int test = 0; test <= GOOD_FRESH; ++test) {
         assert(!skyrim_ece_nose_app_observed());
         M16(MODEL_DATA + 8) = test == WRONG_COUNT ? 995 : 996;

@@ -43,17 +43,27 @@ static uint8_t byte(uint32_t object, uint32_t offset) {
     return field(object, offset, &b, sizeof b) ? b : 0;
 }
 
-static bool same_player(void) {
+static bool current_player(uint32_t actor, uint32_t preview, uint32_t race, uint32_t race_id) {
     const uint32_t row = word(witness.menu, 0xE4);
     const uint32_t rows = word(witness.menu, 0xCC);
-    return witness.actor && word(PLAYER, 0) == witness.actor && word(witness.actor, 0) == PLAYER_VTABLE &&
-           row < word(witness.menu, 0xD4) && row <= (UINT32_MAX - rows) / 20 && word(rows, row * 20) == witness.race &&
-           word(witness.actor, 0x24) == witness.preview && word(witness.actor, 0x130) == witness.race &&
-           byte(witness.preview, 0x12) == 0x2B && (byte(witness.preview, 0x24) & 1) &&
-           word(witness.preview, 0xC4) == witness.race &&
-           byte(witness.race, 0x12) == 0x0E && word(witness.race, 0x0C) == NORD &&
+    return actor && word(PLAYER, 0) == actor && word(actor, 0) == PLAYER_VTABLE &&
+           row < word(witness.menu, 0xD4) && row <= (UINT32_MAX - rows) / 20 && word(rows, row * 20) == race &&
+           word(actor, 0x24) == preview && word(actor, 0x130) == race &&
+           byte(preview, 0x12) == 0x2B && (byte(preview, 0x24) & 1) &&
+           word(preview, 0xC4) == race &&
+           byte(race, 0x12) == 0x0E && word(race, 0x0C) == race_id &&
            word(witness.menu, 0) == MENU_VTABLE && (byte(witness.menu, 0x10) & 0x40) &&
            word(witness.menu, 0xF4) == 1;
+}
+
+static bool same_player(void) {
+    return current_player(witness.actor, witness.preview, witness.race, NORD);
+}
+
+bool ece_nose_argonian_player(uint32_t menu, uint32_t preview, uint32_t race) {
+    const uint32_t argonian = 0x13740;
+    return menu && menu == witness.menu && !witness.invalid && word(race, 0x0C) == argonian &&
+           current_player(word(PLAYER, 0), preview, race, argonian);
 }
 
 void ece_nose_witness_disarm(void) {

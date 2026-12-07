@@ -26,6 +26,7 @@ bool ece_nose_witness_arm(EceNoseRead read, EceNoseSourceBegin begin, EceNoseSou
                          EceNoseReport report, void *context);
 void ece_nose_witness_disarm(void);
 bool ece_nose_menu(uint32_t caller, uint32_t menu);
+bool ece_nose_argonian_player(uint32_t menu, uint32_t preview, uint32_t race);
 void ece_nose_menu_end(bool active);
 bool ece_nose_begin(uint32_t menu, uint32_t preview, uint32_t descriptor_race);
 void ece_nose_end(bool active);
