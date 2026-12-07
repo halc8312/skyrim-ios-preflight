@@ -5,6 +5,7 @@ Histograms are approximate, slow spans are sampled, and overlap is not causation
 No game names, addresses, paths from the log, or shader contents are emitted.
 """
 import argparse
+from bisect import bisect_right
 import heapq
 import json
 from pathlib import Path
@@ -69,6 +70,116 @@ def fields(text, expected):
     if result.keys() != expected:
         raise ValueError('missing fields')
     return result
+
+
+# Numeric input schedule from benchmark.c. These are controller actions; the
+# game can be in any location and does not report the presence of enemies.
+BENCH_ACTIONS = {
+    1: ('idle', 'turn_right', 'turn_left', 'idle'),
+    2: ('idle', 'move_forward', 'idle'),
+    3: ('idle',), 4: ('idle', 'left_trigger', 'idle', 'both_triggers', 'idle', 'both_triggers', 'idle'),
+    5: ('idle',),
+}
+BENCH_ACTIONS[6] = BENCH_ACTIONS[4]
+
+
+def benchmark(text):
+    columns = fields(text, set('schema run scene status start_ns end_ns intervals total_ns over100 max_ns '
+                               'p99_ms render selected_height cap thermal low_power seen phase_ms'.split()))
+    groups = {'render': ('x', 2), 'cap': (',', 2), 'thermal': (',', 2), 'phase_ms': (',', 8)}
+    row = {name: unsigned(value) for name, value in columns.items() if name not in groups}
+    for name, (separator, count) in groups.items():
+        values = [unsigned(value) for value in columns[name].split(separator)]
+        if len(values) != count:
+            raise ValueError('invalid benchmark group')
+        row[name] = values
+    if (row['schema'] != 1 or not row['run'] or row['scene'] not in BENCH_ACTIONS or
+            row['status'] not in (1, 2, 3, 4) or row['low_power'] > 1 or
+            not (row['thermal'][0] <= row['thermal'][1] <= 3) or
+            row['over100'] > row['intervals'] or row['max_ns'] > row['total_ns'] or row['p99_ms'] > 2000):
+        raise ValueError('invalid benchmark result')
+    times = row['phase_ms']
+    steps = len(BENCH_ACTIONS[row['scene']])
+    if row['seen'] >= 1 << steps or any(t for i, t in enumerate(times) if not row['seen'] & (1 << i)):
+        raise ValueError('invalid input phase mask')
+    observed = [times[i] for i in range(steps) if row['seen'] & (1 << i)]
+    if observed != sorted(observed) or any(t >= 20_000 for t in observed):
+        raise ValueError('invalid input phase time')
+    if row['status'] == 1 and (row['seen'] != (1 << steps) - 1 or not row['intervals'] or
+                               not row['total_ns'] or row['end_ns'] - row['start_ns'] < row['total_ns']):
+        raise ValueError('incomplete benchmark marked complete')
+    return row
+
+
+def benchmark_summary(rows, spans):
+    reports, completed = [], []
+    for row in sorted(rows, key=lambda r: (r['start_ns'], r['run'])):
+        report = {k: row[k] for k in ('run', 'scene', 'status', 'intervals', 'total_ns', 'over100', 'p99_ms',
+                                      'render', 'selected_height', 'cap', 'thermal', 'low_power')}
+        report.update(max_ms=row['max_ns'] / 1e6,
+                      mean_fps=row['intervals'] * 1e9 / row['total_ns'] if row['total_ns'] else None,
+                      sampled_gaps_over_100ms=0, longest_sample=None)
+        reports.append(report)
+        if row['status'] == 1:
+            begin = row['end_ns'] - row['total_ns']  # first measured present
+            if completed and begin < completed[-1][1]['end_ns']:
+                raise RuntimeError('overlapping complete benchmark runs; use one launch log')
+            completed.append((begin, row, report))
+    if not completed:
+        return reports
+    starts = [begin for begin, _, _ in completed]
+    unique = {(s['start'], s['end'], s['thread']) for s in spans
+              if s['kind'] == 'frame_gap' and s['end'] - s['start'] > 100_000_000}
+    for start, end, thread in sorted(unique):
+        idx = bisect_right(starts, start) - 1
+        if idx < 0:
+            continue
+        _, row, report = completed[idx]
+        if end > row['end_ns']:
+            continue
+        report['sampled_gaps_over_100ms'] += 1
+        duration = (end - start) / 1e6
+        longest = report['longest_sample']
+        if longest is None or duration > longest['duration_ms']:
+            actions = BENCH_ACTIONS[row['scene']]
+            observed = row['phase_ms'][:len(actions)]
+            def action_at(ts):
+                elapsed = (ts - row['start_ns']) // 1_000_000
+                index = bisect_right(observed, elapsed) - 1
+                return actions[index] if index >= 0 and elapsed < 20_000 else None
+            report['longest_sample'] = dict(start_ms_from_benchmark=(start - row['start_ns']) / 1e6,
+                duration_ms=duration, thread=thread, input_at_start=action_at(start), input_at_end=action_at(end))
+    return reports
+
+
+def compare_benchmarks(left, right):
+    def group(report):
+        groups = {}
+        for row in report['benchmark_runs']:
+            if (row['status'] != 1 or not all(row['render']) or row['cap'][0] != row['cap'][1] or
+                    row['thermal'][0] != row['thermal'][1]):
+                continue
+            key = (row['scene'], *row['render'], row['selected_height'], row['cap'][0],
+                   row['thermal'][0], row['low_power'])
+            groups.setdefault(key, []).append(row)
+        return groups
+
+    def figures(rows):
+        measured = sum(r['total_ns'] for r in rows) / 1e9
+        return dict(runs=[r['run'] for r in rows], measured_seconds=measured,
+                    mean_fps=sum(r['intervals'] for r in rows) / measured,
+                    gaps_over_100ms_per_minute=60 * sum(r['over100'] for r in rows) / measured,
+                    p99_ms_by_run=[r['p99_ms'] for r in rows], max_ms=max(r['max_ms'] for r in rows))
+
+    a, b = group(left), group(right)
+    common = sorted(a.keys() & b.keys())
+    return dict(matched=[dict(scene=k[0], render=list(k[1:3]), selected_height=k[3], cap=k[4],
+                              thermal=k[5], low_power=k[6], first=figures(a[k]), second=figures(b[k]))
+                         for k in common],
+                unmatched_runs=[len(report['benchmark_runs']) - sum(len(groups[k]) for k in common)
+                                for report, groups in ((left, a), (right, b))],
+                scope='Recorded input and display conditions. Confirm the same device, save, scene contents '
+                      'and cache warm-up independently. Each p99 is for one run.')
 
 
 def timing(text):
@@ -336,6 +447,8 @@ def sampled_long_gap_summary(spans, lock_spans, drop_windows=()):
 
 def summarize(lines):
     aggregate = {}
+    benchmarks = {}
+    duplicate_benchmarks = 0
     shader_reporter_records = {}
     shader_lead_duplicates = dict(lead=0, drops=0)
     shader_lead_conflicts = dict(sequences=0, records=0)
@@ -355,6 +468,21 @@ def summarize(lines):
     last_end = 0
     current_kinds = set()
     for line in lines:
+        if 'IOS_BENCHMARK ' in line:
+            try:
+                result = benchmark(line.split('IOS_BENCHMARK ', 1)[1])
+                key = result['run']
+                if key in benchmarks:
+                    if benchmarks[key] != result:
+                        raise RuntimeError('conflicting benchmark run number; use one launch log')
+                    duplicate_benchmarks += 1
+                elif len(benchmarks) < MAX_SPANS:
+                    benchmarks[key] = result
+                else:
+                    raise RuntimeError('benchmark record bound exceeded')
+            except ValueError:
+                invalid += 1
+            continue
         launch = re.fullmatch(r'IOS_STAGE sdl-application-entry monotonic=([0-9]{1,20})[.]([0-9]{9})', line.strip()) \
             if line.startswith('IOS_STAGE sdl-application-entry ') else None
         if launch:
@@ -624,6 +752,7 @@ def summarize(lines):
         a['max_ns'] = max(a['max_ns'], row['max_ns'])
         a['failures'] = a['failures'] + row['failures'] if row['failures_known'] and a['failures'] is not None else None
     return dict(schema=1, scope='one launch; host wall time; not GPU time or a causal attribution',
+        benchmark_runs=benchmark_summary(benchmarks.values(), spans), duplicate_benchmark_records=duplicate_benchmarks,
         shader_lead=shader_lead_summary(shader_leads, shader_lead_duplicates, shader_lead_conflicts,
                                         lead_drops, launch_origin, timing_origin),
         timing_records=timing_records, stall_records=stall_records, invalid_records=invalid, display=display,
@@ -678,18 +807,46 @@ def bounded_lines(path):
             yield line.decode('utf-8',errors='replace')
 
 
+def summarize_input(path, slot):
+    if slot is None:
+        return summarize(bounded_lines(path))
+    from receive_private_diagnostics import MAX_BODY, Rejected, Schema
+    try:
+        with path.open('rb') as source:
+            bundle = Schema().bundle(source.read(MAX_BODY + 1))
+    except Rejected as error:
+        raise RuntimeError('invalid diagnostic bundle') from error
+    for session in bundle['sessions']:
+        if session['slot'] == slot:
+            report = summarize(session['lines'])
+            report['session'] = dict(slot=slot, build=session['build'], capture=session['capture'])
+            return report
+    raise RuntimeError('requested session missing in diagnostic bundle')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log',type=Path,help='one locally collected launch log; read only')
+    parser.add_argument('--session', choices=('current', 'previous'), help='select one launch from an iPhone diagnostic JSON')
+    parser.add_argument('--compare', type=Path, help='compare completed benchmarks against a second launch')
+    parser.add_argument('--compare-session', choices=('current', 'previous'), help='select the second launch from an iPhone JSON')
     args = parser.parse_args()
+    if args.compare_session and not args.compare:
+        parser.error('--compare-session requires --compare')
     try:
-        result = summarize(bounded_lines(args.log))
+        result = summarize_input(args.log, args.session)
+        if args.compare:
+            other = summarize_input(args.compare, args.compare_session)
+            comparison = compare_benchmarks(result, other)
+            comparison['sessions'] = [r.get('session') for r in (result, other)]
+            print(json.dumps(comparison, indent=2, allow_nan=False))
+            return 0 if comparison['matched'] else 1
     except (OSError,RuntimeError) as error:
         # Do not echo raw lines or file names in generated reports.
         parser.exit(2, 'Unable to analyze this local log: '+
                     (str(error) if isinstance(error,RuntimeError) else 'file could not be read')+'\n')
     print(json.dumps(result,indent=2,allow_nan=False))
-    return 0 if result['timing_records'] or result['stall_records'] or result['lock_records'] or \
+    return 0 if result['benchmark_runs'] or result['timing_records'] or result['stall_records'] or result['lock_records'] or \
         result['shader_lead']['observations'] or result['shader_lead']['drop_records'] else 1
 
 

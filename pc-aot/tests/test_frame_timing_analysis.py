@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -30,6 +31,63 @@ def stalls_v3(items, start, end, busy=0, full=0):
         'estimated_end spans=', 'estimated_end,role,source,result spans=')
 
 class FrameTimingAnalysisTests(unittest.TestCase):
+    magic_record = ('IOS_BENCHMARK schema=1 run=1 scene=6 status=1 start_ns=1000000000 end_ns=21000000000 '
+                    'intervals=1150 total_ns=19990000000 over100=1 max_ns=150000000 p99_ms=24 render=956x440 '
+                    'selected_height=720 cap=60,60 thermal=1,1 low_power=0 seen=127 '
+                    'phase_ms=6,2010,3302,7004,8305,12004,13309,0')
+
+    def test_benchmark_matches_actual_input_phases_and_measured_present_window(self):
+        record = self.magic_record
+        def frame(start_ms, duration_ms):
+            return (0, 5, start_ms*1000000, (start_ms+duration_ms)*1000000, 0, 0)
+        timed = frame(4200, 150)  # 3,200–3,350 ms into the script, across trigger release
+        rows = [stalls([frame(1006, 200), timed, frame(20950, 200), frame(8500, 100)]),
+                stalls([timed]), record, record]
+        result = analyzer.summarize(rows)
+        run, = result['benchmark_runs']
+        self.assertEqual((result['invalid_records'], result['duplicate_benchmark_records']), (0, 1))
+        self.assertEqual((run['scene'], run['over100'], run['sampled_gaps_over_100ms']), (6, 1, 1))
+        self.assertEqual(run['longest_sample'], dict(start_ms_from_benchmark=3200, duration_ms=150,
+                         thread=5, input_at_start='left_trigger', input_at_end='idle'))
+        with self.assertRaises(RuntimeError):
+            analyzer.summarize([record, record.replace('956x440', '1564x720')])
+        for bad in (record.replace('seen=127', 'seen=31'), record.replace('6,2010', '2310,2010'),
+                    record.replace('render=956x440', 'render=956x440x1')):
+            self.assertEqual(analyzer.summarize([bad])['invalid_records'], 1)
+
+    def test_benchmark_pair_uses_rendered_size_scene_and_stable_observed_conditions(self):
+        record = self.magic_record
+        a = analyzer.summarize([record])
+        b = analyzer.summarize([record.replace('run=1', 'run=8')])
+        same = analyzer.compare_benchmarks(a, b)
+        self.assertEqual(same['unmatched_runs'], [0, 0])
+        self.assertEqual(same['matched'][0]['second']['runs'], [8])
+        self.assertAlmostEqual(same['matched'][0]['first']['gaps_over_100ms_per_minute'], 60/19.99)
+        for source, target in (('956x440','1564x720'), ('cap=60,60','cap=60,45'), ('scene=6','scene=4'),
+                               ('thermal=1,1','thermal=1,2'), ('low_power=0','low_power=1'), ('status=1','status=4')):
+            other = analyzer.summarize([record.replace(source, target)])
+            self.assertEqual(analyzer.compare_benchmarks(a, other)['unmatched_runs'], [1, 1])
+        empty = analyzer.summarize([timing()])
+        self.assertEqual(analyzer.compare_benchmarks(a, empty)['matched'], [])
+
+    def test_read_phone_bundle_sessions_independently(self):
+        record = self.magic_record
+        def session(slot, build):
+            return dict(slot=slot, build=build, lines=[record], excluded_lines=0, snapshot_bytes=len(record) + 1,
+                        capture='live_prefix' if slot == 'current' else 'closed')
+        bundle = dict(schema=1, app_build=65, report_id='a'*32, sessions=[session('current',65),session('previous',64)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'report.json'
+            original = json.dumps(bundle)
+            path.write_text(original)
+            proc = subprocess.run([sys.executable, '-B', str(ROOT/'scripts/analyze-frame-timing.py'),
+                                   str(path), '--session', 'previous', '--compare', str(path),
+                                   '--compare-session', 'current'], text=True, capture_output=True, check=True)
+            comparison = json.loads(proc.stdout)
+            self.assertEqual([s['build'] for s in comparison['sessions']], [64, 65])
+            self.assertEqual(comparison['matched'][0]['render'], [956, 440])
+            self.assertEqual(path.read_text(), original)
+
     def test_explicit_stall_window_replay_does_not_duplicate_gaps_or_drops(self):
         frame = (0, 1, 1, 150000001, 0, 0, 0, 0, 0)
         row = stalls_v3([frame], 1, 200000001, full=3)
