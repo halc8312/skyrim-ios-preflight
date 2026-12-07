@@ -728,7 +728,101 @@ static void check_storage_actors(SkseSettingsInputs inputs, const uint8_t *pex, 
     skse_classic_settings_close(settings);
 }
 
+static void expect_json_list(SkseClassicSettings *settings, uint64_t epoch, SkseSettingsMethod method,
+                             SkseClassicScalar *args, unsigned count, SkseClassicScalar expected) {
+    SkseClassicScalarResult result = call(settings, epoch, method, args, count);
+    if (result.type != expected.type || (expected.text ? strcmp(result.text, expected.text) : result.bits != expected.bits)) {
+        fprintf(stderr, "JsonUtil method=%u got type=%u bits=%08x value=%s; expected type=%u bits=%08x value=%s\n",
+                method, result.type, result.bits, result.text, expected.type, expected.bits, expected.text ? expected.text : "");
+        abort();
+    }
+}
+
+static void check_json_lists(const SkseSettingsInputs *inputs) {
+    const struct {
+        SkseSettingsMethod count, get, has, find, add, remove, remove_at;
+        SkseClassicScalar item, other, empty;
+    } cases[] = {
+        {SKSE_SETTINGS_INT_LIST_COUNT, SKSE_SETTINGS_INT_LIST_GET, SKSE_SETTINGS_INT_LIST_HAS,
+         SKSE_SETTINGS_INT_LIST_FIND, SKSE_SETTINGS_INT_LIST_ADD, SKSE_SETTINGS_INT_LIST_REMOVE,
+         SKSE_SETTINGS_INT_LIST_REMOVE_AT, scalar(3, 71), scalar(3, 7), scalar(3, 0)},
+        {SKSE_SETTINGS_STRING_LIST_COUNT, SKSE_SETTINGS_STRING_LIST_GET, SKSE_SETTINGS_STRING_LIST_HAS,
+         SKSE_SETTINGS_STRING_LIST_FIND, SKSE_SETTINGS_STRING_LIST_ADD, SKSE_SETTINGS_STRING_LIST_REMOVE,
+         SKSE_SETTINGS_STRING_LIST_REMOVE_AT, string("Iron Ring"), string("Frost"), string("")}
+    };
+    const uint64_t epoch = inputs->epoch;
+    SkseClassicScalar args[] = {string("Sample/typedlists"), string("equipment"), scalar(3, 0), scalar(5, 1)};
+    SkseClassicSettings *settings = open_settings(inputs);
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        args[2] = scalar(3, 0);
+        expect_json_list(settings, epoch, cases[i].count, args, 2, scalar(3, 0));
+        expect_json_list(settings, epoch, cases[i].get, args, 3, cases[i].empty);
+        args[2] = cases[i].item;
+        expect_json_list(settings, epoch, cases[i].find, args, 3, scalar(3, UINT32_MAX));
+        expect_json_list(settings, epoch, cases[i].has, args, 3, scalar(5, 0));
+        args[3] = scalar(5, 0);
+        expect_json_list(settings, epoch, cases[i].add, args, 4, scalar(3, 0));
+        expect_json_list(settings, epoch, cases[i].add, args, 4, scalar(3, UINT32_MAX));
+        args[3] = scalar(5, 1);
+        expect_json_list(settings, epoch, cases[i].add, args, 4, scalar(3, 1));
+        expect_json_list(settings, epoch, cases[i].add, args, 4, scalar(3, 2));
+        args[2] = cases[i].other;
+        expect_json_list(settings, epoch, cases[i].add, args, 4, scalar(3, 3));
+    }
+    SkseClassicScalar save[] = {args[0], scalar(5, 0)};
+    expect_json_list(settings, epoch, SKSE_SETTINGS_SAVE, save, 2, scalar(5, 1));
+    skse_classic_settings_close(settings);
+    settings = open_settings(inputs);
+    expect_json_list(settings, epoch, SKSE_SETTINGS_LOAD, args, 1, scalar(5, 1));
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        args[2] = scalar(3, 3);
+        expect_json_list(settings, epoch, cases[i].count, args, 2, scalar(3, 4));
+        expect_json_list(settings, epoch, cases[i].get, args, 3, cases[i].other);
+        if (cases[i].item.type == 2) {
+            args[2] = string("iron ring");
+            expect_json_list(settings, epoch, cases[i].has, args, 3, scalar(5, 1));
+        }
+        args[2] = cases[i].item;
+        expect_json_list(settings, epoch, cases[i].has, args, 3, scalar(5, 1));
+        expect_json_list(settings, epoch, cases[i].find, args, 3, scalar(3, 0));
+        args[3] = scalar(5, 0);
+        expect_json_list(settings, epoch, cases[i].remove, args, 4, scalar(3, 1));
+        args[3] = scalar(5, 1);
+        expect_json_list(settings, epoch, cases[i].remove, args, 4, scalar(3, 2));
+        expect_json_list(settings, epoch, cases[i].remove, args, 4, scalar(3, 0));
+        args[2] = scalar(3, 33);
+        expect_json_list(settings, epoch, cases[i].remove_at, args, 3, scalar(5, 0));
+        args[2] = scalar(3, 0);
+        expect_json_list(settings, epoch, cases[i].remove_at, args, 3, scalar(5, 1));
+        expect_json_list(settings, epoch, cases[i].count, args, 2, scalar(3, 0));
+    }
+    expect_json_list(settings, epoch, SKSE_SETTINGS_SAVE, save, 2, scalar(5, 1));
+    skse_classic_settings_close(settings);
+    settings = open_settings(inputs);
+    expect_json_list(settings, epoch, SKSE_SETTINGS_LOAD, args, 1, scalar(5, 1));
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i)
+        expect_json_list(settings, epoch, cases[i].count, args, 2, scalar(3, 0));
+    skse_classic_settings_close(settings);
+}
+
+static void check_json_float_list(const SkseSettingsInputs *inputs) {
+    SkseClassicSettings *settings = open_settings(inputs);
+    const uint64_t epoch = inputs->epoch;
+    SkseClassicScalar args[] = {string("floatlists"), string("equipment"), scalar(3, 0), scalar(5, 0)};
+    expect_json_list(settings, epoch, SKSE_SETTINGS_LOAD, args, 1, scalar(5, 1));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_COUNT, args, 2, scalar(3, 3));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_GET, args, 3, scalar(4, 0x3fc00000));
+    args[2] = scalar(3, 11);
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_GET, args, 3, scalar(4, 0));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_REMOVE_AT, args, 3, scalar(5, 0));
+    args[2] = scalar(3, 0);
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_REMOVE_AT, args, 3, scalar(5, 1));
+    expect_json_list(settings, epoch, SKSE_SETTINGS_FLOAT_LIST_COUNT, args, 2, scalar(3, 2));
+    skse_classic_settings_close(settings);
+}
+
 static void check_startup_compatibility_list(const SkseSettingsInputs *inputs) {
+    check_json_lists(inputs);
     static const uint32_t values[] = {0, 1, 100, 1000, 5555, UINT32_MAX, 123456};
     const char file[] = "../WearableLanternsData/startup_test_file";
     SkseClassicScalar list[] = {string(file), string("test_key"), scalar(3, 7), scalar(3, 0)};
@@ -1036,6 +1130,7 @@ int main(int argc, char **argv) {
     } else {
         assert(!strcmp(argv[6], "base"));
         base_file_check(&inputs);
+        check_json_float_list(&inputs);
     }
     close(inputs.settings_fd);
     close(inputs.game_fd);

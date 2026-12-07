@@ -18,7 +18,7 @@ enum {
     STACK = FIXTURE_ORIGIN + 0x600, RESULT = STACK + 0x2c, BASE = STACK + 0x38,
     STATE = STACK + 0x180, LIST = STACK + 0x1c0, ARGS = STACK + 0x200, FIXTURE_RUN_RETURN = 0xc46e61,
     FILE_TEXT = STACK + 0x300, KEY_TEXT = STACK + 0x380, INPUT_TEXT_BYTES = 128, GUEST_HEAP = FIXTURE_ORIGIN + 0x1000,
-    STRING_POOL = FIXTURE_ORIGIN + 0x6000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 96,
+    STRING_POOL = FIXTURE_ORIGIN + 0x6000, STRING_SLOTS = 4, STRING_BYTES = 512, FIXTURE_FUNCTIONS = 128,
     FIXTURE_FORM_VALUE = FIXTURE_ORIGIN + 0x10020, FIXTURE_FORM_CLASS = 0x111100, FIXTURE_KEYWORD_CLASS = 0x124800,
     FIXTURE_KEYWORD = 0x128000, FIXTURE_KEYWORD_RECORD = 0x138000,
     FIXTURE_REFERENCE_CLASS = 0x166000, FIXTURE_REFERENCE = 0x167000,
@@ -686,6 +686,19 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
     const uint32_t count = objects[SKSE_SETTINGS_INT_LIST_COUNT];
     assert(run_values(M32(M32(count) + RUN_SLOT * 4), count, REGISTRY, RESULT));
     assert(M32(RESULT) == 3 && M32(RESULT + 4) == 0);
+    argument(2, 2, KEY_TEXT);
+    argument(3, 5, 0);
+    const uint32_t append = objects[SKSE_SETTINGS_STRING_LIST_ADD];
+    assert(run_values(M32(M32(append) + RUN_SLOT * 4), append, REGISTRY, RESULT));
+    assert(M32(RESULT) == 3 && M32(RESULT + 4) == 0);
+    argument(2, 3, 0);
+    const uint32_t lookup = objects[SKSE_SETTINGS_STRING_LIST_GET];
+    assert(run_values(M32(M32(lookup) + RUN_SLOT * 4), lookup, REGISTRY, RESULT));
+    assert(M32(RESULT) == 2 && is_fixture_string(M32(RESULT + 4)) &&
+           !strcmp(GSTR(M32(RESULT + 4)), "test_key"));
+    const uint32_t remove = objects[SKSE_SETTINGS_STRING_LIST_REMOVE_AT];
+    assert(run_values(M32(M32(remove) + RUN_SLOT * 4), remove, REGISTRY, RESULT));
+    assert(M32(RESULT) == 5 && M32(RESULT + 4) == 1);
     if (globals) {
         /* A refused target or list length leaves the DLL running. A fault
          * after the DLL changed a value retires it and must be visible. */

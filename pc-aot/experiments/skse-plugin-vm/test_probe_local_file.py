@@ -321,6 +321,7 @@ def check_owned_settings_sequence(test, binary, dll, bootstrap, root, scripts, e
             base_file.write_bytes(base_bytes)
             standard_file.parent.mkdir()
             standard_file.write_bytes(base_bytes)
+            standard_file.with_name("floatlists.json").write_bytes(b'{"floatList":{"equipment":[1.5,1.5,0.5]}}')
         extra = [scripts / "StorageUtil.pex"] if phase in ("keyword", "globals", "actors") else []
         result = subprocess.run([binary, dll, scripts / "JsonUtil.pex", bootstrap, game, store,
                                  phase, executable, owner_digest, *extra],
