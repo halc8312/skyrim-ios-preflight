@@ -206,7 +206,7 @@ def fixtures(directory):
                     file = package / "Data/SKSE/Plugins/CharGen/Presets" / kind / "Shared.jslot"
                     file.parent.mkdir(parents=True, exist_ok=True)
                     file.write_text(json.dumps({"morphs": {"default": {
-                        "morphs": [0.0, height] + [0.0] * 17, "presets": [1, 2, 3, 4]}}}))
+                        "morphs": [0.25, height] + [0.0] * 15 + [-0.5, 0.875], "presets": [1, 2, 3, 4]}}}))
                     metadata["files"] += 1
                     metadata["bytes"] += file.stat().st_size
             (package / "package.json").write_text(json.dumps(metadata), encoding="utf-8")
@@ -215,6 +215,12 @@ def fixtures(directory):
                                   "packages": packages, "plugins": plugins})
         state["next"] = pid
         (directory / "ece-mod-state.json").write_text(json.dumps(state), encoding="utf-8")
+        if os.environ.get("SKYRIM_TEST_RACEMENU_UI") == "1" and os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1":
+            trial_id = "ECED0003-0000-4000-8000-000000000001"
+            state["profiles"].append(dict(state["profiles"][-1], id=trial_id, name="Stock slider test",
+                                          dir=f"Profiles/{trial_id}", eceTrialId=trial_id, eceSourceId=pid))
+            state["next"] = trial_id
+            (directory / "race-stock-state.json").write_text(json.dumps(state), encoding="utf-8")
 
 
 def stable_id(name):

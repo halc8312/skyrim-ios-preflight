@@ -220,10 +220,15 @@ static BOOL eceStage(NSString *argument) {
     return [NSProcessInfo.processInfo.arguments containsObject:argument];
 }
 uint32_t pc_guest_mod_hooks_compiled(void) {
-    return eceStage(@"-ECETrialSource") || eceStage(@"-ECETrialCopy") ||
+    return eceStage(@"-InspectRaceMenuStock") || eceStage(@"-ECETrialSource") || eceStage(@"-ECETrialCopy") ||
         eceStage(@"-ECETrialFace") || eceStage(@"-ECETrialFallback")
         ? PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT : 0;
 }
+#ifdef SKYRIM_TEST_RACEMENU_UI
+uint32_t pc_guest_mod_hooks_selected(void) {
+    return eceStage(@"-InspectRaceMenuStock") ? PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT : 0;
+}
+#endif
 #include "mod_ece_named.h"
 #include <stdatomic.h>
 static _Atomic int fixtureEar;
@@ -253,7 +258,8 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
     if (!pc_guest_mod_hooks_compiled()) return;
     NSString *pid = active.lastPathComponent;
     BOOL source = [pid isEqual:@"ECED0001-0000-4000-8000-000000000001"];
-    BOOL face = eceStage(@"-ECETrialFace");
+    BOOL raceStock = eceStage(@"-InspectRaceMenuStock");
+    BOOL face = eceStage(@"-ECETrialFace") || raceStock;
     if (!eceStage(@"-ECETrialCopy") && !face) {
         if (!source || skyrim_ece_request_snapshot().enabled)
             [NSException raise:NSInternalInconsistencyException format:@"Expected the ordinary ECE fixture profile"];
@@ -288,6 +294,22 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
             top = top.presentedViewController ?: ((UINavigationController *)top).visibleViewController;
         }
         if (![top isKindOfClass:NSClassFromString(@"SKListController")]) return;
+        if (raceStock) {
+            NSString *name = [NSString stringWithFormat:@"Documents/My Games/Skyrim/CME_save/_%u_commonTriRaces.slot", v.choice.index];
+            NSData *copy = [NSData dataWithContentsOfFile:[active stringByAppendingPathComponent:name]];
+            uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+            SkyrimEceStockFace stored = {0};
+            if (!v.stock_face || v.choice.kind != SKYRIM_ECE_IMPORTED || v.choice.index != 1 ||
+                !copy.length || copy.length > SKYRIM_ECE_NORD_SLOT_CAPACITY ||
+                !CC_SHA256(copy.bytes, (CC_LONG)copy.length, digest) || memcmp(digest,v.choice.digest,sizeof digest) ||
+                skyrim_ece_slot_face_preview(copy.bytes,copy.length,&stored) != SKYRIM_ECE_SLOT_OK ||
+                stored.present != 0x3ffff || memcmp(&stored, &v.choice.face, sizeof stored) ||
+                stored.value[0] != 0.25f || stored.value[1] != 0.75f || stored.value[17] != -0.5f)
+                [NSException raise:NSInternalInconsistencyException format:@"Wrong RaceMenu stock copy"];
+            [timer invalidate];
+            ((UITableViewController *)top).tableView.accessibilityIdentifier = @"race-stock-confirmed";
+            return;
+        }
         NSString *preset = [view stringByAppendingPathComponent:
             @"Data/meshes/CharacterMakingExtender/Presets/Nordpreset1.slot"];
         NSData *file = [NSData dataWithContentsOfFile:preset];
@@ -544,6 +566,15 @@ static UIViewController *sculptEditorFixture(void) {
             if (![encoded writeToURL:url options:NSDataWritingAtomic error:&err])
                 [NSException raise:NSInternalInconsistencyException format:@"Cannot disable authored preset: %@", err];
         }
+    }
+#endif
+#if defined(SKYRIM_TEST_RACEMENU_UI) && defined(SKYRIM_IOS_ECE_PRESET_EDIT)
+    if (eceStage(@"-InspectRaceMenuStock")) {
+        NSURL *base = profile.URLByDeletingLastPathComponent;
+        prepareDirectory([base URLByAppendingPathComponent:@"Profiles/ECED0003-0000-4000-8000-000000000001"]);
+        NSData *stockState = [NSData dataWithContentsOfURL:[fixtures URLByAppendingPathComponent:@"race-stock-state.json"]];
+        if (![stockState writeToURL:[base URLByAppendingPathComponent:@"mods-state.json"] atomically:YES])
+            [NSException raise:NSInternalInconsistencyException format:@"Could not select fixture stock profile"];
     }
 #endif
     NSString *active = skyrim_mods_select_profile(profile.path);

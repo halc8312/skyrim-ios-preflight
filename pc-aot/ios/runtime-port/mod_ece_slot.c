@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
+#include <stdio.h>
 
 enum { NOSE_HEIGHT_ID = 12, SLOT_LINE_LIMIT = 1024, NUMBER_LIMIT = 64, ECE_FRACTION_DIGITS = 6 };
 
@@ -306,5 +307,37 @@ SkyrimEceSlotStatus skyrim_ece_slot_edit(const char *slot, size_t length, const 
         memcpy(dest, from, (size_t)(slot + length - from));
     }
     *result_length = needed;
+    return SKYRIM_ECE_SLOT_OK;
+}
+
+SkyrimEceSlotStatus skyrim_ece_nord_slot_from_stock(const float *values, size_t count,
+                                                    char *output, size_t capacity, size_t *length) {
+    char slot[SKYRIM_ECE_NORD_SLOT_CAPACITY] =
+        "# CharacterMakingExtender face data\n# version: 2.0\n# 'uniqueID, value' pair\n"
+        "# SkyrimIOS race: NordRace\n# SkyrimIOS sex: 1\n";
+    size_t used = strlen(slot);
+    if (!values || count != SKYRIM_ECE_STOCK_FIELDS || !output || !length ||
+        overlaps(values, count * sizeof *values, output, capacity) ||
+        overlaps(values, count * sizeof *values, length, sizeof *length) ||
+        overlaps(output, capacity, length, sizeof *length)) return SKYRIM_ECE_SLOT_BAD_EDIT;
+    for (unsigned i = 0; i < count; ++i) {
+        float value = values[i];
+        if (!(value >= -1 && value <= 1)) return SKYRIM_ECE_SLOT_BAD_EDIT;
+        unsigned long long scaled = (unsigned long long)(fabs((double)value) * 1e12 + 0.5);
+        int added = snprintf(slot + used, sizeof slot - used, "%u,%s%llu.%012llu",
+                             skyrim_ece_slot_field_id(i), signbit(value) ? "-" : "",
+                             scaled / 1000000000000ull, scaled % 1000000000000ull);
+        if (added <= 0 || (size_t)added + 1 >= sizeof slot - used) return SKYRIM_ECE_SLOT_SHORT_BUFFER;
+        used += (size_t)added;
+        while (slot[used - 1] == '0' && slot[used - 2] != '.') --used;
+        slot[used++] = '\n';
+    }
+    SkyrimEceStockFace decoded;
+    if (skyrim_ece_slot_face_preview(slot, used, &decoded) != SKYRIM_ECE_SLOT_OK ||
+        decoded.present != (1u << SKYRIM_ECE_STOCK_FIELDS) - 1 ||
+        memcmp(values, decoded.value, sizeof decoded.value)) return SKYRIM_ECE_SLOT_BAD_EDIT;
+    if (capacity < used) return SKYRIM_ECE_SLOT_SHORT_BUFFER;
+    memcpy(output, slot, used);
+    *length = used;
     return SKYRIM_ECE_SLOT_OK;
 }

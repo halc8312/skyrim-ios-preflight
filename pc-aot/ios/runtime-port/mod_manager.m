@@ -728,6 +728,18 @@ static float raceMenuNose;
 static NSDictionary *launchRaceMenuSelection;
 static NSString *launchRaceMenuProfile;
 
+static NSData *RaceMenuDeployedPreset(NSDictionary *profile, NSString *file) {
+    NSString *view = CanonicalSupportPath([[Base() stringByAppendingPathComponent:@"Views"]
+                                          stringByAppendingPathComponent:profile[@"id"]]);
+    char viewData[4096];
+    if (!view || skyrim_plugin_child_path(view.fileSystemRepresentation, "Data", viewData, sizeof viewData) != 1) return nil;
+    int viewFD = OpenEceProfileDirectory(@(viewData));
+    if (viewFD < 0) return nil;
+    int presetFD = skyrim_mod_open_racemenu_preset(viewFD, file.UTF8String);
+    close(viewFD);
+    return ReadBoundedDescriptor(presetFD, SKYRIM_RACEMENU_PRESET_LIMIT);
+}
+
 static BOOL PrepareRaceMenuPreset(NSDictionary *profile) {
     if (launchWithoutMods || launchPluginListFailed ||
         !RaceMenuSliderAvailable()) return NO;
@@ -740,15 +752,7 @@ static BOOL PrepareRaceMenuPreset(NSDictionary *profile) {
     NSData *data = RaceMenuWinningPreset(package, launchPackageIds, file, NULL);
     if (!data || ![selection[@"sha256"] isEqual:HexDigest(data)] ||
         skyrim_racemenu_preset_parse(data.bytes, data.length, &preset) != SKYRIM_RACEMENU_PRESET_OK) return NO;
-    NSString *view = CanonicalSupportPath([[Base() stringByAppendingPathComponent:@"Views"]
-                                          stringByAppendingPathComponent:profile[@"id"]]);
-    char viewData[4096];
-    if (!view || skyrim_plugin_child_path(view.fileSystemRepresentation, "Data", viewData, sizeof viewData) != 1) return NO;
-    int viewFD = OpenEceProfileDirectory(@(viewData));
-    if (viewFD < 0) return NO;
-    int presetFD = skyrim_mod_open_racemenu_preset(viewFD, file.UTF8String);
-    close(viewFD);
-    if (![ReadBoundedDescriptor(presetFD, SKYRIM_RACEMENU_PRESET_LIMIT) isEqual:data]) return NO;
+    if (![RaceMenuDeployedPreset(profile, file) isEqual:data]) return NO;
     launchRaceMenuProfile = [profile[@"id"] copy];
     launchRaceMenuSelection = [selection copy];
     raceMenuNose = preset.morphs[SKYRIM_RACEMENU_NOSE_HEIGHT];
@@ -3442,8 +3446,15 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 @property(nonatomic, copy) NSString *raceMenuPackage;
 @property(nonatomic, copy) NSString *raceMenuProfile;
 @property(nonatomic, copy) NSArray<NSString *> *raceMenuFiles;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+@property(nonatomic) BOOL raceMenuStockCopy, raceMenuCopyPending;
+#endif
 #endif
 @end
+#if defined(SKYRIM_IOS_ECE_PRESET_EDIT) && (defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI))
+static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, NSDictionary *package,
+                              NSString *file, NSData *data, const SkyrimRaceMenuPreset *preset);
+#endif
 @implementation SKListController
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 - (void)viewDidAppear:(BOOL)animated {
@@ -3586,6 +3597,12 @@ static UITableViewCell *ReusableCell(UITableView *t) {
                                     @"読み取れるRaceMenu LEプリセットではありません。"));
         return;
     }
+#if defined(SKYRIM_IOS_ECE_PRESET_EDIT) && (defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI))
+    if (self.raceMenuStockCopy) {
+        CopyRaceMenuStock(self, profile, package, file, data, &preset);
+        return;
+    }
+#endif
     id previous = profile[@"pendingPreset"];
     profile[@"pendingPreset"] = @{@"request":NSUUID.UUID.UUIDString, @"package":self.raceMenuPackage,
                                    @"file":file, @"sha256":HexDigest(data)};
@@ -3619,6 +3636,10 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
     if (row >= self.lines.count && row - self.lines.count < self.raceMenuFiles.count) {
         c.textLabel.text = T(@"Apply Nose Height on next launch", @"次回起動時に鼻の高さを反映");
+#if defined(SKYRIM_IOS_ECE_PRESET_EDIT) && (defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI))
+        if (self.raceMenuStockCopy)
+            c.textLabel.text = T(@"Copy 18 standard sliders for a female Nord", @"ノルド女性用の標準スライダー18項目をコピー");
+#endif
         NSString *file = self.raceMenuFiles[row - self.lines.count];
         c.textLabel.text = [c.textLabel.text stringByAppendingFormat:@"\n%@", file];
         c.accessibilityIdentifier = [@"mod-racemenu-apply-" stringByAppendingString:file];
@@ -4053,6 +4074,61 @@ static void PublishEditedEceSlot(NSString *pid, NSData *bytes, void (^completion
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 static void EceConfirmChoice(UIViewController *presenter, NSString *pid, NSString *name, SkyrimEceChoice choice,
                              SkyrimEceView seen);
+#endif
+#if defined(SKYRIM_IOS_ECE_PRESET_EDIT) && (defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI))
+static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, NSDictionary *package,
+                              NSString *file, NSData *data, const SkyrimRaceMenuPreset *preset) {
+    if (screen.raceMenuCopyPending || screen.presentedViewController) return;
+    NSString *pid = profile[@"id"];
+    SkyrimEceView seen = skyrim_ece_request_snapshot();
+    NSUUID *identity = [[NSUUID alloc] initWithUUIDString:pid];
+    uuid_t uuid = {0};
+    [identity getUUIDBytes:uuid];
+    if (!identity || memcmp(uuid, seen.scope.profile, sizeof uuid) || ![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] || !EceTrialUsable(profile) ||
+        !(pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) ||
+        !seen.enabled || !seen.stock_face || !seen.menu_open || seen.quarantined || EceFaceAwaitingGame(&seen) ||
+        seen.player_race != 0x13746 || !seen.player_female) {
+        Notice(T(@"Open character creation with a female Nord in the running ECE test profile.",
+                 @"起動中のECE試験用プロファイルで、ノルド女性のキャラクター作成画面を開いてください。"));
+        return;
+    }
+    if (![RaceMenuWinningPreset(package, launchPackageIds, file, NULL) isEqual:data] ||
+        ![RaceMenuDeployedPreset(profile, file) isEqual:data]) {
+        Notice(T(@"Restart to load this preset in the ECE test profile.", @"再起動して、このプリセットをECE試験用プロファイルに読み込んでください。"));
+        return;
+    }
+    char bytes[SKYRIM_ECE_NORD_SLOT_CAPACITY];
+    size_t size;
+    _Static_assert(SKYRIM_ECE_STOCK_FIELDS + 1 == SKYRIM_RACEMENU_MORPHS, "stock face orders");
+    if (skyrim_ece_nord_slot_from_stock(preset->morphs, SKYRIM_ECE_STOCK_FIELDS, bytes, sizeof bytes, &size)
+            != SKYRIM_ECE_SLOT_OK) {
+        Notice(T(@"This preset's 18 standard sliders cannot all be copied exactly.", @"このプリセットの標準スライダー18項目をすべて正確にコピーできません。"));
+        return;
+    }
+    SkyrimEceChoice choice = {.kind = SKYRIM_ECE_IMPORTED};
+    if (!EceDigest(bytes, size, choice.digest) ||
+        skyrim_ece_slot_face_preview(bytes, size, &choice.face) != SKYRIM_ECE_SLOT_OK) {
+        Notice(T(@"Could not create a new ECE slot in this profile.", @"このプロファイルに新しいECEスロットを作れませんでした。"));
+        return;
+    }
+    screen.raceMenuCopyPending = YES;
+    __weak SKListController *weak = screen;
+    PublishEditedEceSlot(pid, [NSData dataWithBytes:bytes length:size], ^(int error, unsigned slot) {
+        weak.raceMenuCopyPending = NO;
+        if (error) {
+            Notice(T(@"Could not create a new ECE slot in this profile.", @"このプロファイルに新しいECEスロットを作れませんでした。"));
+            return;
+        }
+        SKListController *current = weak;
+        if (current && current.navigationController.topViewController == current &&
+            [pid isEqual:SelectedProfile()[@"id"]]) {
+            SkyrimEceChoice saved = choice;
+            saved.index = slot;
+            NSString *label = [NSString stringWithFormat:@"%@ · #%u", file.lastPathComponent, slot];
+            EceConfirmChoice(current, pid, label, saved, seen);
+        }
+    });
+}
 #endif
 static void EceDetails(NSMutableDictionary *details, NSUInteger row, SKListController *screen, NSString *pid,
                        NSString *name, const EcePreviews *rows, unsigned i, BOOL bundled) {
@@ -6287,8 +6363,21 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         if (ValidId(pkg[@"id"]) && !IsEnbPresetPackage(pkg)) detail.callsPackage = pkg[@"id"];
 #endif
 #if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
-        if (RaceMenuSliderAvailable()) {
+        BOOL raceMenuAvailable = RaceMenuSliderAvailable();
+#if defined(SKYRIM_IOS_ECE_PRESET_EDIT) && (defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI))
+        if (EceTrialProfile(SelectedProfile())) {
+            detail.raceMenuStockCopy = YES;
+            raceMenuAvailable = (pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) != 0;
+        }
+#endif
+        if (raceMenuAvailable) {
             detail.raceMenuFiles = RaceMenuPresetFiles(pkg);
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+            if (detail.raceMenuStockCopy && detail.raceMenuFiles.count) {
+                detail.footer = T(@"Copies the 18 standard face sliders to a new ECE slot. You can then confirm the change in character creation. Head parts, tint, sculpting and custom shapes are excluded.",
+                                  @"顔の標準スライダー18項目を新しいECEスロットにコピーします。キャラクター作成画面で確認してから反映します。頭部パーツ・色・頂点編集・独自の変形は対象外です。");
+            }
+#endif
             detail.raceMenuPackage = pkg[@"id"];
             detail.raceMenuProfile = SelectedProfile()[@"id"];
         }

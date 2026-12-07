@@ -16,7 +16,7 @@ case "$mode" in
         ;;
     nexus-live) method=testLiveNexusListing ;;
     native-menu) method=testNativeMenuControls ;;
-    racemenu-presets) method=testRaceMenuPackagedPresets; allowance=600; export SKYRIM_IOS_CLASSIC_SKSE=1 SKYRIM_TEST_RACEMENU_UI=1 ;;
+    racemenu-presets) method=testRaceMenuPackagedPresets; allowance=600; export SKYRIM_IOS_CLASSIC_SKSE=1 SKYRIM_TEST_RACEMENU_UI=1 SKYRIM_TEST_ECE_TRIAL_UI=1 ;;
     ece-presets) method=testECEPresets; allowance=1500; export SKYRIM_IOS_CLASSIC_SKSE=1 ;;
     dll-probe) method=testInstalledModDllDiagnostics; export SKYRIM_IOS_SKSE_DLL_PROBE=1 ;;
     enb-preset) method=testBareEnbPresetImport; export SKYRIM_IOS_ENB=1 SKYRIM_IOS_CLASSIC_SKSE=1 ;;
@@ -99,7 +99,7 @@ elif sys.argv[4] == "dll-probe":
 elif sys.argv[4] == "native-menu":
     required = {"native-menu-compact"}
 elif sys.argv[4] == "racemenu-presets":
-    required = {"racemenu-relative-presets", "racemenu-restart"}
+    required = {"racemenu-relative-presets", "racemenu-restart", "racemenu-18-stock-sliders"}
 elif sys.argv[4] == "ece-presets":
     required = ece | {"ece-bundled-arabic", "ece-bundled-japanese"}
     if os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1":

@@ -1,5 +1,6 @@
 """Verify the one-shot policy and the owned Classic slider stage."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -114,7 +115,7 @@ class RaceMenuApplyTests(unittest.TestCase):
             binary = directory / ("face-morph-save.exe" if os.name == "nt" else "face-morph-save")
             subprocess.run([self.compiler, *flags, "-isystem", directory, "-isystem", gen, "-isystem", runtime,
                             "-I", PORT, entry, HERE / "test_face_morph_save.c", PORT / "mod_ece_slot.c",
-                            "-o", binary], check=True, timeout=60)
+                            PORT / "mod_racemenu_preset.c", "-lm", "-o", binary], check=True, timeout=60)
             example = directory / "example.slot"
             example.write_bytes(b"# CharacterMakingExtender face data\n# 'uniqueID, value' pair\n12, -0.15\n")
             slots = [example]
@@ -136,8 +137,12 @@ class RaceMenuApplyTests(unittest.TestCase):
                     with self.subTest(owned_save=i+1):
                         face = read_save(path)
                         self.assertEqual(face.status,"present")
-                        subprocess.run([binary,"--ess-wire"], input=face.wire+struct.pack("<23I",*face.morph,*face.preset),
-                                       check=True,timeout=10)
+                        saved_wire = face.wire + struct.pack("<23I", *face.morph, *face.preset)
+                        subprocess.run([binary, "--ess-wire"], input=saved_wire, check=True, timeout=10)
+                        authored = json.dumps({"morphs": {"default": {
+                            "morphs": [(j - 8) / 16 for j in range(18)] + [0.75],
+                            "presets": [0, 1, 2, 3]}}}).encode("ascii")
+                        subprocess.run([binary, "--jslot-wire"], input=saved_wire + authored, check=True, timeout=10)
 
     def test_pinned_stage_preserves_stock_calls_and_compiles(self):
         generation = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")

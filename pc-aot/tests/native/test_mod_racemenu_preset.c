@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "mod_racemenu_preset.h"
+#include "mod_ece_slot.h"
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* argv[1] file; prints status unapplied presets... morph[1] */
 int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
     FILE *f = fopen(argv[1], "rb");
     if (!f) return 2;
     char *buf = malloc(SKYRIM_RACEMENU_PRESET_LIMIT + 64);
@@ -17,6 +19,26 @@ int main(int argc, char **argv) {
     out = sentinel;
     int status = skyrim_racemenu_preset_parse(buf, n, &out);
     if (status && memcmp(&out, &sentinel, sizeof out)) return 3; /* outputs untouched on failure */
+    if (argc == 3) {
+        if (strcmp(argv[2], "--stock-slot") || status) return 4;
+        char slot[SKYRIM_ECE_NORD_SLOT_CAPACITY], original[sizeof slot];
+        memset(slot, 0x5a, sizeof slot);
+        memcpy(original, slot, sizeof slot);
+        size_t length = 777;
+        assert(skyrim_ece_nord_slot_from_stock(out.morphs, 19, slot, sizeof slot, &length) == SKYRIM_ECE_SLOT_BAD_EDIT);
+        assert(length == 777 && !memcmp(slot, original, sizeof slot));
+        SkyrimEceSlotStatus result = skyrim_ece_nord_slot_from_stock(out.morphs, 18, slot, 1, &length);
+        assert(result != SKYRIM_ECE_SLOT_OK && length == 777 && !memcmp(slot, original, sizeof slot));
+        result = skyrim_ece_nord_slot_from_stock(out.morphs, 18, slot, sizeof slot, &length);
+        if (result != SKYRIM_ECE_SLOT_OK) {
+            assert(length == 777 && !memcmp(slot, original, sizeof slot));
+            free(buf);
+            return 5;
+        }
+        assert(fwrite(slot, 1, length, stdout) == length);
+        free(buf);
+        return 0;
+    }
     printf("%d", status);
     if (!status) {
         printf(" %u %u %u %u %u %.9g %.9g", out.unapplied, out.presets[0], out.presets[1], out.presets[2], out.presets[3],

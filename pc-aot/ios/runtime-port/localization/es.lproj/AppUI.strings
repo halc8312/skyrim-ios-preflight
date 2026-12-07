@@ -1060,3 +1060,9 @@
 "This XML format is outside the HDT PE 14.28 default-system check." = "El análisis del sistema predeterminado de HDT PE 14.28 no admite este formato XML.";
 "The XML or its physics object references could not be verified." = "No se pudieron verificar el XML o sus referencias a objetos de física.";
 "A later enabled MOD supplies this preset. Open that MOD to select its copy." = "Otro mod activo situado más abajo proporciona este ajuste. Abre ese mod para seleccionar su copia.";
+"Copy 18 standard sliders for a female Nord" = "Copiar 18 ajustes estándar para una mujer nórdica";
+"Open character creation with a female Nord in the running ECE test profile." = "Abre la creación de personajes con una mujer nórdica en el perfil de prueba de ECE activo.";
+"Restart to load this preset in the ECE test profile." = "Reinicia la aplicación para cargar este preajuste en el perfil de prueba de ECE.";
+"This preset's 18 standard sliders cannot all be copied exactly." = "No se pueden copiar con exactitud los 18 ajustes estándar de este preajuste.";
+"Could not create a new ECE slot in this profile." = "No se pudo crear una nueva ranura de ECE en este perfil.";
+"Copies the 18 standard face sliders to a new ECE slot. You can then confirm the change in character creation. Head parts, tint, sculpting and custom shapes are excluded." = "Copia los 18 ajustes faciales estándar en una nueva ranura de ECE. Después puedes confirmar el cambio en la creación de personajes. Se excluyen las partes de la cabeza, los tintes, el esculpido y las formas personalizadas.";

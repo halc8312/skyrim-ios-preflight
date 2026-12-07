@@ -39,7 +39,7 @@ class PresetTests(unittest.TestCase):
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
         subprocess.run([cc, *flags, ROOT / "tests/native/test_mod_racemenu_preset.c",
-                        PORT / "mod_racemenu_preset.c", "-lm", "-o", cls.binary], check=True, timeout=60)
+                        PORT / "mod_racemenu_preset.c", PORT / "mod_ece_slot.c", "-lm", "-o", cls.binary], check=True, timeout=60)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -59,6 +59,31 @@ class PresetTests(unittest.TestCase):
         full["morphs"]["custom"] = [{"a": 1}]
         full["morphs"]["sculpt"] = [1]
         self.assertEqual(self.parse(json.dumps(full))[1], str(CUSTOM | OVERRIDES | SKIN | BODY | TINT | PARTS | SCULPT))
+
+    def test_exact_stock_slot_and_atomic_refusals(self):
+        from test_mod_ece_face_preview import IDS
+        import struct
+        from decimal import Decimal
+        def run(values):
+            doc = preset(headParts=[{"formId": 123}], tintInfo=[1])
+            doc["morphs"]["default"]["morphs"] = [*values, -1.5]
+            self.file.write_text(json.dumps(doc), encoding="ascii")
+            return subprocess.run([self.binary, self.file, "--stock-slot"], capture_output=True, timeout=10)
+
+        inputs = [-1, 1, -0.0, 0.123456789, 0.0001] + [(i + 1) / 31 for i in range(13)]
+        process = run(inputs)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        rows = process.stdout.decode("ascii").splitlines()
+        self.assertIn("# SkyrimIOS race: NordRace", rows)
+        self.assertIn("# SkyrimIOS sex: 1", rows)
+        pairs = [line.split(",") for line in rows if not line.startswith("#")]
+        self.assertEqual([int(i) for i, value in pairs], list(IDS))
+        self.assertEqual([struct.pack("<f", float(Decimal(value))) for i, value in pairs],
+                         [struct.pack("<f", value) for value in inputs])
+        for bad in (1.01, -1.01, 1e-20):
+            attempt = run(inputs[:-1] + [bad])
+            self.assertEqual(attempt.returncode, 5, attempt.stderr)
+            self.assertEqual(attempt.stdout, b"")
 
     def test_bom_whitespace_numbers_and_escapes(self):
         text = "﻿ \n" + json.dumps(preset(note="あ \"q\" \\ /", other=[1e2, -0.0, 3E-2]), indent=2) + "\n "

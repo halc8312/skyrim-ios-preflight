@@ -5,6 +5,8 @@
 #include "classic_mod_layout.h"
 #include "mod_ece_menu.h"
 #include "mod_ece_slot.h"
+#include "mod_racemenu_preset.h"
+#include "mod_deploy.h"
 #include "mod_ece_tri_host.h"
 #include "mod_ece_quest.h"
 #include "mod_ece_named.h"
@@ -816,6 +818,23 @@ static void try_face(const uint8_t digest[32]) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--copy-jslot")) {
+        char json[4096], copy[SKYRIM_ECE_NORD_SLOT_CAPACITY];
+        size_t size = fread(json, 1, sizeof json, stdin), length;
+        assert(feof(stdin) && size);
+        SkyrimRaceMenuPreset selected;
+        assert(skyrim_racemenu_preset_parse(json, size, &selected) == SKYRIM_RACEMENU_PRESET_OK);
+        assert(skyrim_ece_nord_slot_from_stock(selected.morphs, SKYRIM_ECE_STOCK_FIELDS,
+                                            copy, sizeof copy, &length) == SKYRIM_ECE_SLOT_OK);
+        FILE *staged = fopen("fixture-stage", "wbx");
+        assert(staged && fwrite(copy, 1, length, staged) == length && !fclose(staged));
+        int directory = open("profile", O_RDONLY | O_DIRECTORY);
+        unsigned slot_number = 0;
+        assert(directory >= 0 && !skyrim_mod_publish_ece_copy(directory, "fixture-stage", &slot_number));
+        assert(slot_number == 1 && !close(directory));
+        assert(!unlink("fixture-stage"));
+        return 0;
+    }
     assert(argc == 7);
     python = argv[1]; test = argv[2];
     if (eye_case()) {AUX_VERTICES=176; AUX_RECORDS=38;}

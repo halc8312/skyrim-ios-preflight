@@ -1,5 +1,6 @@
 """Exercise the actual ECE menu bridge on a private, authored guest scene."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -65,7 +66,7 @@ class EceLiveTests(unittest.TestCase):
             if sys.platform.startswith("linux"):
                 flags += ["-fno-pie", "-no-pie"]
         files = [PORT / (name + ".c") for name in (
-            "classic_vm_epoch", "mod_ece_quest_replay", "mod_ece_named_parts", "mod_ece_quest", "mod_ece_live", "mod_ece_menu", "mod_ece_request", "mod_ece_profile", "mod_ece_slot", "mod_ece_trial", "mod_deploy")]
+            "classic_vm_epoch", "mod_ece_quest_replay", "mod_ece_named_parts", "mod_ece_quest", "mod_ece_live", "mod_ece_menu", "mod_ece_request", "mod_ece_profile", "mod_ece_slot", "mod_racemenu_preset", "mod_ece_trial", "mod_deploy")]
         files += [APPLY / (name + ".c") for name in ("ece_extra_preview", "ece_tri_file", "ece_quest_face", "ece_vertex_record", "ece_slot_vertices", "ece_nose_edit", "ece_nose_preview", "ece_tri_lease", "ece_stock_pairs")]
         subprocess.run([cc, *flags, ROOT / "tests/native/test_mod_ece_live.c", *files,
                         "-lm", "-o", cls.driver], check=True, timeout=60)
@@ -181,7 +182,21 @@ class EceLiveTests(unittest.TestCase):
                         dest = root / "Data" / COMMON / source.name
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(source, dest)
-                imported.write_bytes(preset)
+                if case == "face_racemenu_copy":
+                    values = [(i + 1) / 32 for i in range(18)]
+                    document = {"morphs": {"default": {"morphs": values + [0.875], "presets": [2, 1, 0, 3]},
+                                           "custom": [{"unused": 99}]}, "headParts": [{"formId": 123}]}
+                    source = (root / "Authored.jslot")
+                    original = json.dumps(document).encode()
+                    source.write_bytes(original)
+                    subprocess.run([self.driver, "--copy-jslot"], input=source.read_bytes(), cwd=tmp,
+                                   check=True, timeout=10)
+                    self.assertEqual(source.read_bytes(), original)
+                    preset = imported.read_bytes()
+                    rows = [r.split(b",") for r in preset.splitlines() if not r.startswith(b"#")]
+                    self.assertEqual([(int(i), float(x)) for i, x in rows], list(zip(IDS, values)))
+                else:
+                    imported.write_bytes(preset)
                 if case=="face_vertex":
                     imported.with_name("_2_commonTriRaces.slot").write_bytes(
                         preset.replace(b"-10000, 16678783",b"-10000, 11632511"))
@@ -219,7 +234,7 @@ class EceLiveTests(unittest.TestCase):
                        "post_npc post_shown post_pointer marker")
 
     def test_apply_existing_face_and_preserve_omitted_fields(self):
-        self.run_cases("success", "face_all face_sparse face_draft")
+        self.run_cases("success", "face_all face_sparse face_draft face_racemenu_copy")
 
     def test_apply_only_the_matching_live_race_and_head(self):
         self.run_cases("success", "face_race_breton face_race_imperial face_race_redguard face_race_nordvampire "

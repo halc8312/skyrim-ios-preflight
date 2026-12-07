@@ -2,6 +2,7 @@
 #include "funcs_exe.h"
 #include "lift_prelude.h"
 #include "mod_ece_slot.h"
+#include "mod_racemenu_preset.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -162,14 +163,14 @@ static void check_slot(const char *path) {
 /* Independent replay of an exact FaceMorphs block read from an owned LE
  * save. Compare all words against the standalone parser and write the
  * stock representation to memory again. No saves are written. */
-static void check_wire(void) {
+static void check_wire(bool edit) {
     uint8_t original[WIRE_BYTES], expected[MORPH_BYTES];
 #ifdef _WIN32
     assert(_setmode(_fileno(stdin), _O_BINARY) != -1);
 #endif
     assert(fread(original,1,sizeof original,stdin)==sizeof original);
     assert(fread(expected,1,sizeof expected,stdin)==sizeof expected);
-    assert(fgetc(stdin)==EOF && !ferror(stdin));
+    if (!edit) assert(fgetc(stdin)==EOF && !ferror(stdin));
     memcpy(stream,original,sizeof original); written=sizeof original;
     M32(TARGET+MORPH_OFFSET)=DEFAULT_MORPHS; allocation=TARGET_MORPHS;
     read_morphs(FACE_CHANGED);
@@ -177,11 +178,48 @@ static void check_wire(void) {
     assert(!memcmp(MEM+TARGET_MORPHS,expected,sizeof expected));
     write_morphs(TARGET,FACE_CHANGED);
     assert(written==sizeof original && !memcmp(stream,original,sizeof original));
+    if (!edit) return;
+
+    char json[4096], slot[SKYRIM_ECE_NORD_SLOT_CAPACITY];
+    size_t length = fread(json, 1, sizeof json, stdin), slot_length;
+    assert(feof(stdin) && !ferror(stdin));
+    SkyrimRaceMenuPreset selected;
+    SkyrimEceStockFace face;
+    assert(skyrim_racemenu_preset_parse(json, length, &selected) == SKYRIM_RACEMENU_PRESET_OK);
+    assert(skyrim_ece_nord_slot_from_stock(selected.morphs, SKYRIM_ECE_STOCK_FIELDS,
+                                           slot, sizeof slot, &slot_length) == SKYRIM_ECE_SLOT_OK);
+    assert(skyrim_ece_slot_face_preview(slot, slot_length, &face) == SKYRIM_ECE_SLOT_OK);
+    for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i) {
+        CPU c = {0};
+        c.r[1] = TARGET;
+        c.r[4] = STACK;
+        M32(STACK + 4) = i;
+        memcpy(MEM + STACK + 8, &face.value[i], sizeof(float));
+        f_561180(&c);
+        assert(c.r[4] == STACK + 12 && M32(TARGET + MORPH_OFFSET) == TARGET_MORPHS);
+    }
+    // Preserve option 18 and every discrete selector from the owner's save.
+    memcpy(expected, selected.morphs, SKYRIM_ECE_STOCK_FIELDS * sizeof(float));
+    assert(!memcmp(MEM + TARGET_MORPHS, expected, sizeof expected));
+    write_morphs(TARGET, FACE_CHANGED);
+    assert(written == sizeof original);
+    memcpy(original, stream, sizeof original);
+    M32(TARGET + MORPH_OFFSET) = DEFAULT_MORPHS;
+    allocation = SOURCE_MORPHS;
+    read_morphs(FACE_CHANGED);
+    assert(!allocation && consumed == written && M32(TARGET + MORPH_OFFSET) == SOURCE_MORPHS);
+    assert(!memcmp(MEM + SOURCE_MORPHS, expected, sizeof expected));
+    write_morphs(TARGET, FACE_CHANGED);
+    assert(written == sizeof original && !memcmp(stream, original, sizeof original));
 }
 int main(int argc, char **argv) {
     MEM = calloc(1, STACK + 0x200);
     assert(MEM);
-    if (argc==2 && !strcmp(argv[1],"--ess-wire")) { check_wire(); free(MEM); return 0; }
+    if (argc == 2 && (!strcmp(argv[1], "--ess-wire") || !strcmp(argv[1], "--jslot-wire"))) {
+        check_wire(!strcmp(argv[1], "--jslot-wire"));
+        free(MEM);
+        return 0;
+    }
     check_roundtrip(0x3EAAAAAB);
     check_roundtrip(0xBF100001);
     check_roundtrip(0x80000000); // Signed zero also survives byte-for-byte.
