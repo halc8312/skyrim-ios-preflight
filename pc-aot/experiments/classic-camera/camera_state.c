@@ -59,13 +59,15 @@ static bool read_field(ClassicCameraReadWord read_word, void *guest, uint32_t ob
     return read_word(guest, object + offset, value);
 }
 
-static ClassicCameraRootState read_root(ClassicCameraReadWord read_word, void *guest, uint32_t root) {
+static ClassicCameraRootState read_root(ClassicCameraReadWord read_word, void *guest, uint32_t root,
+                                        uint32_t *attached_parent) {
     if (!root) return CLASSIC_CAMERA_ROOT_ABSENT;
     uint32_t parent, flags;
     if (!read_field(read_word, guest, root, SCENE_ROOT_PARENT, &parent) ||
         (parent && !valid_object_address(parent)) ||
         !read_field(read_word, guest, root, SCENE_ROOT_FLAGS, &flags))
         return CLASSIC_CAMERA_ROOT_UNAVAILABLE;
+    if (attached_parent) *attached_parent = parent;
     if (parent)
         return (flags & SCENE_ROOT_CULL_BIT) ? CLASSIC_CAMERA_ROOT_ATTACHED_CULL
                                            : CLASSIC_CAMERA_ROOT_ATTACHED_CLEAR;
@@ -92,8 +94,8 @@ bool classic_camera_sample_after_return(const char *image_sha256, uint32_t compl
     const bool have_body = read_field(read_word, guest, actor, ACTOR_LOADED_STATE, &loaded_state) &&
         (!loaded_state || read_field(read_word, guest, loaded_state, LOADED_STATE_ROOT, &body));
     if (have_arms && have_body && arms && arms == body) return true;
-    if (have_arms) sample->arms = read_root(read_word, guest, arms);
-    if (have_body) sample->body = read_root(read_word, guest, body);
+    if (have_arms) sample->arms = read_root(read_word, guest, arms, NULL);
+    if (have_body) sample->body = read_root(read_word, guest, body, NULL);
     return true;
 }
 
@@ -201,7 +203,8 @@ bool classic_camera_sample_render(const char *image_sha256, uint32_t frame, uint
 #ifdef SKYRIM_CLASSIC_CAMERA_CULL_TRIAL
 #include "camera_cull_trial.h"
 
-bool classic_camera_cull_identity(ClassicCameraReadWord read_word, void *guest, ClassicCameraCullIdentity *identity) {
+bool classic_camera_cull_identity(ClassicCameraReadWord read_word, void *guest, bool require_hidden_body,
+                                  ClassicCameraCullIdentity *identity) {
     uint32_t current, arms;
     return read_word(guest, PLAYER_CAMERA_SINGLETON, &identity->camera) &&
            read_field(read_word, guest, identity->camera, CURRENT_STATE_OFFSET, &current) && current &&
@@ -212,6 +215,8 @@ bool classic_camera_cull_identity(ClassicCameraReadWord read_word, void *guest, 
            read_field(read_word, guest, identity->loaded, LOADED_STATE_ROOT, &identity->body) &&
            valid_object_address(identity->body) &&
            read_field(read_word, guest, identity->actor, ACTOR_FIRST_PERSON_ROOT, &arms) &&
-           arms != identity->body;
+           arms != identity->body &&
+           (!require_hidden_body || read_root(read_word, guest, identity->body, &identity->parent) ==
+                                        CLASSIC_CAMERA_ROOT_ATTACHED_CULL);
 }
 #endif

@@ -4,7 +4,7 @@
 enum { PHASE_NONE = -1, FRAME_FIRST = 0xC8, FRAME_SECOND = 0xD4 };
 
 typedef struct {
-    bool armed, active, invalid;
+    bool armed, active, invalid, require_hidden_body;
     int phase;
     uint32_t frame;
     ClassicCameraReadWord read_word;
@@ -18,11 +18,11 @@ typedef struct {
 static _Thread_local CameraCullTrial trial;
 
 bool classic_camera_cull_arm(const char *image_sha256, ClassicCameraReadWord read_word, void *guest,
-                            ClassicCameraCullReport report, void *context) {
+                            bool require_hidden_body, ClassicCameraCullReport report, void *context) {
     if (trial.armed || trial.active || !read_word || !report || !classic_camera_image_supported(image_sha256))
         return false;
     trial = (CameraCullTrial){.armed = true, .phase = PHASE_NONE, .read_word = read_word, .guest = guest,
-                              .report = report, .context = context};
+                              .require_hidden_body = require_hidden_body, .report = report, .context = context};
     return true;
 }
 
@@ -34,7 +34,7 @@ bool skyrim_camera_cull_prepare(uint32_t frame) {
     if (!trial.armed) return false;
     trial.armed = false;
     if (frame < 0x10000 || frame % 4 || frame > UINT32_MAX - FRAME_SECOND ||
-        !classic_camera_cull_identity(trial.read_word, trial.guest, &trial.identity)) {
+        !classic_camera_cull_identity(trial.read_word, trial.guest, trial.require_hidden_body, &trial.identity)) {
         trial = (CameraCullTrial){0};
         return false;
     }
@@ -50,11 +50,11 @@ void skyrim_camera_cull_prepared(bool active) {
 }
 
 static bool same_identity(void) {
-    ClassicCameraCullIdentity current;
-    return classic_camera_cull_identity(trial.read_word, trial.guest, &current) &&
+    ClassicCameraCullIdentity current = {0};
+    return classic_camera_cull_identity(trial.read_word, trial.guest, trial.require_hidden_body, &current) &&
            current.camera == trial.identity.camera && current.first_state == trial.identity.first_state &&
            current.actor == trial.identity.actor && current.loaded == trial.identity.loaded &&
-           current.body == trial.identity.body;
+           current.body == trial.identity.body && current.parent == trial.identity.parent;
 }
 
 void skyrim_camera_cull_finish(bool active) {

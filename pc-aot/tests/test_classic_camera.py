@@ -103,14 +103,19 @@ class CameraStageTests(unittest.TestCase):
                                            ROOT / "tests/native/test_mod_camera_host.c"],
                                           ["-I", str(runtime), "-I", str(ROOT / "ios/private-abi"),
                                            "-I", str(ROOT / "experiments/fuz-voice"), "-I", str(directory),
-                                           "-DSKYRIM_CLASSIC_CAMERA_CULL_TRIAL=1"])
+                                           "-DSKYRIM_CLASSIC_CAMERA_CULL_TRIAL=1", "-pthread"])
         self.assertEqual(result.stderr.splitlines(), [
             "IOS_CAMERA_STATE slot=0",
             "IOS_CAMERA_BODY schema=1 slot=0 arms=4 body=5",
             "IOS_CAMERA_BODY schema=1 slot=0 arms=4 body=4",
             "IOS_CAMERA_RENDER schema=1 first=1 second=0",
             "IOS_CAMERA_RENDER schema=1 first=0 second=2",
+            "IOS_CAMERA_STATE slot=12",
+            "IOS_CAMERA_STATE slot=0",
+            "IOS_CAMERA_BODY schema=1 slot=0 arms=4 body=5",
             "IOS_CAMERA_CULL schema=1 stages=3 producer=2,0,1 first=1,1,0 second=0,0,0",
+            "IOS_CAMERA_CULL schema=1 stages=1 producer=129,0,0 first=0,0,0 second=0,0,0",
+            "IOS_CAMERA_CULL schema=1 stages=1 producer=1,0,1 first=0,0,0 second=0,0,0",
             "IOS_CAMERA_STATE slot=12",
         ])
 

@@ -12,6 +12,9 @@ extern uint8_t *MEM;
 
 static char image_sha256[65];
 static atomic_int last_sample = -1;
+/* Keep only anonymous transitions across frames. All guest identities remain
+ * scoped to the stock render call on its originating thread. */
+static atomic_uint view_epoch;
 
 void skyrim_camera_app_configure(const char *verified_image_sha256) {
     if (!image_sha256[0] && classic_camera_image_supported(verified_image_sha256))
@@ -35,6 +38,7 @@ void skyrim_camera_app_observe(uint32_t receiver) {
     // Pack the slot and the two small classifications for log de-duplication.
     const int key = (sample.slot << 8) | (sample.arms << 4) | sample.body;
     const int previous = atomic_exchange_explicit(&last_sample, key, memory_order_relaxed);
+    if (previous != key) atomic_fetch_add_explicit(&view_epoch, 1, memory_order_relaxed);
     if (previous < 0 || (previous >> 8) != sample.slot)
         fprintf(stderr, "IOS_CAMERA_STATE slot=%d\n", sample.slot);
     if (sample.sampled_roots && previous != key)
@@ -62,12 +66,14 @@ void skyrim_camera_app_observe_render(uint32_t frame, uint32_t first, uint32_t s
     errno = saved_errno;
 }
 
-static atomic_bool cull_reported;
+enum { CULL_FAST_INTERVAL = 120, CULL_STABLE_INTERVAL = 1800, CULL_MAX_ATTEMPTS = 8 };
+static atomic_uint cull_attempts;
+static _Thread_local unsigned cull_epoch;
 static _Thread_local bool cull_active;
 
 static void report_cull(void *context, const ClassicCameraCullTrialReport *sample) {
     (void)context;
-    if (atomic_exchange_explicit(&cull_reported, true, memory_order_relaxed)) return;
+    if (cull_epoch != atomic_load_explicit(&view_epoch, memory_order_relaxed)) return;
     const ClassicCameraCullCounts *producer = &sample->gates[CLASSIC_CULL_PRODUCER];
     const ClassicCameraCullCounts *first = &sample->gates[CLASSIC_CULL_FIRST];
     const ClassicCameraCullCounts *second = &sample->gates[CLASSIC_CULL_SECOND];
@@ -80,14 +86,34 @@ static void report_cull(void *context, const ClassicCameraCullTrialReport *sampl
 
 bool skyrim_camera_app_observe_cull(enum SkyrimCameraCullNotice site, uint32_t first, uint32_t second, unsigned third) {
     if (site == SkyrimCameraCullPrepare) {
-        enum { FRAME_INTERVAL = 120 };
-        static _Thread_local unsigned frame_index;
+        static _Thread_local unsigned cooldown;
         if (cull_active) return skyrim_camera_cull_prepare(first);  /* invalidate a nested frame */
-        if (!MEM || !skyrim_camera_app_ready() || atomic_load_explicit(&cull_reported, memory_order_relaxed) ||
-            frame_index++ % FRAME_INTERVAL ||
-            !classic_camera_cull_arm(image_sha256, read_camera_word, MEM, report_cull, NULL)) return false;
-        cull_active = skyrim_camera_cull_prepare(first);
-        return cull_active;
+        if (!MEM || !skyrim_camera_app_ready()) return false;
+        unsigned attempts = atomic_load_explicit(&cull_attempts, memory_order_relaxed);
+        if (attempts >= CULL_MAX_ATTEMPTS) return false;
+        const unsigned epoch = atomic_load_explicit(&view_epoch, memory_order_relaxed);
+        if (epoch != cull_epoch) {
+            cull_epoch = epoch;
+            cooldown = 0;
+        }
+        if (cooldown) { --cooldown; return false; }
+        /* Poll for a loaded player infrequently. A verified frame spaces the
+         * next sample further apart unless the original camera changes. */
+        cooldown = CULL_FAST_INTERVAL - 1;
+        if (!classic_camera_cull_arm(image_sha256, read_camera_word, MEM, true, report_cull, NULL) ||
+            !skyrim_camera_cull_prepare(first)) return false;
+        while (attempts < CULL_MAX_ATTEMPTS) {
+            if (atomic_compare_exchange_strong_explicit(&cull_attempts, &attempts, attempts + 1,
+                                                      memory_order_relaxed, memory_order_relaxed)) {
+                cull_active = true;
+                cooldown = CULL_STABLE_INTERVAL - 1;
+                return true;
+            }
+        }
+        /* Another render thread took the last slot. Discard the trial while
+         * still in its producer phase, before collecting any observations. */
+        skyrim_camera_cull_finish(true);
+        return false;
     }
     if (!cull_active) return false;
     switch (site) {

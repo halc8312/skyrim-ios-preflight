@@ -2,6 +2,7 @@
 #include "mod_camera_host.h"
 
 #include <assert.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,8 +17,29 @@ enum {
 
 static void word(uint32_t address, uint32_t value) { memcpy(MEM + address, &value, sizeof value); }
 
+static bool prepare(void) {
+    return skyrim_camera_app_observe_cull(SkyrimCameraCullPrepare, FRAME, 0, 0);
+}
+
+static void no_probes(unsigned frames) {
+    for (unsigned i = 0; i < frames; ++i) assert(!prepare());
+}
+
+static void finish(void) {
+    skyrim_camera_app_observe_cull(SkyrimCameraCullPrepared, 0, 0, 0);
+    skyrim_camera_app_observe_cull(SkyrimCameraCullFinish, 0, 0, 0);
+}
+
+static void *other_thread(void *unused) {
+    (void)unused;
+    skyrim_camera_app_observe_cull(SkyrimCameraCullProducer, 0x698866, BODY_ROOT, 1);
+    finish();
+    return NULL;
+}
+
 int main(void) {
     assert(!skyrim_camera_app_ready());
+    assert(!prepare());
     skyrim_camera_app_configure("unsupported");
     assert(!skyrim_camera_app_ready());
     skyrim_camera_app_configure("d97eb0cc0ceef0923d2234d42b382c0d033853356528b271bc043542b1f5e605");
@@ -60,12 +82,51 @@ int main(void) {
     word(ARMS_ROOT + 0x18, BODY_ROOT);
     for (unsigned i = 0; i < 120; ++i) skyrim_camera_app_observe_render(FRAME, FIRST, SECOND);
 
-    assert(skyrim_camera_app_observe_cull(SkyrimCameraCullPrepare, FRAME, 0, 0));
-    assert(!skyrim_camera_app_observe_cull(SkyrimCameraCullPrepare, FRAME, 0, 0));
-    skyrim_camera_app_observe_cull(SkyrimCameraCullPrepared, 0, 0, 0);
-    skyrim_camera_app_observe_cull(SkyrimCameraCullFinish, 0, 0, 0);
-    for (unsigned i = 0; i < 119; ++i) assert(!skyrim_camera_app_observe_cull(SkyrimCameraCullPrepare, FRAME, 0, 0));
-    assert(skyrim_camera_app_observe_cull(SkyrimCameraCullPrepare, FRAME, 0, 0));
+    /* Cover substantially more than the launch budget during startup. None
+     * of these samples has the attached and culled player body. */
+    word(LOADED_STATE + 0x20, 0);
+    no_probes(120 * 9);
+    word(LOADED_STATE + 0x20, BODY_ROOT);
+    no_probes(120); /* attached but clear */
+    word(BODY_ROOT + 0x98, 0x101);
+    word(BODY_ROOT + 0x18, 0);
+    no_probes(120);
+    word(BODY_ROOT + 0x18, 7); /* malformed parent */
+    no_probes(120);
+    word(BODY_ROOT + 0x18, PARENT);
+    word(CURRENT, 0x30010); /* other view */
+    no_probes(120);
+    word(CURRENT, 0x30000);
+
+    assert(prepare()); /* 1: nested frames are discarded */
+    assert(!prepare());
+    finish();
+    no_probes(1799);
+    assert(prepare()); /* 2: no longer culled by the end of the frame */
+    word(BODY_ROOT + 0x98, 0x100);
+    finish();
+    word(BODY_ROOT + 0x98, 0x101);
+    no_probes(1799);
+    assert(prepare()); /* 3: same body reparented during the observation */
+    word(BODY_ROOT + 0x18, PARENT + 4);
+    finish();
+    no_probes(1799);
+    assert(prepare()); /* 4: reload replaces the loaded state around the same root */
+    word(ACTOR + 0x44, LOADED_STATE + 8);
+    word(LOADED_STATE + 8 + 0x20, BODY_ROOT);
+    finish();
+    no_probes(1799);
+    assert(prepare()); /* 5: even a switch away and back invalidates the observation */
+    word(CURRENT, 0x30010);
+    skyrim_camera_app_observe(PLAYER);
+    word(CURRENT, 0x30000);
+    skyrim_camera_app_observe(PLAYER);
+    finish();
+
+    assert(prepare()); /* 6: new first-person view schedules a fresh sample */
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, other_thread, NULL));
+    assert(!pthread_join(thread, NULL));
     skyrim_camera_app_observe_cull(SkyrimCameraCullProducer, 0x698866, ARMS_ROOT, 1);
     skyrim_camera_app_observe_cull(SkyrimCameraCullProducer, 0x698866, BODY_ROOT, 0);
     skyrim_camera_app_observe_cull(SkyrimCameraCullPrepared, 0, 0, 0);
@@ -73,7 +134,16 @@ int main(void) {
     skyrim_camera_app_observe_cull(SkyrimCameraCullDecision, 0xB07F04, BODY_ROOT, 1);
     skyrim_camera_app_observe_cull(SkyrimCameraCullDispatched, 0, 0, 0);
     skyrim_camera_app_observe_cull(SkyrimCameraCullFinish, 0, 0, 0);
-    for (unsigned i = 0; i < 120; ++i) assert(!skyrim_camera_app_observe_cull(SkyrimCameraCullPrepare, FRAME, 0, 0));
+    no_probes(1799);
+    assert(prepare()); /* 7: a later frame in the same view, with a truncated producer */
+    for (unsigned i = 0; i < 150; ++i)
+        skyrim_camera_app_observe_cull(SkyrimCameraCullProducer, 0x698866, ARMS_ROOT, 1);
+    finish();
+    no_probes(1799);
+    assert(prepare()); /* 8: exact-hit evidence is still sampled after a truncated frame */
+    skyrim_camera_app_observe_cull(SkyrimCameraCullProducer, 0x698866, BODY_ROOT, 0);
+    finish();
+    no_probes(3600);
 
     word(CURRENT, 0);
     skyrim_camera_app_observe(PLAYER);
@@ -83,7 +153,7 @@ int main(void) {
     memcpy(&after, MEM + CURRENT, sizeof after);
     assert(after == 0x30010);
     memcpy(&after, MEM + BODY_ROOT + 0x98, sizeof after);
-    assert(after == 0x100);
+    assert(after == 0x101);
     free(MEM);
     return 0;
 }

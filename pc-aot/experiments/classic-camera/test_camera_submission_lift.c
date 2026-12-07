@@ -161,17 +161,33 @@ static bool trial_read(void *guest, uint32_t address, uint32_t *value) {
     return true;
 }
 
+static bool hidden_body_read(void *guest, uint32_t address, uint32_t *value) {
+    /* Only the verified player's current body may supply parent and flags.
+     * The observer still never dereferences a candidate from the render lists. */
+    if (M32(LOADED + 0x20) == BODY && (address == BODY + 0x18 || address == BODY + 0x98)) {
+        assert(guest == MEM);
+        *value = M32(address);
+        return true;
+    }
+    return trial_read(guest, address, value);
+}
+
 static void trial_report(void *context, const ClassicCameraCullTrialReport *report) {
     assert(context == MEM);
     ++reports;
     latest_report = *report;
 }
 
-static void begin_trial(void) {
+static bool prepare_trial(bool require_hidden_body) {
     const char *image = "d97eb0cc0ceef0923d2234d42b382c0d033853356528b271bc043542b1f5e605";
     reports = 0;
-    assert(classic_camera_cull_arm(image, trial_read, MEM, trial_report, MEM));
-    assert(skyrim_camera_cull_prepare(FRAME));
+    assert(classic_camera_cull_arm(image, require_hidden_body ? hidden_body_read : trial_read,
+                                   MEM, require_hidden_body, trial_report, MEM));
+    return skyrim_camera_cull_prepare(FRAME);
+}
+
+static void begin_trial(void) {
+    assert(prepare_trial(false));
 }
 
 static void check_counts(unsigned phase, unsigned checked, unsigned clear, unsigned culled) {
@@ -189,7 +205,10 @@ static void check_cull_trial(void) {
 
     M32(WORLD_CHILDREN) = BODY;
     M32(BODY + 0x98) = CULLED;
-    begin_trial();
+    M32(BODY + 0x18) = 0;
+    assert(!prepare_trial(true));
+    M32(BODY + 0x18) = PARENT;
+    assert(prepare_trial(true));
     collect_first_root();
     skyrim_camera_cull_prepared(true);
     check_handoff(FIRST_LIST, 0, 0, 0);

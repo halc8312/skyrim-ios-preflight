@@ -25,7 +25,7 @@ typedef struct {
 typedef void (*ClassicCameraCullReport)(void *context, const ClassicCameraCullTrialReport *report);
 
 bool classic_camera_cull_arm(const char *image_sha256, ClassicCameraReadWord read_word, void *guest,
-                            ClassicCameraCullReport report, void *context);
+                            bool require_hidden_body, ClassicCameraCullReport report, void *context);
 
 /* Private adapter for the hosted experiment. The lift supplies identities from
  * the stock path. They are compared but never used to access an object. */
@@ -40,7 +40,8 @@ void skyrim_camera_cull_decision(uint32_t caller, uint32_t node, bool clear);
 /* Shares the reviewed read-only camera layout with camera_state.c. The witness
  * is private and is discarded at the end of the original frame call. */
 typedef struct {
-    uint32_t camera, first_state, actor, loaded, body;
+    uint32_t camera, first_state, actor, loaded, body, parent;
 } ClassicCameraCullIdentity;
 
-bool classic_camera_cull_identity(ClassicCameraReadWord read_word, void *guest, ClassicCameraCullIdentity *identity);
+bool classic_camera_cull_identity(ClassicCameraReadWord read_word, void *guest, bool require_hidden_body,
+                                  ClassicCameraCullIdentity *identity);
