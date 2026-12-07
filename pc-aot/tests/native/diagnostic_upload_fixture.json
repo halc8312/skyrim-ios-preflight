@@ -12,6 +12,7 @@
     "IOS_ENB_LAUNCH schema=1 status=3 rendering=0",
     "IOS_PAPYRUSUTIL schema=1 published=7 calls=6 refused_stale=4 commits=2 discards=3 errors=3",
     "IOS_PAPYRUSUTIL schema=1 published=106 calls=6 refused_stale=4 commits=2 discards=3 errors=3",
+    "IOS_PAPYRUSUTIL schema=1 published=110 calls=6 refused_stale=4 commits=2 discards=3 errors=3",
     "IOS_ECE_ARGONIAN schema=1 stream=archive entry=1",
     "IOS_PAPYRUSUTIL_OPEN acquisition=2",
     "IOS_PAPYRUSUTIL_OPEN status=5",
