@@ -44,7 +44,7 @@ class PapyrusUtilTests(unittest.TestCase):
         settings = (ROOT / "experiments/skse-plugin-vm/classic_settings.c.in").read_text()
         ours = re.findall(r'\{"JsonUtil", "(\w+)", (\d+), (\d), (\d), \{([\d, ]+)\}\}', source)
         theirs = re.findall(r'\[SKSE_SETTINGS_\w+\] = \{"(\w+)", (\d), (\d), \{([\d, ]+)\}\}', settings)
-        self.assertEqual(len(ours), 38)
+        self.assertEqual(len(ours), 41)
         self.assertEqual([(n, r, c, a) for n, _id, r, c, a in ours], theirs)
         self.assertEqual([int(i) for _n, i, *_ in ours], list(range(1, len(ours) + 1)))
 

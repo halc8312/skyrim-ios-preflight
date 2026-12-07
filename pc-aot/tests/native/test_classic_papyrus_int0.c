@@ -449,6 +449,79 @@ static uint32_t run_values(uint32_t thunk, uint32_t self, uint32_t registry, uin
 #include "classic_papyrus_status.h"
 uint8_t *MEM = (uint8_t *)memory;
 
+static bool json_call(SkseSettingsMethod method) {
+    const uint32_t object = objects[method];
+    return run_values(M32(M32(object) + RUN_SLOT * 4), object, REGISTRY, RESULT) != 0;
+}
+
+void check_staged_insert(SkseClassicSettings *settings, uint64_t epoch, const char *phase) {
+    SkyrimPapyrusUtilSettings scope = {.settings = settings, .epoch = epoch, .uptime_ms = 4300};
+    SkyrimPapyrusUtilBackend backend;
+    skyrim_papyrusutil_settings_backend(&scope, &backend);
+    assert(!skyrim_papyrusutil_publish(&backend, FIXTURE_EPOCH));
+    register_functions();
+    skyrim_vm_epoch_registered(REGISTRY);
+    check_builtin();
+    M32(STATE) = LIST;
+    strcpy(GPTR(FILE_TEXT), "Sample/inserts");
+    strcpy(GPTR(KEY_TEXT), "shared");
+    argument(0, 2, FILE_TEXT);
+    argument(1, 2, KEY_TEXT);
+    if (!strcmp(phase, "seed")) {
+        argument(2, 3, 17);
+        assert(json_call(SKSE_SETTINGS_SET_INT) && M32(RESULT + 4) == 17);
+    } else {
+        const bool edit = !strcmp(phase, "edit");
+        assert(edit || !strcmp(phase, "reload"));
+        assert(json_call(SKSE_SETTINGS_LOAD) && M32(RESULT + 4) == 1);
+        enum { VALUE_TEXT = KEY_TEXT + INPUT_TEXT_BYTES };
+        const char *label = "Enchanted Silver Ring";
+        strcpy(GPTR(VALUE_TEXT), label);
+        const struct {
+            SkseSettingsMethod insert, get, count;
+            uint32_t type, value;
+        } rows[] = {
+            {SKSE_SETTINGS_INT_LIST_INSERT_AT, SKSE_SETTINGS_INT_LIST_GET, SKSE_SETTINGS_INT_LIST_COUNT, 3, 77},
+            {SKSE_SETTINGS_FLOAT_LIST_INSERT_AT, SKSE_SETTINGS_FLOAT_LIST_GET, SKSE_SETTINGS_FLOAT_LIST_COUNT, 4, 0xc0200000},
+            {SKSE_SETTINGS_STRING_LIST_INSERT_AT, SKSE_SETTINGS_STRING_LIST_GET, SKSE_SETTINGS_STRING_LIST_COUNT, 2, VALUE_TEXT},
+        };
+        for (unsigned i = 0; i < sizeof rows / sizeof *rows; ++i) {
+            if (edit) {
+                argument(3, rows[i].type, rows[i].value);
+                strcpy(GPTR(KEY_TEXT), "empty");
+                argument(2, 3, 0);
+                assert(json_call(rows[i].insert) && M32(RESULT) == 5 && !M32(RESULT + 4));
+                strcpy(GPTR(KEY_TEXT), "shared");
+                static const uint32_t rejected[] = {UINT32_MAX, 2, 37};
+                for (unsigned j = 0; j < sizeof rejected / sizeof *rejected; ++j) {
+                    argument(2, 3, rejected[j]);
+                    assert(json_call(rows[i].insert) && M32(RESULT) == 5 && !M32(RESULT + 4));
+                }
+                argument(2, 3, 1);
+                assert(json_call(rows[i].insert) && M32(RESULT) == 5 && M32(RESULT + 4) == 1);
+            }
+            assert(json_call(rows[i].count) && M32(RESULT) == 3 && M32(RESULT + 4) == 3);
+            argument(2, 3, 1);
+            assert(json_call(rows[i].get) && M32(RESULT) == rows[i].type);
+            if (rows[i].type == 2)
+                assert(is_fixture_string(M32(RESULT + 4)) && !strcmp(GSTR(M32(RESULT + 4)), label));
+            else assert(M32(RESULT + 4) == rows[i].value);
+        }
+        if (edit) {
+            argument(3, 4, 0x7fc00000);
+            const uint32_t prior = M32(RESULT + 4);
+            assert(!json_call(SKSE_SETTINGS_FLOAT_LIST_INSERT_AT) && M32(RESULT + 4) == prior);
+            argument(3, 3, 7);
+            assert(!json_call(SKSE_SETTINGS_STRING_LIST_INSERT_AT) && M32(RESULT + 4) == prior);
+        }
+    }
+    if (strcmp(phase, "reload")) {
+        argument(1, 5, 0);
+        assert(json_call(SKSE_SETTINGS_SAVE) && M32(RESULT) == 5 && M32(RESULT + 4) == 1);
+    }
+    assert(skse_classic_values_retire(FIXTURE_EPOCH));
+}
+
 static bool storage_call(SkseStorageGlobalMethod method) {
     const uint32_t object = objects[1 + SKYRIM_PAPYRUSUTIL_FUNCTIONS + method];
     assert(M32(M32(object + 0x18) + 4) == FIXTURE_FORM_CLASS);

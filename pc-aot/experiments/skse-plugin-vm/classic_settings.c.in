@@ -88,7 +88,10 @@ static const SettingsSignature settings_signatures[] = {
     [SKSE_SETTINGS_FLOAT_LIST_CLEAR] = {"FloatListClear", 3, 2, {2, 2}},
     [SKSE_SETTINGS_STRING_LIST_CLEAR] = {"StringListClear", 3, 2, {2, 2}},
     [SKSE_SETTINGS_FLOAT_LIST_SET] = {"FloatListSet", 4, 4, {2, 2, 3, 4}},
-    [SKSE_SETTINGS_STRING_LIST_SET] = {"StringListSet", 2, 4, {2, 2, 3, 2}}
+    [SKSE_SETTINGS_STRING_LIST_SET] = {"StringListSet", 2, 4, {2, 2, 3, 2}},
+    [SKSE_SETTINGS_INT_LIST_INSERT_AT] = {"IntListInsertAt", 5, 4, {2, 2, 3, 3}},
+    [SKSE_SETTINGS_FLOAT_LIST_INSERT_AT] = {"FloatListInsertAt", 5, 4, {2, 2, 3, 4}},
+    [SKSE_SETTINGS_STRING_LIST_INSERT_AT] = {"StringListInsertAt", 5, 4, {2, 2, 3, 2}}
 };
 static const SettingsSignature storage_signatures[SKSE_GLOBAL_METHOD_LIMIT] = {
     [SKSE_GLOBAL_GET_INT] = {"GetIntValue", 3, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 3}},
@@ -470,7 +473,8 @@ static SkseSettingsStatus settings_call(SkseClassicSettings *settings, uint64_t 
     if (!settings || settings->epoch != epoch || method < SKSE_SETTINGS_GET_INT || method >= SKSE_SETTINGS_METHOD_LIMIT ||
         !arguments || !output || (!preparing && !ticket) || count != settings_signatures[method].count ||
         settings->pending || !settings_target(arguments, target)) return SKSE_SETTINGS_ARGUMENT;
-    if (method == SKSE_SETTINGS_FLOAT_LIST_SET && (arguments[3].bits & 0x7f800000u) == 0x7f800000u)
+    if ((method == SKSE_SETTINGS_FLOAT_LIST_SET || method == SKSE_SETTINGS_FLOAT_LIST_INSERT_AT) &&
+        (arguments[3].bits & 0x7f800000u) == 0x7f800000u)
         return SKSE_SETTINGS_ARGUMENT;
     return settings_execute(settings, settings->methods[method], arguments, count, uptime_ms, preparing,
         method == SKSE_SETTINGS_SAVE ? target : NULL, NULL, output, ticket, trace);

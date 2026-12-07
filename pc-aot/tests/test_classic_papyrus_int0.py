@@ -1,4 +1,5 @@
 """Compile the actual staged Classic registration path with an authored registry."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -257,6 +258,17 @@ class ClassicInt0StagingTests(unittest.TestCase):
                                          "-I", str(fixture.parent)),
                             extra_sources=(fixture, PORT / "classic_vm_epoch.c", PORT / "classic_papyrusutil.c",
                                            PORT / "mod_plugins.c"))
+        for phase in ("seed", "edit", "reload"):
+            self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "ordered-insert", phase, "unused")
+            private_file, = store.rglob("storageutildata/sample/inserts.json")
+            if phase == "seed":
+                private_file.write_bytes(b'{"intList":{"shared":[11,22]},"floatList":{"shared":[1.5,2.5]},'
+                                         b'"stringList":{"shared":["A","B"]}}')
+            else:
+                saved = json.loads(private_file.read_bytes())
+                self.assertEqual(saved["intList"]["shared"], [11, 77, 22])
+                self.assertEqual(saved["floatList"]["shared"], [1.5, -2.5, 2.5])
+                self.assertEqual(saved["stringList"]["shared"], ["A", "Enchanted Silver Ring", "B"])
         for mode in ("disabled", "enable", scripts / "StorageUtil.pex"):
             self.run_fixture(binary, dll, scripts / "JsonUtil.pex", words, game, store, "util",
                              scripts / "PapyrusUtil.pex", mode)

@@ -1,5 +1,11 @@
 # 開発状況
 
+**通常版66以降の開発　JsonUtilのリスト挿入**
+
+PapyrusUtil 3.3の `IntListInsertAt`、`FloatListInsertAt`、`StringListInsertAt` を追加。対応数はJsonUtil 41、StorageUtil 58、PapyrusUtil 7。既存要素の添字を指定すると、その位置に値を挿入する。空のリスト、負の添字、要素数以上の添字ではfalseを返す。PC上のPapyrus登録・呼び出し試験で実物のDLLとPEXを使い、同名キーの3種類のリストを保存して別プロセスで開き直し、値と順序を照合した。
+
+対象外は `FloatListHas`、`FloatListFind`、`FloatListRemove`、`FloatListAdd`。既存要素との比較で実DLLが互換VMの未対応命令に到達した。`FloatListAdd` では重複を禁止したときにこの比較が発生する。
+
 **2026-12-07　通常版66の本人用配布と検証**
 
 通常版66のソースは `f5c49368`。iPhoneOS向けアプリのリンクとiOSシミュレーターの4試験が合格した。試験ではECEの編集・頂点操作、画面の色調とプリセットの再起動後の保持、RaceMenuの同名プリセットの選択・対応する顔への反映・対象外の種族の拒否を確認した。本人用IPAは56,226,604バイト。配布先から全量を取得し、署名済みファイルとSHA-256が一致した。実際のiPhoneでの上書き更新、顔の再ロード、フレーム間隔は未確認。[iPhoneOSビルドとシミュレーター結果](https://github.com/halc8312/skyrim-ios-preflight/actions/runs/47770100876)
