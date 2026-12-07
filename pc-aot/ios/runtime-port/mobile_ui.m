@@ -510,6 +510,38 @@ static int readPluginHeader(NSString *path, SkyrimPluginHeader *header) {
     fclose(f);
     return status;
 }
+/* Keep the dependency snapshot independent of the UI language and of edits
+ * made after launch. A TES4 MAST field is a byte string, not necessarily
+ * UTF-8, and cannot be boxed into an Objective-C collection unconditionally. */
+static NSDictionary *modRequirementSnapshot(const SkyrimPluginHeader *header,
+                                           NSDictionary<NSString *, NSDictionary *> *files) {
+    NSMutableArray *missing = [NSMutableArray array], *off = [NSMutableArray array];
+    NSMutableArray *blocked = [NSMutableArray array], *wrongType = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    BOOL invalid = NO, more = NO;
+    const char *name = header->masters;
+    for (unsigned i = 0; i < header->master_count; ++i) {
+        const char *current = name;
+        name += strlen(current) + 1;
+        if (skyrim_plugin_is_base(current)) continue;
+        if (!skyrim_plugin_name_valid(current)) { invalid = YES; continue; }
+        NSString *display = @(current), *key = display.lowercaseString;
+        NSDictionary *file = files[key];
+        SkyrimPluginState state = [file[@"state"] intValue];
+        NSMutableArray *group = nil;
+        if (!file) group = missing;
+        else if (state == SKYRIM_PLUGIN_OFF) group = off;
+        else if (state != SKYRIM_PLUGIN_LOAD) group = blocked;
+        else if ((header->flags & 1) && ![file[@"master"] boolValue]) group = wrongType;
+        if (!group || [seen containsObject:key]) continue;
+        if (seen.count == 8) { more = YES; break; }
+        [seen addObject:key];
+        [group addObject:display];
+    }
+    return @{@"missing":missing, @"off":off, @"blocked":blocked,
+             @"wrongType":wrongType, @"invalid":@(invalid), @"more":@(more)};
+}
+
 /* Called before guest entry, or read-only when the player opens the list. */
 static int scanModPlugins(BOOL publish, BOOL *skyuiListed) {
     const char *gameDirectory = modGamePath.fileSystemRepresentation;
@@ -614,15 +646,30 @@ static int scanModPlugins(BOOL publish, BOOL *skyuiListed) {
                 skyrim_mods_no_plugin_loaded();
             }
         }
-        NSMutableArray *snapshot = [NSMutableArray arrayWithCapacity:rows.count];
+        NSMutableArray<NSMutableDictionary *> *snapshot = [NSMutableArray arrayWithCapacity:rows.count];
+        BOOL hasUnmetRequirements = NO;
         unsigned blocked = 0;
         for (NSUInteger r = 0; r < rows.count; ++r) {
             size_t i = index[rows[r][@"name"]].unsignedLongValue;
-            const char *master = problem[r] >= 0 ? skyrim_plugin_master(&headers[i], (unsigned)problem[r]) : NULL;
             BOOL isMaster = status[i] == SKYRIM_PLUGIN_HEADER_OK && (headers[i].flags & 1);
-            [snapshot addObject:@{@"name":rows[r][@"name"], @"on":rows[r][@"on"], @"state":@((int)state[r]),
-                @"master":@(isMaster), @"problem":master ? @(master) : @""}];
+            NSMutableDictionary *row = [rows[r] mutableCopy];
+            row[@"state"] = @(state[r]);
+            row[@"master"] = @(isMaster);
+            [snapshot addObject:row];
+            if (state[r] == SKYRIM_PLUGIN_MISSING_MASTER || state[r] == SKYRIM_PLUGIN_MASTER_AFTER)
+                hasUnmetRequirements = YES;
             if (entries[r].enabled && state[r] != SKYRIM_PLUGIN_LOAD) ++blocked;
+        }
+        if (hasUnmetRequirements) {
+            NSMutableDictionary *filesByName = [NSMutableDictionary dictionaryWithCapacity:snapshot.count];
+            for (NSDictionary *row in snapshot) {
+                NSString *key = [row[@"name"] lowercaseString];
+                filesByName[key] = filesByName[key] ? @{@"state":@(SKYRIM_PLUGIN_DUPLICATE)} : row;
+            }
+            for (NSUInteger r = 0; r < rows.count; ++r) {
+                if (state[r] == SKYRIM_PLUGIN_MISSING_MASTER || state[r] == SKYRIM_PLUGIN_MASTER_AFTER)
+                    snapshot[r][@"requirements"] = modRequirementSnapshot(entries[r].header, filesByName);
+            }
         }
         modPlugins = snapshot;
         if (publish && !published)
@@ -663,8 +710,25 @@ static NSString *modStateText(NSDictionary *row) {
     case SKYRIM_PLUGIN_UNREADABLE: return L(@"Unreadable: not a classic (LE) plugin?", @"読めません（LE用ではない可能性）");
     case SKYRIM_PLUGIN_BAD_NAME: return L(@"Rename using English letters and digits only", @"ファイル名を半角英数字に変えてください");
     case SKYRIM_PLUGIN_DUPLICATE: return L(@"Same name exists with different capitals", @"大文字・小文字だけ違う同名ファイルがあります");
-    case SKYRIM_PLUGIN_MISSING_MASTER: return [NSString stringWithFormat:L(@"Needs %@ (missing or off)", @"%@ が必要です（未導入かオフ）"), row[@"problem"]];
-    case SKYRIM_PLUGIN_MASTER_AFTER: return [NSString stringWithFormat:L(@"ESM needs ESP %@", @"ESMがESPの %@ を必要としています"), row[@"problem"]];
+    case SKYRIM_PLUGIN_MISSING_MASTER:
+    case SKYRIM_PLUGIN_MASTER_AFTER: {
+        NSDictionary *requirements = row[@"requirements"];
+        NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        NSArray *labels = @[L(@"Missing from this profile · %@", @"このプロファイルにありません · %@"),
+                            L(@"Switched off · %@", @"オフになっています · %@"),
+                            L(@"Could not load · %@", @"読み込めなかった前提 · %@"),
+                            L(@"ESM requires an ESP · %@", @"ESMがESPを参照しています · %@")];
+        NSArray *keys = @[@"missing", @"off", @"blocked", @"wrongType"];
+        for (NSUInteger i = 0; i < keys.count; ++i) {
+            NSArray *names = requirements[keys[i]];
+            if (names.count) [lines addObject:[NSString stringWithFormat:labels[i], [names componentsJoinedByString:@", "]]];
+        }
+        if ([requirements[@"invalid"] boolValue])
+            [lines addObject:L(@"A required plugin has an unsupported filename.", @"対応していないファイル名の前提プラグインがあります。")];
+        if ([requirements[@"more"] boolValue])
+            [lines addObject:L(@"Additional requirements are unavailable.", @"ほかにも読み込めない前提があります。")];
+        return [lines componentsJoinedByString:@"\n"];
+    }
     case SKYRIM_PLUGIN_CYCLE: return L(@"Circular requirement", @"互いに必要としあっています");
     case SKYRIM_PLUGIN_LIMIT: return L(@"Over the 253-plugin limit", @"253個の上限を超えています");
     }
@@ -1023,6 +1087,7 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
             cell.detailTextLabel.text = L(@"Absent from startup list", @"起動時一覧にありません");
         } else {
             cell.detailTextLabel.text = modStateText(row);
+            if (row[@"requirements"]) cell.detailTextLabel.numberOfLines = 0;
         }
         return cell;
     }

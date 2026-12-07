@@ -318,7 +318,12 @@
 "NPCs in combat" = "قتال عدة شخصيات";
 "NPCs in combat with magic" = "قتال عدة شخصيات بالسحر";
 "Native pixels" = "دقة الشاشة الأصلية";
-"Needs %@ (missing or off)" = "يتطلب %@ (مفقود أو معطّل)";
+"Missing from this profile · %@" = "غير موجود في هذا الملف الشخصي · %@";
+"Switched off · %@" = "معطّل · %@";
+"Could not load · %@" = "تعذّر تحميل المتطلب · %@";
+"ESM requires an ESP · %@" = "ملف ESM يتطلب ملف ESP · %@";
+"A required plugin has an unsupported filename." = "اسم أحد ملفات الإضافات المطلوبة غير مدعوم.";
+"Additional requirements are unavailable." = "توجد متطلبات أخرى غير متاحة.";
 "New profile" = "ملف تعريف جديد";
 "Next" = "التالي";
 "NiOverride DLL detected. Running NiOverride in the game on iPhone is still unsupported." = "تم اكتشاف DLL لـ NiOverride. تشغيل NiOverride أثناء اللعب على iPhone غير مدعوم حاليا.";

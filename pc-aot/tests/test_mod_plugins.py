@@ -44,13 +44,36 @@ class ModPluginTests(unittest.TestCase):
 #import "ui_language.h"
 @class UITableView;
 static NSMutableDictionary *settings;
-''', function("static NSString *L("), notice,
+''', function("static NSString *L("), notice, function("static NSDictionary *modRequirementSnapshot("),
             function("static NSString *modStateText("),
             "@interface HeaderProbe : NSObject @end\n@implementation HeaderProbe", header, "@end",
-            '''int main(void) { @autoreleasepool {
+            r'''int main(void) { @autoreleasepool {
         settings = [@{@"game_text": @1, @"game_voices": @1} mutableCopy];
         HeaderProbe *headers = [HeaderProbe new];
         NSDictionary *loaded = @{@"state": @(SKYRIM_PLUGIN_LOAD)};
+        char names[] = "Skyrim.esm\0UPDATE.ESM\0Dawnguard.esm\0dawnGUARD.ESM\0"
+                       "HearthFires.esm\0Dragonborn.esm\0Patch.esp\0Unsupported\xff.esm\0";
+        SkyrimPluginHeader header = {.master_count=8, .masters=names, .flags=1};
+        NSDictionary *files = @{@"hearthfires.esm":@{@"state":@(SKYRIM_PLUGIN_OFF)},
+                                @"dragonborn.esm":@{@"state":@(SKYRIM_PLUGIN_MISSING_MASTER)},
+                                @"patch.esp":@{@"state":@(SKYRIM_PLUGIN_LOAD), @"master":@NO}};
+        NSDictionary *reasons = modRequirementSnapshot(&header, files);
+        assert([reasons[@"missing"] isEqual:@[@"Dawnguard.esm"]]);
+        assert([reasons[@"off"] isEqual:@[@"HearthFires.esm"]]);
+        assert([reasons[@"blocked"] isEqual:@[@"Dragonborn.esm"]]);
+        assert([reasons[@"wrongType"] isEqual:@[@"Patch.esp"]]);
+        assert([reasons[@"invalid"] boolValue] && ![reasons[@"more"] boolValue]);
+        NSDictionary *blocked = @{@"state":@(SKYRIM_PLUGIN_MISSING_MASTER), @"requirements":reasons};
+        SkyrimPluginHeader noDlc = {.master_count=6, .masters=names};
+        NSArray *allDlc = @[@"Dawnguard.esm", @"HearthFires.esm", @"Dragonborn.esm"];
+        assert([modRequirementSnapshot(&noDlc, @{})[@"missing"] isEqual:allDlc]);
+        char many[] = "1.esm\0" "2.esm\0" "3.esm\0" "4.esm\0" "5.esm\0" "6.esm\0"
+                      "7.esm\0" "8.esm\0" "8.ESM\0" "9.esm\0";
+        SkyrimPluginHeader large = {.master_count=9, .masters=many};
+        NSDictionary *eight = modRequirementSnapshot(&large, @{});
+        assert([eight[@"missing"] count] == 8 && ![eight[@"more"] boolValue]);
+        ++large.master_count;
+        assert([modRequirementSnapshot(&large, @{})[@"more"] boolValue]);
         assert(modNoticeText() == nil);
         modNotice = (SKModNotice){SKModNoticeBlocked, 3};
         for (NSNumber *selection in @[@0, @1, @0]) {
@@ -60,6 +83,11 @@ static NSMutableDictionary *settings;
                 ? @"3個のMODを読み込めませんでした。設定の「MOD」で理由を確認できます。"
                 : @"3 MOD file(s) could not be loaded. See Settings > MOD.")]);
             assert([modStateText(loaded) isEqualToString:(ja ? @"読み込み済み" : @"Loaded")]);
+            NSString *details = modStateText(blocked);
+            assert([details containsString:ja ? @"このプロファイルにありません · Dawnguard.esm" : @"Missing from this profile · Dawnguard.esm"]);
+            assert([details containsString:ja ? @"オフになっています · HearthFires.esm" : @"Switched off · HearthFires.esm"]);
+            assert([details containsString:@"Dragonborn.esm"] && [details containsString:@"Patch.esp"]);
+            assert([details containsString:ja ? @"対応していないファイル名" : @"unsupported filename"]);
             assert([[headers tableView:nil titleForHeaderInSection:5]
                 isEqualToString:(ja ? @"言語 / Language" : @"Language / 言語")]);
         }
@@ -83,7 +111,8 @@ static NSMutableDictionary *settings;
             native.write_text("\n".join(pieces), encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "IPHONEOS_DEPLOYMENT_TARGET")}
             subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-Wall", "-Werror",
-                            "-I", str(PORT), str(native), str(PORT / "ui_language.m"), "-framework", "Foundation", "-o", str(binary)],
+                            "-I", str(PORT), str(native), str(PORT / "ui_language.m"), str(PORT / "mod_plugins.c"),
+                            "-framework", "Foundation", "-o", str(binary)],
                            check=True, timeout=60, env=env)
             subprocess.run([str(binary)], check=True, timeout=10, env=env)
 

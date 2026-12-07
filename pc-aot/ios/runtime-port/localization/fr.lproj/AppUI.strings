@@ -318,7 +318,12 @@
 "NPCs in combat" = "Combat entre plusieurs PNJ";
 "NPCs in combat with magic" = "Combat entre plusieurs PNJ avec magie";
 "Native pixels" = "Définition native";
-"Needs %@ (missing or off)" = "Nécessite %@ (absent ou désactivé)";
+"Missing from this profile · %@" = "Absent de ce profil · %@";
+"Switched off · %@" = "Désactivé · %@";
+"Could not load · %@" = "Impossible de charger · %@";
+"ESM requires an ESP · %@" = "Un ESM dépend d’un ESP · %@";
+"A required plugin has an unsupported filename." = "Le nom d’un fichier requis n’est pas pris en charge.";
+"Additional requirements are unavailable." = "D’autres dépendances sont indisponibles.";
 "New profile" = "Nouveau profil";
 "Next" = "Suivant";
 "NiOverride DLL detected. Running NiOverride in the game on iPhone is still unsupported." = "DLL NiOverride détectée. Son exécution dans le jeu sur iPhone n’est pas encore prise en charge.";
