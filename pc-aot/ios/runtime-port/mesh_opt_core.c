@@ -106,13 +106,23 @@ int skyrim_meshopt_reorder(uint16_t *tris, size_t n, size_t nv) {
 
     int32_t cache[CACHE + 3];
     int cache_n = 0;
-    size_t out_n = 0;
+    size_t out_n = 0, first_remaining = 0;
     while (out_n < n) {
         if (best < 0 || done[best]) {
+            const int no_local_candidate = best < 0;
             best_score = -1e30f;
             best = -1;
-            for (size_t t = 0; t < n; ++t)
-                if (!done[t] && ts[t] > best_score) { best_score = ts[t]; best = (int)t; }
+            while (first_remaining < n && done[first_remaining]) ++first_remaining;
+            /* Without a local candidate, none of the remaining triangles has a
+             * cached vertex. Three vertices of valence one give the maximum
+             * possible score. The first match also wins the original tie. */
+            const float disconnected_max = 3.0f * valence_score_table[1];
+            for (size_t u = first_remaining; u < n; ++u) {
+                if (done[u] || ts[u] <= best_score) continue;
+                best_score = ts[u];
+                best = (int)u;
+                if (no_local_candidate && best_score == disconnected_max) break;
+            }
             if (best < 0) goto finish;                    /* cannot happen: out_n < n */
         }
         const size_t t = (size_t)best;
@@ -134,10 +144,12 @@ int skyrim_meshopt_reorder(uint16_t *tris, size_t n, size_t nv) {
             for (int j = 0; j < fresh_n; ++j) if (fresh[j] == v) seen = 1;
             if (!seen) fresh[fresh_n++] = v;
         }
+        /* The old cache already contains unique vertices. Only the three
+         * corners we just moved to its front can duplicate an old entry. */
+        const uint16_t *corners = tris + 3 * t;
         for (int j = 0; j < cache_n; ++j) {
-            int seen = 0;
-            for (int q = 0; q < fresh_n; ++q) if (fresh[q] == cache[j]) { seen = 1; break; }
-            if (!seen) fresh[fresh_n++] = cache[j];
+            const int32_t v = cache[j];
+            if (v != corners[0] && v != corners[1] && v != corners[2]) fresh[fresh_n++] = v;
         }
         for (int j = 0; j < cache_n; ++j) cpos[cache[j]] = -1;
         for (int j = 0; j < fresh_n; ++j) cpos[fresh[j]] = j < CACHE ? j : -1;

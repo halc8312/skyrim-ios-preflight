@@ -48,6 +48,26 @@ static int is_permutation(const uint16_t *a, const uint16_t *b, size_t n) {
     return same;
 }
 
+static void test_disconnected_score_and_ties(void) {
+    static const uint16_t input[][3] = {
+        {0,1,2}, {10,11,12}, {2,1,3}, {3,3,4}, {20,21,22}, {11,12,13},
+        {24,25,26}, {4,3,5}, {10,13,14}, {5,4,6}, {25,26,27}
+    };
+    /* Order produced by the exhaustive score search, including its ties. */
+    static const unsigned expected[] = {4,0,2,3,7,9,6,10,8,1,5};
+    uint16_t out[sizeof input / sizeof(uint16_t)];
+    memcpy(out, input, sizeof input);
+    CHECK(skyrim_meshopt_reorder(out, sizeof input / sizeof input[0], 28) == 0);
+    for (size_t i = 0; i < sizeof expected / sizeof expected[0]; ++i)
+        CHECK(!memcmp(out + 3 * i, input[expected[i]], sizeof input[0]));
+
+    enum { islands = 4096 };
+    static uint16_t isolated[3 * islands];
+    for (size_t i = 0; i < 3 * islands; ++i) isolated[i] = (uint16_t)i;
+    CHECK(skyrim_meshopt_reorder(isolated, islands, 3 * islands) == 0);
+    for (size_t i = 0; i < 3 * islands; ++i) CHECK(isolated[i] == i);
+}
+
 static void test_grid_and_shuffle(void) {
     enum { W = 40, H = 40 };
     static uint16_t base[W * H * 6], tri[W * H * 6], copy[W * H * 6];
@@ -147,6 +167,7 @@ static void test_parallel_first_reorder(void) {
 
 int main(void) {
     test_parallel_first_reorder();
+    test_disconnected_score_and_ties();
     test_grid_and_shuffle();
     test_random_meshes();
     test_invalid_input();
