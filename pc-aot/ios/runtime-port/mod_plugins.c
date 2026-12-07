@@ -103,21 +103,21 @@ int skyrim_plugin_parse_header(const unsigned char *bytes, size_t length,
     return SKYRIM_PLUGIN_HEADER_OK;
 }
 
-static int has_extension(const char *name, const char *ext) {
-    size_t n = strlen(name), e = strlen(ext);
-    return n > e && !strcasecmp(name + n - e, ext);
-}
-
 int skyrim_plugin_name_valid(const char *name) {
+    static const unsigned char forbidden[128] = {
+        ['/'] = 1, ['\\'] = 1, [':'] = 1, ['*'] = 1, ['?'] = 1,
+        ['"'] = 1, ['<'] = 1, ['>'] = 1, ['|'] = 1, ['#'] = 1
+    };
     if (!name) return 0;
     size_t n = strlen(name);
     if (n < 5 || n >= SKYRIM_PLUGIN_NAME_MAX) return 0;
-    if (!has_extension(name, ".esp") && !has_extension(name, ".esm")) return 0;
+    const char *ext = name + n - 4;
+    if (memcmp(ext, ".esp", 4) && memcmp(ext, ".esm", 4) &&
+        strcasecmp(ext, ".esp") && strcasecmp(ext, ".esm")) return 0;
     if (name[0] == '.' || name[0] == ' ' || name[n - 5] == ' ') return 0;
     for (size_t i = 0; i < n; ++i) {
         unsigned char c = (unsigned char)name[i];
-        if (c < 0x20 || c > 0x7e || c == '/' || c == '\\' || c == ':' || c == '*' ||
-            c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c == '#') return 0;
+        if (c < 0x20 || c > 0x7e || forbidden[c]) return 0;
     }
     return 1;
 }
@@ -140,9 +140,50 @@ int skyrim_plugin_default_rank(const char *name, int is_master) {
 
 static int is_master(const SkyrimPluginEntry *e) { return e->header && (e->header->flags & 1u); }
 
-/* Index of the entry named name, or -1. Duplicates are already blocked, so the
- * first case-insensitive match is the only candidate. */
-static long find_entry(const SkyrimPluginEntry *entries, size_t count, const char *name) {
+typedef struct { const char *name; size_t index; } PluginName;
+
+static int compare_names(const void *a, const void *b) {
+    const PluginName *x = a, *y = b;
+    int c = strcasecmp(x->name, y->name);
+    if (c) return c;
+    return (x->index > y->index) - (x->index < y->index);
+}
+
+static int compare_lookup(const void *key, const void *entry) {
+    return strcasecmp(key, ((const PluginName *)entry)->name);
+}
+
+/* Sort by name and original position. After marking duplicates keep the first
+ * row in each group, including disabled/unreadable entries, for master lookup. */
+static size_t index_names(PluginName *names, const SkyrimPluginEntry *entries, size_t count,
+                          SkyrimPluginState *state) {
+    size_t n = 0, unique = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (entries[i].name) names[n++] = (PluginName){entries[i].name, i};
+    qsort(names, n, sizeof *names, compare_names);
+    for (size_t first = 0; first < n;) {
+        size_t end = first + 1;
+        while (end < n && !strcasecmp(names[first].name, names[end].name)) ++end;
+        /* A bad name never initiates a duplicate check. A later eligible row
+         * (even one switched off) does mark all earlier enabled names. */
+        size_t checked = end;
+        while (checked > first && state[names[checked - 1].index] == SKYRIM_PLUGIN_BAD_NAME) --checked;
+        if (checked > first + 1) {
+            for (size_t j = first; j < checked; ++j)
+                if (entries[names[j].index].enabled) state[names[j].index] = SKYRIM_PLUGIN_DUPLICATE;
+        }
+        names[unique++] = names[first];
+        first = end;
+    }
+    return unique;
+}
+
+static long find_entry(const SkyrimPluginEntry *entries, size_t count, const PluginName *names,
+                       size_t unique, const char *name) {
+    if (names) {
+        const PluginName *match = bsearch(name, names, unique, sizeof *names, compare_lookup);
+        return match ? (long)match->index : -1;
+    }
     for (size_t i = 0; i < count; ++i)
         if (entries[i].name && !strcasecmp(entries[i].name, name)) return (long)i;
     return -1;
@@ -157,7 +198,7 @@ typedef struct {
 /* Resolve each header's names once. The packed strings can be traversed in
  * one pass; repeatedly indexing them also repeatedly scans their prefixes. */
 static size_t *resolve_masters(const SkyrimPluginEntry *entries, size_t count, const SkyrimPluginState *state,
-                               PluginOrderWork *work) {
+                               PluginOrderWork *work, const PluginName *names, size_t unique) {
     size_t total = 0;
     for (size_t i = 0; i < count; ++i) {
         if (state[i] != SKYRIM_PLUGIN_LOAD) continue;
@@ -175,7 +216,7 @@ static size_t *resolve_masters(const SkyrimPluginEntry *entries, size_t count, c
         for (unsigned m = 0; m < header->master_count; ++m) {
             size_t index = SIZE_MAX; /* Skyrim.esm and Update.esm are always loaded. */
             if (!skyrim_plugin_is_base(name)) {
-                long match = find_entry(entries, count, name);
+                long match = find_entry(entries, count, names, unique, name);
                 index = match < 0 ? count : (size_t)match;
             }
             indices[work[i].first_master + m] = index;
@@ -210,6 +251,8 @@ static void propagate(const SkyrimPluginEntry *entries, size_t count,
 size_t skyrim_plugin_order(const SkyrimPluginEntry *entries, size_t count,
                            size_t *order_out, SkyrimPluginState *state, int *problem) {
     if (!count || !entries || !state || !problem || !order_out) return 0;
+    /* Short lists and an unavailable temporary index use the linear path. */
+    PluginName *names = count >= 24 && count <= SIZE_MAX / sizeof *names ? malloc(count * sizeof *names) : NULL;
     for (size_t i = 0; i < count; ++i) {
         problem[i] = -1;
         const SkyrimPluginEntry *e = &entries[i];
@@ -217,15 +260,23 @@ size_t skyrim_plugin_order(const SkyrimPluginEntry *entries, size_t count,
         else if (!skyrim_plugin_name_valid(e->name) || skyrim_plugin_is_base(e->name)) state[i] = SKYRIM_PLUGIN_BAD_NAME;
         else if (e->header_status != SKYRIM_PLUGIN_HEADER_OK || !e->header) state[i] = SKYRIM_PLUGIN_UNREADABLE;
         else state[i] = SKYRIM_PLUGIN_LOAD;
-        if (e->name && state[i] != SKYRIM_PLUGIN_BAD_NAME)
+        if (!names && e->name && state[i] != SKYRIM_PLUGIN_BAD_NAME)
             for (size_t j = 0; j < i; ++j)
                 if (entries[j].name && !strcasecmp(entries[j].name, e->name)) {
                     if (e->enabled) state[i] = SKYRIM_PLUGIN_DUPLICATE;
                     if (entries[j].enabled) state[j] = SKYRIM_PLUGIN_DUPLICATE;
                 }
     }
+    size_t unique = names ? index_names(names, entries, count, state) : 0;
     PluginOrderWork *work = calloc(count, sizeof *work);
-    size_t *masters = work ? resolve_masters(entries, count, state, work) : NULL;
+    size_t *masters = work ? resolve_masters(entries, count, state, work, names, unique) : NULL;
+    /* Let the required arrays use the optional index's memory on pressure. */
+    int retry_without_index = names && !masters;
+    free(names);
+    if (retry_without_index) {
+        if (!work) work = calloc(count, sizeof *work);
+        if (work) masters = resolve_masters(entries, count, state, work, NULL, 0);
+    }
     if (!masters) {
         free(work);
         for (size_t i = 0; i < count; ++i) if (state[i] == SKYRIM_PLUGIN_LOAD) state[i] = SKYRIM_PLUGIN_LIMIT;

@@ -121,6 +121,12 @@ static void parsing(void) {
 }
 
 static void names(void) {
+    char varied[] = "a-b.ESP";
+    for (unsigned c = 0; c <= 255; ++c) {
+        varied[1] = (char)c;
+        int valid = c >= 0x20 && c <= 0x7e && !strchr("/\\:*?\"<>|#", (int)c);
+        assert(skyrim_plugin_name_valid(varied) == valid);
+    }
     assert(skyrim_plugin_name_valid("Unofficial Skyrim Patch.esp"));
     assert(skyrim_plugin_name_valid("a.ESM"));
     assert(!skyrim_plugin_name_valid("a.esl") && !skyrim_plugin_name_valid(".esp"));
@@ -212,6 +218,29 @@ static void ordering(void) {
     assert(state[2] == SKYRIM_PLUGIN_DUPLICATE && state[3] == SKYRIM_PLUGIN_OFF);
     assert(state[5] == SKYRIM_PLUGIN_UNREADABLE && state[6] == SKYRIM_PLUGIN_BAD_NAME);
     entry_count = 5; /* the two literal entries reuse headers; avoid double free */
+
+    /* Run the same diagnostic cases in a short list and a large sparse one.
+     * Later disabled rows still check previous names; later bad names don't. */
+    for (int large = 0; large <= 1; ++large) {
+        reset();
+        add("BAD/NAME.esp", 1, 0, NULL);
+        add("bad/name.ESP", 0, 0, NULL);
+        add("bad/name.esp", 1, 0, NULL);
+        add("Patch.esp", 1, 0, needs_master);
+        add("MASTER.esm", 1, 1, base);
+        add("dup.ESP", 1, 0, NULL);
+        entries[5].header_status = SKYRIM_PLUGIN_HEADER_TRUNCATED;
+        add("DUP.esp", 0, 0, NULL);
+        add("Dup.esp", 1, 0, NULL);
+        const char *missing_dlc[] = {"Master.esm", "Dragonborn.esm", NULL};
+        add("NeedsDLC.esp", 1, 0, missing_dlc);
+        if (large) while (entry_count < 100) add(NULL, 0, 0, NULL);
+        n = run();
+        EXPECT_ORDER(n, "MASTER.esm,Patch.esp");
+        assert(state[0] == SKYRIM_PLUGIN_DUPLICATE && state[1] == SKYRIM_PLUGIN_OFF && state[2] == SKYRIM_PLUGIN_BAD_NAME);
+        assert(state[5] == SKYRIM_PLUGIN_DUPLICATE && state[6] == SKYRIM_PLUGIN_OFF && state[7] == SKYRIM_PLUGIN_DUPLICATE);
+        assert(state[8] == SKYRIM_PLUGIN_MISSING_MASTER && problem[8] == 1);
+    }
 
     /* Slot limit: 253 loaded besides Skyrim.esm / Update.esm. */
     reset();
