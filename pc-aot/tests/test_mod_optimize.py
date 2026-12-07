@@ -1,4 +1,5 @@
 """Real MOD analysis/optimizer code on authored DDS, NIF, HKX, BSA, PEX, ESP and save files."""
+import math
 import os
 from pathlib import Path
 import shutil
@@ -120,6 +121,29 @@ class ModOptimizeTests(unittest.TestCase):
         # Odd, non-multiple-of-4 sizes stay well-formed.
         out = self.drive("convert", self.write("odd.dds", dds_legacy(300, 6, 1, b"DXT5", os.urandom(chain(16, 300, 6, 1)))), self.dir / "odd.out", 0)
         self.assertIn("out 300x6 mips 9 format 3 dx10 0 exact 1", out)
+
+    def test_bc5_normals_match_expanded_pixels_in_every_output_mip(self):
+        # A constant (X,Y) per BC5 block covers every byte pair while making
+        # the original rounded normal independently reproducible as RGBA.
+        w = h = 1023
+        blocks, rgba = bytearray(), bytearray()
+        for y in range(256):
+            row = bytearray()
+            for x in range(256):
+                blocks += struct.pack('<QQ', x, y)  # all indices select endpoint zero
+                nx, ny = x / 127.5 - 1, y / 127.5 - 1
+                nz = math.sqrt(max(0, 1 - nx * nx - ny * ny))
+                blue = math.floor((nz * 0.5 + 0.5) * 255 + 0.5)
+                row += bytes((x, y, blue, 255)) * min(4, w - 4 * x)
+            rgba += row * min(4, h - 4 * y)
+        outputs = []
+        for name, fmt, pixels in [('bc5', 83, blocks), ('rgba', 28, rgba)]:
+            output = self.dir / (name + '-normals.out')
+            result = self.drive('convert', self.write(name + '-normals.dds', dds_dx10(w, h, 1, fmt, pixels)),
+                                output, 0)
+            self.assertIn('out 1023x1023 mips 10 format 1 dx10 0 exact 1', result)
+            outputs.append(output.read_bytes())
+        self.assertEqual(*outputs)
 
     def test_block_decode_matches_tightly_packed_pixels_at_texture_edges(self):
         # Solid red/blue BC1 blocks. An independent BGRA image with the same

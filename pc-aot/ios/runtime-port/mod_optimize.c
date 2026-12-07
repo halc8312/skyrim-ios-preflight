@@ -9,7 +9,7 @@
 #include "mod_archive.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +50,23 @@ static void legacy_header(unsigned char *h, unsigned format, unsigned w, unsigne
     put32(h + 108, 0x1000u | (mips > 1 ? 0x400008u : 0));
 }
 
+/* For byte inputs, nz = sqrt(max(0, n)) / 255, where
+ * n = 255^2 - (2*x - 255)^2 - (2*y - 255)^2. The rounded blue byte is
+ * 128 + floor(sqrt(max(0, n) / 4)); every integer in [z^2, (z+1)^2) maps to z. */
+static unsigned char bc5_z_by_square[128 * 128];
+static pthread_once_t bc5_z_once = PTHREAD_ONCE_INIT;
+
+static void init_bc5_z(void) {
+    for (unsigned z = 0; z < 128; ++z)
+        memset(bc5_z_by_square + z * z, 128 + z, 2 * z + 1);
+}
+
+static unsigned char bc5_normal_z(unsigned char x, unsigned char y) {
+    int nx = 2 * x - 255, ny = 2 * y - 255;
+    int n = 255 * 255 - nx * nx - ny * ny;
+    return bc5_z_by_square[n > 0 ? n / 4 : 0];
+}
+
 /* Decode level 0 to tightly packed RGBA8 (w*h*4). */
 static unsigned char *decode_rgba(const unsigned char *src, unsigned format, unsigned w, unsigned h) {
     unsigned char *out = malloc((size_t)w * h * 4);
@@ -67,6 +84,7 @@ static unsigned char *decode_rgba(const unsigned char *src, unsigned format, uns
     }
     size_t block = skyrim_dds_level_bytes(format, 4, 4);
     const unsigned char *b = src;
+    if (format == SKYRIM_DDS_BC5) pthread_once(&bc5_z_once, init_bc5_z);
     for (unsigned by = 0; by < h; by += 4)
         for (unsigned bx = 0; bx < w; bx += 4, b += block) {
             unsigned char *row = out + ((size_t)by * w + bx) * 4;
@@ -84,10 +102,8 @@ static unsigned char *decode_rgba(const unsigned char *src, unsigned format, uns
                 for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
                     unsigned char *d = dst + y * pitch + x * 4;
                     if (format == SKYRIM_DDS_BC4) { d[0] = d[1] = d[2] = tmp[y * 4 + x]; d[3] = 255; continue; }
-                    double nx = tmp[(y * 4 + x) * 2] / 127.5 - 1, ny = tmp[(y * 4 + x) * 2 + 1] / 127.5 - 1;
-                    double nz = sqrt(fmax(0.0, 1.0 - nx * nx - ny * ny));
                     d[0] = tmp[(y * 4 + x) * 2]; d[1] = tmp[(y * 4 + x) * 2 + 1];
-                    d[2] = (unsigned char)lround((nz * 0.5 + 0.5) * 255); d[3] = 255;
+                    d[2] = bc5_normal_z(d[0], d[1]); d[3] = 255;
                 }
             }
             /* The codec always writes four complete rows, even for a 1x1 mip. */
