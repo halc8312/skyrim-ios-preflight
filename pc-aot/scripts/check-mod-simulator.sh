@@ -16,7 +16,13 @@ case "$mode" in
         ;;
     nexus-live) method=testLiveNexusListing ;;
     native-menu) method=testNativeMenuControls ;;
-    racemenu-presets) method=testRaceMenuPackagedPresets; allowance=600; export SKYRIM_IOS_CLASSIC_SKSE=1 SKYRIM_TEST_RACEMENU_UI=1 SKYRIM_TEST_ECE_TRIAL_UI=1 ;;
+    racemenu-presets)
+        method=testRaceMenuPackagedPresets
+        # The six recipients share one profile. On the hosted simulator the
+        # fifth confirmed slot took 649 seconds, before the final refusal.
+        allowance=1200
+        export SKYRIM_IOS_CLASSIC_SKSE=1 SKYRIM_TEST_RACEMENU_UI=1 SKYRIM_TEST_ECE_TRIAL_UI=1
+        ;;
     ece-presets) method=testECEPresets; allowance=1500; export SKYRIM_IOS_CLASSIC_SKSE=1 ;;
     dll-probe) method=testInstalledModDllDiagnostics; export SKYRIM_IOS_SKSE_DLL_PROBE=1 ;;
     enb-preset) method=testBareEnbPresetImport; export SKYRIM_IOS_ENB=1 SKYRIM_IOS_CLASSIC_SKSE=1 ;;
