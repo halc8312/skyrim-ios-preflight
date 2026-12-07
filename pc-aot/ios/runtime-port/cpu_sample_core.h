@@ -67,6 +67,23 @@ size_t cpu_sample_format_window(char *out, size_t capacity, uint64_t end_ns,
 /* One line per image, for the analyzer to verify its symbol table. */
 size_t cpu_sample_format_image(char *out, size_t capacity, unsigned index);
 
+/* Gap records use the same monotonic nanosecond clock as the frame timer.
+ * Call on the sampler thread with actual main-thread observations only.
+ * ordinal is the sampler's anonymous identity; state is 1 running, 2 waiting,
+ * or 3 other. A missing stack is represented by a single unresolved frame.
+ * Resolution happens at record time; no raw frame addresses are retained. */
+void cpu_gap_record(uint64_t at_ns, unsigned ordinal, unsigned state,
+                    const uint64_t *pcs, unsigned depth);
+/* Freeze observations in the last 500 ms of [start_ns,end_ns). A valid gap
+ * longer than 50 ms has at least one part even with no observations.
+ * main_thread and present_thread are anonymous performance-metric ordinals.
+ * dropped counts earlier frame-gap events dropped by the caller's queue. */
+unsigned cpu_gap_capture(uint64_t start_ns, uint64_t end_ns, uint64_t main_thread,
+                         uint64_t present_thread, unsigned dropped);
+/* The snapshot remains available until the next capture. Return a complete
+ * line including newline, or 0 and an empty buffer on error. */
+size_t cpu_gap_format(char *out, size_t capacity, unsigned one_based_part);
+
 #ifdef __cplusplus
 }
 #endif

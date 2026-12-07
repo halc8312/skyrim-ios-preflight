@@ -16,6 +16,7 @@ classification is a rate heuristic, not a scene label.
 """
 import argparse
 import bisect
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -33,6 +34,12 @@ WINDOW_FIELDS = ('schema', 'end_ns', 'window_ns', 'target_hz', 'ticks', 'samples
                  'omitted_samples', 'stacks')
 STACK = re.compile(r'([0-9]{1,10}):([0-9]{1,5}):([01]):([0-9]{1,3}@[0-9a-f]{1,8}(?:,[0-9]{1,3}@[0-9a-f]{1,8}){0,7})')
 UNRESOLVED = 255
+GAP_FIELDS = ('schema', 'start_ns', 'end_ns', 'main_thread', 'present_thread', 'sampler_thread',
+              'eligible', 'kept', 'dropped', 'part', 'parts', 'samples')
+GAP_FRAME = r'(?:(?:[0-9]|[12][0-9]|3[01])@[0-9a-f]{1,8}|255@0)'
+GAP_SAMPLE = re.compile(r'([0-9]{1,17}):([123]):(' + GAP_FRAME + r'(?:,' + GAP_FRAME + r'){0,7})')
+GAP_STATES = ('running', 'waiting', 'other')
+MAX_GAP_SAMPLES = 100_000
 
 
 def unsigned(value):
@@ -79,6 +86,116 @@ def parse_window(text):
         raise ValueError('inconsistent window')
     window['stack_list'] = stacks
     return window
+
+
+def parse_gap_part(f):
+    if f['schema'] != '1':
+        raise ValueError('unknown gap schema')
+    n = {key: unsigned(f[key]) for key in GAP_FIELDS if key not in ('schema', 'samples')}
+    span = n['end_ns'] - n['start_ns']
+    kept, eligible, part = n['kept'], n['eligible'], n['part']
+    parts = max(1, (kept + 9) // 10)
+    if not n['start_ns'] or n['end_ns'] == U64 or span <= 50_000_000:
+        raise ValueError('invalid gap interval')
+    if eligible > 1024 or kept != min(eligible, 100) or n['parts'] != parts or not 1 <= part <= parts:
+        raise ValueError('invalid gap interval or part counts')
+    if n['sampler_thread'] > KNOWN_THREADS or bool(eligible) != bool(n['sampler_thread']):
+        raise ValueError('invalid sampler thread')
+    items = f['samples'].split(';') if f['samples'] else []
+    if len(items) != min(10, kept - (part - 1) * 10):
+        raise ValueError('wrong number of samples in gap part')
+    samples = []
+    earliest = max(0, span - 500_000_000) // 1000
+    for item in items:
+        match = GAP_SAMPLE.fullmatch(item)
+        if not match:
+            raise ValueError('invalid gap stack')
+        dt = int(match[1])
+        if not earliest <= dt <= (span - 1) // 1000 or (samples and dt < samples[-1][0]):
+            raise ValueError('sample outside gap tail or out of order')
+        frames = tuple((int(i), int(off, 16)) for i, off in (v.split('@') for v in match[3].split(',')))
+        samples.append((dt, int(match[2]), frames))
+    return n, samples
+
+
+class GapReports:
+    """Collect split records for one launch; conflicting reports never contribute to the profile."""
+
+    def __init__(self):
+        self.groups = {}
+        self.invalid_records = 0
+        self.sample_count = 0
+
+    def add(self, text):
+        group = None
+        try:
+            f = fields(text, GAP_FIELDS)
+            key = tuple(unsigned(f[k]) for k in ('start_ns', 'end_ns', 'present_thread'))
+            group = self.groups.setdefault(key, dict(header=None, parts={}, duplicates=0, invalid=False))
+            if len(self.groups) > MAX_WINDOWS:
+                raise RuntimeError('gap report bound exceeded')
+            n, samples = parse_gap_part(f)
+            part = n.pop('part')
+            if group['header'] is None:
+                group['header'] = n
+            elif n != group['header']:
+                raise ValueError('conflicting gap metadata')
+            if part in group['parts']:
+                if group['parts'][part] != samples:
+                    raise ValueError('conflicting gap part')
+                group['duplicates'] += 1
+                return
+            self.sample_count += len(samples)
+            if self.sample_count > MAX_GAP_SAMPLES:
+                raise RuntimeError('gap sample bound exceeded')
+            group['parts'][part] = samples
+        except ValueError:
+            self.invalid_records += 1
+            if group is not None:
+                group['invalid'] = True
+
+    def summary(self, images, symbols, top):
+        rows = []
+        statuses = dict(complete=0, partial=0, invalid=0)
+        by_present = {relation: dict.fromkeys(GAP_STATES, 0) for relation in ('same', 'different', 'unknown')}
+        rankings = {state: Counter() for state in GAP_STATES}
+        for (start, end, present), group in sorted(self.groups.items()):
+            header = group['header']
+            parts = group['parts']
+            samples = [sample for p in sorted(parts) for sample in parts[p]]
+            ordered = all(a[0] <= b[0] for a, b in zip(samples, samples[1:]))
+            offsets_ok = all(off < images[i]['text_size'] for _, _, stack in samples
+                             for i, off in stack if i != UNRESOLVED and i in images)
+            row = dict(start_ns=start, end_ns=end, present_thread=present, duplicate_parts=group['duplicates'])
+            if group['invalid'] or not ordered or not offsets_ok:
+                status = 'invalid'
+            else:
+                missing = [p for p in range(1, header['parts'] + 1) if p not in parts]
+                status = 'partial' if missing else 'complete'
+                main = header['main_thread']
+                relation = 'unknown' if not main or not present else ('same' if main == present else 'different')
+                counts = dict.fromkeys(GAP_STATES, 0)
+                for _, state_id, stack in samples:
+                    state = GAP_STATES[state_id - 1]
+                    counts[state] += 1
+                    if not missing:
+                        by_present[relation][state] += 1
+                        rankings[state][display_name(*stack[0], symbols)] += 1
+                row.update(main_thread=main, sampler_thread=header['sampler_thread'],
+                           main_is_present=(main == present) if main and present else None,
+                           eligible=header['eligible'], kept=header['kept'],
+                           subsampled=header['eligible'] - header['kept'], dropped_gaps=header['dropped'],
+                           received_samples=len(samples), missing_parts=missing, observed=counts)
+            row['status'] = status
+            statuses[status] += 1
+            rows.append(row)
+        leaves = {state: [dict(leaf=name, samples=count) for name, count in
+                          sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:top]]
+                  for state, counts in rankings.items()}
+        return dict(reports=rows, status_counts=statuses, invalid_records=self.invalid_records,
+                    complete_main_states_by_present_thread=by_present, complete_main_thread_leaves=leaves,
+                    scope='Observed main-thread states in the final 500 ms of frame gaps longer than 50 ms; '
+                          'partial and invalid reports are excluded from leaf totals. A stack is an observation, not a cause.')
 
 
 def parse_image(text):
@@ -161,9 +278,14 @@ def summarize(lines, symbols=None, expected_uuids=None, top=50):
     """symbols: {image index or 32-hex UUID: Symbols}; a UUID key follows the log's own image table."""
     symbols = dict(symbols or {})
     images, windows, timing, invalid = {}, [], [], 0
+    gaps = GapReports()
+    gap_symbol_indices = set(expected_uuids or {})
+    gap_symbol_uuids = {k for k in symbols if isinstance(k, str)}
     for line in lines:
         try:
-            if 'IOS_CPU_IMAGE ' in line:
+            if re.search(r'(?<![\w])IOS_CPU_GAP ', line):
+                gaps.add(line.split('IOS_CPU_GAP ', 1)[1])
+            elif 'IOS_CPU_IMAGE ' in line:
                 index, image = parse_image(line.split('IOS_CPU_IMAGE ', 1)[1])
                 if images.get(index, image) != image:
                     raise RuntimeError('image table changed within one launch; use one unmodified launch log')
@@ -234,7 +356,7 @@ def summarize(lines, symbols=None, expected_uuids=None, top=50):
                      guest_x86_address=('0x%x' % guest_address(name)) if guest_address(name) is not None else None)
                 for name, count in rows]
 
-    return dict(schema=1, scope='one launch; sampled running threads only; stacks limited to 8 frames',
+    result = dict(schema=1, scope='one launch; sampled running threads only; stacks limited to 8 frames',
         windows=len(windows), invalid_records=invalid, images=images, totals=totals,
         threads=[dict(thread=t, **v) for t, v in sorted(per_thread.items())],
         classes={name: dict(windows=c['windows'], listed_samples=c['samples'],
@@ -247,6 +369,12 @@ def summarize(lines, symbols=None, expected_uuids=None, top=50):
                  'low_rate means fewer than 10 presented frames per second. A single rate class must cover more than half of the CPU window, with no overlapping time in the other class; mixed or insufficient coverage is unknown.',
                  'Sampling perturbs timing slightly. Compare against a launch without sampling before drawing speed conclusions.',
                  'Offsets belong to one build. A symbol table from a different build gives wrong names; the image UUID check exists to stop that.'])
+    if gaps.groups or gaps.invalid_records:
+        verified = {i: table for i, table in symbols.items() if i in images and
+                    (i in gap_symbol_indices or images[i]['uuid'] in gap_symbol_uuids)}
+        result['frame_gaps'] = gaps.summary(images, verified, top)
+        result['invalid_records'] += gaps.invalid_records
+    return result
 
 
 def bounded_lines(path):
@@ -265,6 +393,8 @@ def bounded_lines(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('log', type=Path, help='one locally collected launch log; read only')
+    parser.add_argument('--session', choices=('current', 'previous'),
+                        help='select one launch from the iPhone diagnostic JSON')
     parser.add_argument('--symbols', action='append', default=[], metavar='INDEX|UUID=FILE',
                         help='nm-style symbol file for an image index, or for the image with this 32-hex UUID (repeatable)')
     parser.add_argument('--uuid', action='append', default=[], metavar='INDEX=HEX',
@@ -288,12 +418,19 @@ def main():
             if not re.fullmatch(r'[0-9a-fA-F]{32}', value):
                 raise RuntimeError('invalid --uuid')
             uuids[int(index)] = value.lower()
-        result = summarize(bounded_lines(args.log), symbols, uuids, args.top)
+        if args.session:
+            from receive_private_diagnostics import read_diagnostic_session
+            session = read_diagnostic_session(args.log, args.session)
+            result = summarize(session['lines'], symbols, uuids, args.top)
+            result['session'] = {key: session[key] for key in ('slot', 'build', 'capture')}
+        else:
+            result = summarize(bounded_lines(args.log), symbols, uuids, args.top)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(2, 'Unable to analyze this local log: ' +
                     (str(error) if isinstance(error, RuntimeError) else 'file could not be read') + '\n')
     print(json.dumps(result, indent=2, allow_nan=False))
-    return 0 if result['windows'] else 1
+    gap_counts = result.get('frame_gaps', {}).get('status_counts', {})
+    return 0 if result['windows'] or gap_counts.get('complete') or gap_counts.get('partial') else 1
 
 
 if __name__ == '__main__':

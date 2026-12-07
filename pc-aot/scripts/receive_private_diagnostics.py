@@ -227,6 +227,19 @@ class Schema:
         return value
 
 
+def read_diagnostic_session(path, slot):
+    """Read one validated launch without mixing separate app processes."""
+    try:
+        with path.open('rb') as source:
+            bundle = Schema().bundle(source.read(MAX_BODY + 1))
+    except Rejected as error:
+        raise RuntimeError('invalid diagnostic bundle') from error
+    for session in bundle['sessions']:
+        if session['slot'] == slot:
+            return session
+    raise RuntimeError('requested session missing in diagnostic bundle')
+
+
 @dataclass(frozen=True)
 class Config:
     storage: Path

@@ -142,6 +142,12 @@ jobs:
       - name: Verify optimized mesh reuse across launches
         working-directory: pc-aot
         run: env -u IPHONEOS_DEPLOYMENT_TARGET -u SDKROOT python3 -m unittest discover -s tests -p 'test_mesh_[pr]*.py' -v
+      - name: Sample a real main thread during a missed frame on Apple Silicon
+        if: ${{ inputs.first_wave_trial }}
+        working-directory: pc-aot
+        run: |
+          test "$(uname -m)" = arm64
+          env -u IPHONEOS_DEPLOYMENT_TARGET -u SDKROOT PYTHONPATH=tests python3 -B -m unittest -v test_cpu_gap_apple test_cpu_gap_analysis test_cpu_sample
       - name: Prepare the public build tools
         run: |
           set -euo pipefail
@@ -347,6 +353,7 @@ jobs:
             test_ece_sculpt test_ece_head_asset test_ece_head_file test_ece_head_mesh test_ece_geometry_lease test_ece_camera
           CC=clang PYTHONPATH=tests python3 -B -m unittest -v -k ece_ test_mod_archive
       - name: Prepare the pinned simulator dependencies
+        id: sim_deps
         if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens }}
         working-directory: pc-aot
         run: |
@@ -381,7 +388,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       - name: Check display color selection and preset imports
-        if: ${{ inputs.ece_screens && inputs.enb_preset_trial && inputs.title_host_link_only }}
+        if: ${{ !cancelled() && steps.sim_deps.outcome == 'success' && inputs.ece_screens && inputs.enb_preset_trial && inputs.title_host_link_only }}
         working-directory: pc-aot
         run: |
           bash scripts/check-mod-simulator.sh "$RUNNER_TEMP/enb-simulator" "$RUNNER_TEMP/skyrim-sdl-headers" \
@@ -395,7 +402,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       - name: Exercise bundled RaceMenu presets
-        if: ${{ inputs.ece_screens && inputs.first_wave_trial && inputs.title_host_link_only }}
+        if: ${{ !cancelled() && steps.sim_deps.outcome == 'success' && inputs.ece_screens && inputs.first_wave_trial && inputs.title_host_link_only }}
         working-directory: pc-aot
         run: |
           bash scripts/check-mod-simulator.sh "$RUNNER_TEMP/racemenu-simulator" "$RUNNER_TEMP/skyrim-sdl-headers" \

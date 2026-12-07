@@ -4,6 +4,7 @@
 #include "benchmark.h"
 #include "mobile_ui.h"
 #include "performance_metrics.h"
+#include "cpu_sampler.h"
 #include "device_policy.h"
 #include "display_timing.h"
 #include "present_pacing_core.h"
@@ -261,6 +262,8 @@ void skyrim_ios_present_result(int32_t result) {
     if (gap) {
         atomic_max(&interval_max, gap);
         skyrim_perf_interval(SKYRIM_PERF_FRAME_GAP, now - gap, now, 0, 0);
+        if (gap > SKYRIM_PERF_STALL_THRESHOLD_NS)
+            skyrim_cpu_sampler_frame_gap(now - gap, now);
     }
     skyrim_benchmark_frame(now);
     skyrim_mobile_frame();

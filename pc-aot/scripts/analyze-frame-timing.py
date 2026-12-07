@@ -810,18 +810,11 @@ def bounded_lines(path):
 def summarize_input(path, slot):
     if slot is None:
         return summarize(bounded_lines(path))
-    from receive_private_diagnostics import MAX_BODY, Rejected, Schema
-    try:
-        with path.open('rb') as source:
-            bundle = Schema().bundle(source.read(MAX_BODY + 1))
-    except Rejected as error:
-        raise RuntimeError('invalid diagnostic bundle') from error
-    for session in bundle['sessions']:
-        if session['slot'] == slot:
-            report = summarize(session['lines'])
-            report['session'] = dict(slot=slot, build=session['build'], capture=session['capture'])
-            return report
-    raise RuntimeError('requested session missing in diagnostic bundle')
+    from receive_private_diagnostics import read_diagnostic_session
+    session = read_diagnostic_session(path, slot)
+    report = summarize(session['lines'])
+    report['session'] = dict(slot=slot, build=session['build'], capture=session['capture'])
+    return report
 
 
 def main():
