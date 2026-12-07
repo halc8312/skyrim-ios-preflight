@@ -544,6 +544,13 @@ static UIViewController *sculptEditorFixture(void) {
 #ifdef SKYRIM_TEST_RACEMENU_UI
     BOOL disabledRaceMenu = [NSProcessInfo.processInfo.arguments containsObject:@"-DisableRaceMenuSource"];
     BOOL changedRaceMenu = [NSProcessInfo.processInfo.arguments containsObject:@"-ReplaceRaceMenuFile"];
+    if (inspectRaceMenu) {
+        NSURL *file = [profile.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"launch.json"];
+        NSData *record = [NSData dataWithContentsOfURL:file];
+        NSDictionary *last = record ? [NSJSONSerialization JSONObjectWithData:record options:0 error:NULL] : nil;
+        if (![last isKindOfClass:NSDictionary.class] || ![last[@"hadMods"] boolValue] || ![last[@"backgrounded"] boolValue])
+            [NSException raise:NSInternalInconsistencyException format:@"Previous modded fixture did not record normal backgrounding"];
+    }
     if (inspectRaceMenu && (disabledRaceMenu || changedRaceMenu)) {
         NSURL *base = profile.URLByDeletingLastPathComponent;
         NSURL *url = [base URLByAppendingPathComponent:@"mods-state.json"];

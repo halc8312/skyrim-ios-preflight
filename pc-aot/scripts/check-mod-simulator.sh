@@ -63,6 +63,20 @@ xcodebuild -project "$RUN/work/ModScreens.xcodeproj" -scheme ModScreens \
     -default-test-execution-time-allowance "$allowance" -maximum-test-execution-time-allowance "$allowance" \
     test || status=$?
 echo "xcodebuild test exited with status $status."
+if (( status != 0 )); then
+    # This device was created above and contains only the authored test app.
+    if [[ -d "$result" ]]; then
+        xcrun xcresulttool get log --path "$result" --type console > "$EVIDENCE/test-console.log" ||
+            echo "No XCTest console log available"
+    fi
+    xcrun simctl spawn "$UDID" log show --last 1h --style compact \
+        --predicate 'process == "ModScreensHost" OR (process == "ReportCrash" AND eventMessage CONTAINS "ModScreensHost")' \
+        > "$EVIDENCE/fixture-process.log" || echo "No fixture process log available"
+    if fixture="$(xcrun simctl get_app_container "$UDID" org.skyrimios.tests.modscreens data)"; then
+        marker="$fixture/Library/Application Support/SkyrimIOS/launch.json"
+        if [[ -f "$marker" ]]; then cp "$marker" "$EVIDENCE/launch.json"; fi
+    fi
+fi
 if [[ -d "$result" ]]; then
     xcrun xcresulttool get test-results summary --path "$result" > "$EVIDENCE/summary.json"
     xcrun xcresulttool export attachments --path "$result" --output-path "$RUN/attachments"
@@ -130,6 +144,13 @@ for entry in entries:
                   "", label, flags=re.IGNORECASE)
     if live and re.fullmatch(r"nexus-live-result(?:\.txt)?", name, re.IGNORECASE):
         shutil.copyfile(path, target.parent/"nexus-live-result.txt")
+        continue
+    if sys.argv[3] != "0" and path.suffix.lower() in {".ips", ".crash"}:
+        with path.open("rb") as stream:
+            if b"ModScreensHost" in stream.read(16384):
+                folder = target.parent / "fixture-crashes"
+                folder.mkdir(exist_ok=True)
+                shutil.copyfile(path, folder / path.name)
         continue
     if path.suffix.lower() not in {".png",".jpeg",".jpg"}:
         continue

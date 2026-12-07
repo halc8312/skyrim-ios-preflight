@@ -1047,6 +1047,15 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 #endif
 
 #ifdef SKYRIM_TEST_RACEMENU_UI
+- (void)closeRaceMenuFixtureNormally {
+    [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
+    NSPredicate *background = [NSPredicate predicateWithFormat:@"state IN %@",
+        @[@(XCUIApplicationStateRunningBackground), @(XCUIApplicationStateRunningBackgroundSuspended)]];
+    XCTNSPredicateExpectation *moved = [[XCTNSPredicateExpectation alloc] initWithPredicate:background object:self.app];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[moved] timeout:12], XCTWaiterResultCompleted);
+    [self.app terminate];
+}
+
 - (void)testRaceMenuPackagedPresets {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-InspectBundledECE"];
     [self.app launch];
@@ -1061,7 +1070,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self capture:@"racemenu-relative-presets"];
     [self goBackFrom:@"Face 1"];
     [self openHubFeatures:@"MOD features" fromHub:@"MOD"];
-    [self.app terminate];
+    [self closeRaceMenuFixtureNormally];
     self.app.launchArguments = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US", @"-InspectRaceMenuRequest"];
     [self.app launch];
     // The host validates the persisted request through the real startup reader.
@@ -1074,14 +1083,14 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
             [self openHub];
             [self setMod:@"Face 1" enabled:YES];
         }
-        [self.app terminate];
+        [self closeRaceMenuFixtureNormally];
         self.app.launchArguments = [restartArgs arrayByAddingObject:stage];
         [self.app launch];
         XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:12]);
     }
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
     for (NSNumber *trial in @[@1, @2]) {
-        [self.app terminate];
+        [self closeRaceMenuFixtureNormally];
         NSArray *args = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US", @"-InspectBundledECE", @"-InspectRaceMenuStock"];
         self.app.launchArguments = trial.intValue == 2 ? [args arrayByAddingObject:@"-RaceMenuMale"] : args;
         [self.app launch];
