@@ -14,6 +14,7 @@ INPUTS = (
     'source-lock.json', 'ios/dependencies/build-dependencies.sh',
     'ios/dependencies/patch_spirv_cross.py', 'ios/dependencies/patch_moltenvk.py',
     'ios/dependencies/prepare_dxvk.py', 'ios/dependencies/patch_mvk_hot_cache.py',
+    'ios/dependencies/sampler_commands.py',
     'ios/dependencies/mvk_hot_cache.cpp.in', 'ios/dependencies/patch_mvk_module_cold.py',
     'ios/dependencies/patch_mvk_compressed_copy.py', 'ios/dependencies/verify_lifecycle_baseline.py',
     'ios/dependencies/patch_mvk_library.py', 'ios/dependencies/patch_mvk_compile_timing.py',
@@ -29,6 +30,7 @@ INPUTS = (
     'ios/runtime-port/runtime_audio_lock.c.in', 'ios/runtime-port/runtime_com_lock.cpp.in',
     'ios/runtime-port/lock_metrics.h', 'ios/runtime-port/lock_metrics.c',
     'ios/runtime-port/water_probe.h', 'ios/runtime-port/water_probe.cpp',
+    'experiments/d3d9-present-grade/prepare.py', 'experiments/d3d9-present-grade/warm_grade.glsl',
 )
 OBSERVATION_INPUTS = frozenset((
     'ios/runtime-port/performance_metrics.h',

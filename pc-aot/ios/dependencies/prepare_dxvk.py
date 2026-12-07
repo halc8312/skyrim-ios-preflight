@@ -935,6 +935,11 @@ def adapt_draw_streams(name: str, text: str) -> str:
 
 
 def adapt(name: str, text: str) -> str:
+    if name.endswith(('d3d9_device.h', 'd3d9_device.cpp')):
+        import sys
+        sys.path.insert(0, str(Path(__file__).parent))
+        from sampler_commands import adapt as adapt_samplers
+        text = adapt_samplers(name, text, once)
     if name.endswith('dxvk_renderpass.h'):
         return once(text, '  struct DxvkRenderPassOps {', '''  struct DxvkRenderPassOps {
     // Only set on a standalone, single-view clear/discard pass with no draws.
@@ -994,6 +999,25 @@ def adapt(name: str, text: str) -> str:
             args[index] = GetArg(args[index]);
         }''')
     if name.endswith('d3d9_device.cpp'):
+        # A clean hardware constant set already contains the normalized state.
+        # Identical raw inputs can bypass the write and the next UBO rename.
+        # Software vertex processing also copies bools in that upload.
+        text = once(text, '      m_consts[ProgramType].dirty |= StartRegister < maxCount;', '''      auto& dirty = m_consts[ProgramType].dirty;
+      if (!dirty && StartRegister < maxCount) {
+        if (ProgramType != DxsoProgramTypes::VertexShader || !CanSWVP()) {
+          auto registers = [StartRegister](const auto& set) {
+            if constexpr (ConstantType == D3D9ConstantType::Float)
+              return &set.fConsts[StartRegister];
+            else
+              return &set.iConsts[StartRegister];
+          };
+          const auto* stored = ProgramType == DxsoProgramTypes::VertexShader
+            ? registers(m_state.vsConsts) : registers(m_state.psConsts);
+          if (std::memcmp(stored, pConstantData, Count * sizeof(*stored)) == 0)
+            return D3D_OK;
+        }
+        dirty = true;
+      }''')
         start = text.index('      // Used args for a given operation.')
         stop = text.index('      D3D9FFShaderKeyFS key;', start)
         text = text[:start] + text[stop:].replace('ArgsMask(', 'd3d9TextureOpArgMask(')
