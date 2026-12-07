@@ -287,6 +287,157 @@ void frameOutputChecks(IDirect3DDevice9* d, const std::string& root, unsigned& c
     unlink(post.c_str());
 }
 
+// Four authored RGBA texels, with different alpha values and distinct red and blue.
+const unsigned char palettePng[] = {
+    0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0x00,0x00,0x0d,0x49,0x48,0x44,0x52,
+    0x00,0x00,0x00,0x02,0x00,0x00,0x00,0x02,0x08,0x06,0x00,0x00,0x00,0x72,0xb6,0x0d,
+    0x24,0x00,0x00,0x00,0x1a,0x49,0x44,0x41,0x54,0x78,0x9c,0x63,0xe0,0x97,0xb7,0xaf,
+    0x3f,0xa0,0xd8,0x94,0xc0,0xf0,0x2f,0x40,0x43,0x50,0xe2,0x8e,0xe7,0x6b,0x00,0x32,
+    0x1c,0x06,0x5f,0x89,0x5b,0x98,0x98,0x00,0x00,0x00,0x00,0x49,0x45,0x4e,0x44,0xae,
+    0x42,0x60,0x82};
+constexpr DWORD paletteColors[] = {0x7f0f1f3f, 0x60c02182, 0x11fe5028, 0xeb18dc49};
+
+std::string paletteEffect(const std::string& path, bool mip = false) {
+    return "texture2D Palette < string ResourceName = \"" + path + "\"; >;\n"
+           "sampler2D S = sampler_state { Texture=<Palette>; MinFilter=Point; MagFilter=Point; MipFilter=Point; };\n"
+           "float4 PS(float2 uv:TEXCOORD0):COLOR { return " +
+           (mip ? "tex2Dlod(S, float4(uv,0,1))" : "tex2D(S,uv)") + "; }\n"
+           "technique T { pass P { PixelShader=compile ps_3_0 PS(); } }\n";
+}
+
+std::string twoMipDds() {
+    // 2x2 BGRA, padded first-level pitch of 12, and a tightly packed second level.
+    std::string file(128 + 24 + 4, '\0');
+    file.replace(0, 4, "DDS ");
+    auto put = [&](size_t off, uint32_t v) {
+        for (unsigned i = 0; i < 4; ++i) file[off + i] = char((v >> (i * 8)) & 255);
+    };
+    put(4,124); put(8,0x2100f); put(12,2); put(16,2); put(20,12); put(28,2); put(76,32);
+    put(80,0x41); put(88,32); put(92,0xff0000); put(96,0xff00); put(100,0xff); put(104,0xff000000); put(108,0x401008);
+    for (unsigned i = 0; i < 4; ++i) put(128 + (i / 2) * 12 + (i % 2) * 4, paletteColors[i]);
+    put(152,0x5ec0ee2b);
+    return file;
+}
+
+void externalImageChecks(IDirect3DDevice9* d, const std::string& root, unsigned& checks) {
+    const auto dir = root + "/EnbSeries/", images = dir + "Images";
+    const auto main = dir + "enbeffect.fx", post = dir + "enbeffectpostpass.fx", file = images + "/Palette.PNG";
+    expect(!mkdir(images.c_str(), 0700), "palette folder");
+    writeFile(root + "/enbseries.ini", "[EFFECT]\nEnableBloom=false\nEnableDepthOfField=false\nEnableEffect=true\n");
+    const std::string png(reinterpret_cast<const char*>(palettePng), sizeof palettePng);
+    writeFile(file, png);
+    writeFile(main, paletteEffect("images\\palette.png"));
+    writeFile(post, paletteEffect("Images/PALETTE.PNG"));
+    Frame f;
+    makeFrame(d, f, 32, 16);
+    EnbRuntime runtime;
+    std::string log;
+    auto load = [&]() { log.clear(); return runtime.load(d, root.c_str(), enb_compile_d3d9, log); };
+    auto checkPalette = [&]() {
+        TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
+        check(d, f, [](DWORD src, int* want) {
+            unsigned q = 0;
+            while (q < 4 && quadrantColors[q] != src) ++q;
+            expect(q < 4, "source quadrant");
+            for (int c = 0; c < 4; ++c) want[c] = channel(paletteColors[q], c);
+        }, 0, "external image matches every RGBA texel");
+    };
+    expect(load() && runtime.effectsLoaded() == 2, "two effects bind one case-insensitive PNG");
+    checkPalette();
+    ++checks;
+    expect(!unlink(file.c_str()), "remove source after load");
+    checkPalette();
+    expect(!load() && !runtime.effectsLoaded(), "reload must not reuse deleted assets");
+    ++checks;
+
+    writeFile(post, effectA);
+    writeFile(file, png);
+    for (const auto& path : {std::string("../Images/Palette.PNG"), std::string("/Images/Palette.PNG"),
+                             std::string("C:/Images/Palette.PNG")}) {
+        writeFile(main, paletteEffect(path));
+        expect(load() && runtime.effectsLoaded() == 1 && log.find("unavailable image") != log.npos, "refuse outside path per stage");
+        TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
+        originalDestination(d, f, "working stage after a refused asset");
+    }
+    ++checks;
+    const auto alias = images + "/palette.png";
+    writeFile(alias, png);
+    writeFile(main, paletteEffect("Images/Palette.PNG"));
+    expect(load() && runtime.effectsLoaded() == 1, "ambiguous case must not choose a file");
+    expect(!unlink(alias.c_str()), "remove case alias");
+    const auto link = images + "/alias.png";
+    expect(!symlink("Palette.PNG", link.c_str()), "create asset symlink");
+    writeFile(main, paletteEffect("Images/alias.png"));
+    expect(load() && runtime.effectsLoaded() == 1, "reject a symlinked palette");
+    expect(!unlink(link.c_str()), "remove symlink");
+    ++checks;
+    const std::string longName = std::string(59, 'p') + ".png";
+    writeFile(dir + longName, png);
+    writeFile(main, paletteEffect(longName + "suffix.png"));
+    expect(load() && runtime.effectsLoaded() == 1 && log.find("invalid image path") != log.npos, "never load a truncated filename");
+    expect(!unlink((dir + longName).c_str()), "remove long name");
+    ++checks;
+    writeFile(main, paletteEffect("Images/Palette.PNG"));
+    writeFile(file, png.substr(0, 35));
+    expect(load() && runtime.effectsLoaded() == 1, "truncated raster disables only its stage");
+    ++checks;
+    writeFile(main, "texture2D Unused < string ResourceName=\"absent.png\"; >;\n" + std::string(effectA));
+    expect(load() && runtime.effectsLoaded() == 2, "unused resource does not block compiled effects");
+    TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
+    originalDestination(d, f, "unused annotation preserves frame");
+    ++checks;
+    expect(!unlink(post.c_str()), "remove independent stage");
+    const auto dds = images + "/Palette.DDS";
+    const auto contents = twoMipDds();
+    writeFile(dds, contents);
+    writeFile(main, paletteEffect("Images/palette.dds"));
+    expect(load() && runtime.effectsLoaded() == 1, "DDS binds");
+    checkPalette();
+    ++checks;
+    writeFile(main, paletteEffect("Images/palette.dds", true));
+    expect(load(), "DDS second mip sampler loads");
+    TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
+    check(d, f, [](DWORD, int* want) { for (int c = 0; c < 4; ++c) want[c] = channel(0x5ec0ee2b, c); }, 0, "DDS mip 1");
+    writeFile(dds, contents.substr(0, contents.size()-1));
+    expect(!load(), "incomplete last DDS level is refused before draw");
+    ++checks;
+    const auto include = dir + "Actual.fxh";
+    writeFile(include, effectA);
+    writeFile(main, "#include \"actual.fxh\"\n");
+    expect(load() && runtime.effectsLoaded() == 1, "include-only root supplies its technique");
+    TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
+    originalDestination(d, f, "effect from include renders");
+    ++checks;
+    writeFile(include, "sampler2D D = sampler_state { Texture=<TextureDepth>; };\n"
+                       "float4 PS(float2 uv:TEXCOORD0):COLOR {return tex2D(D,uv);}\n"
+                       "technique T {pass P {PixelShader=compile ps_3_0 PS();}}\n");
+    expect(load(), "depth requirement inside include loads");
+    const auto skipped = runtime.run(d, f.scene.get(), f.output.get(), 3);
+    expect(skipped.status == D3D_OK && !skipped.produced && !runtime.lastPlan().count, "include depth participates in the plan");
+    ++checks;
+    writeFile(main, "sampler2D Pal = sampler_state { Texture=<Palette>; };\n"
+                    "struct V { float4 pos:POSITION; float4 tint:COLOR0; };\n"
+                    "V VS(float3 p:POSITION,float2 uv:TEXCOORD0) { V v; v.pos=float4(p,1); v.tint=tex2Dlod(Pal,float4(uv,0,0)); return v;}\n"
+                    "float4 PS(float4 c:COLOR0):COLOR {return c;}\n"
+                    "technique T {pass P {VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 PS();}}\n");
+    expect(!load() && log.find("vertex texture sampling") != log.npos, "never sample a game-owned vertex texture");
+    ++checks;
+    writeFile(main, "float4 Timer; float EInteriorFactor; float4 ScreenSize;\n"
+                    "float4 PS():COLOR {return float4(Timer.y*0.25,EInteriorFactor,ScreenSize.y*8,1);}\n"
+                    "technique T {pass P {PixelShader=compile ps_3_0 PS();}}\n");
+    expect(load(), "compiled frame constants load");
+    for (int interior = 0; interior <= 1; ++interior) {
+        runtime.setGameState({12.0f, interior, float(1 + 2 * interior), 0, 0, 85.0f});
+        TRY_FRAME(runtime.run(d, f.scene.get(), f.output.get(), 3));
+        check(d, f, [interior](DWORD, int* want) {
+            want[0] = 255; want[1] = interior ? 191 : 64; want[2] = 255 * interior; want[3] = 64;
+        }, 0, "live frame constants and width fallback");
+    }
+    ++checks;
+    expect(!unlink(include.c_str()), "remove authored include");
+    expect(!unlink(file.c_str()) && !unlink(dds.c_str()) && !rmdir(images.c_str()), "clean up authored image assets");
+}
+
 // A whole preset on disk: an ini with UI values, an include, a bloom stage that makes TextureBloom,
 // a main effect that adds it, and a depth-of-field effect that only runs with a depth image.
 void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
@@ -375,6 +526,7 @@ void presetChecks(IDirect3DDevice9* d, unsigned& checks) {
     expect(missing.load(d, root.c_str(), enb_compile_d3d9, log) && log.find("include not found: absent.fxh") != std::string::npos, "missing include reported");
     ++checks;
     frameOutputChecks(d, root, checks);
+    externalImageChecks(d, root, checks);
     unlink((root + "/EnbSeries/enbbloom.fx").c_str());
     unlink((root + "/EnbSeries/enbeffect.fx").c_str());
     unlink((root + "/EnbSeries/enbdepthoffield.fx").c_str());

@@ -46,7 +46,8 @@ bool parseTable(const std::vector<DWORD>& code, std::vector<Constant>& out) {
                     if (!std::memchr(text, 0, room)) return false;
                     Constant constant{text, u16(o + 4), u16(o + 6), u16(o + 8), {}};
                     const DWORD defaults = u32(o + 16);   // D3DXSHADER_CONSTANTINFO::DefaultValue
-                    if (constant.set == 2 && defaults && constant.count && constant.count <= 64 && defaults + constant.count * 16 <= bytes) {
+                    if (constant.set == 2 && defaults && constant.count && constant.count <= 64 && defaults <= bytes &&
+                        constant.count * 16 <= bytes - defaults) {
                         constant.defaults.resize(constant.count * 4);
                         std::memcpy(constant.defaults.data(), base + defaults, constant.count * 16);
                     }
@@ -144,6 +145,7 @@ struct EnbEffectExec::Impl {
     EnbLowered lowered{};
     std::vector<std::vector<PassObjects>> techniques;
     std::map<std::string, std::vector<float>> constants;
+    std::vector<float> paddedConstant;
     std::map<std::string, IDirect3DBaseTexture9*> images;
     Ref<IDirect3DTexture9> scratch[2];
     D3DSURFACE_DESC scratchDesc[2]{};
@@ -212,21 +214,34 @@ struct EnbEffectExec::Impl {
         return quad->Unlock();
     }
 
-    void applyConstants(IDirect3DDevice9* d, const Shader& s) {
+    HRESULT applyConstants(IDirect3DDevice9* d, const Shader& s) {
         auto apply = [&](const std::vector<Constant>& list, bool pixel) {
             for (const Constant& c : list) {
                 if (c.set != 2) continue; // float4 registers only
                 auto it = constants.find(c.name);
-                std::vector<float> data(std::max(1u, c.count) * 4, 0.0f);
-                if (it != constants.end()) std::copy_n(it->second.begin(), std::min<size_t>(it->second.size(), data.size()), data.begin());
-                else if (!c.defaults.empty()) data = c.defaults;      // the HLSL initializer
-                else continue;
-                if (pixel) d->SetPixelShaderConstantF(c.reg, data.data(), std::max(1u, c.count));
-                else d->SetVertexShaderConstantF(c.reg, data.data(), std::max(1u, c.count));
+                if (it == constants.end() && c.defaults.empty()) continue;
+                const auto& values = it == constants.end() ? c.defaults : it->second;
+                const unsigned registers = std::max(1u, c.count);
+                const float* data = values.data();
+                if (values.size() < registers * 4u) {
+                    paddedConstant.assign(registers * 4u, 0.0f);
+                    std::copy(values.begin(), values.end(), paddedConstant.begin());
+                    data = paddedConstant.data();
+                }
+                const HRESULT result = pixel ? d->SetPixelShaderConstantF(c.reg, data, registers) :
+                                               d->SetVertexShaderConstantF(c.reg, data, registers);
+                if (FAILED(result)) return result;
             }
+            return HRESULT(D3D_OK);
         };
-        apply(s.ps_constants, true);
-        apply(s.vs_constants, false);
+        const HRESULT result = apply(s.ps_constants, true);
+        return FAILED(result) ? result : apply(s.vs_constants, false);
+    }
+
+    const EnbSamplerBinding* samplerBinding(const std::string& name) const {
+        for (unsigned i = 0; i < lowered.sampler_count; ++i)
+            if (name == lowered.samplers[i].name) return &lowered.samplers[i];
+        return nullptr;
     }
 
     HRESULT bindSamplers(IDirect3DDevice9* d, const Shader& s, IDirect3DBaseTexture9* color) {
@@ -234,9 +249,8 @@ struct EnbEffectExec::Impl {
             if (c.set != 3) continue;
             std::string image = c.name;
             DWORD minF = D3DTEXF_LINEAR, magF = D3DTEXF_LINEAR, mipF = D3DTEXF_NONE, u = D3DTADDRESS_CLAMP, v = D3DTADDRESS_CLAMP;
-            for (unsigned i = 0; i < lowered.sampler_count; ++i) {
-                const EnbSamplerBinding& b = lowered.samplers[i];
-                if (c.name != b.name) continue;
+            if (const auto* binding = samplerBinding(c.name)) {
+                const auto& b = *binding;
                 if (b.texture[0]) image = b.texture;
                 if (b.min_filter[0]) minF = filterOf(b.min_filter, minF);
                 if (b.mag_filter[0]) magF = filterOf(b.mag_filter, magF);
@@ -282,7 +296,7 @@ struct EnbEffectExec::Impl {
             if (FAILED(r = d->SetVertexShader(nullptr)) || FAILED(r = d->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1))) return r;
         }
         if (FAILED(r = d->SetPixelShader(pass.shader.ps.get()))) return r;
-        applyConstants(d, pass.shader);
+        if (FAILED(r = applyConstants(d, pass.shader))) return r;
         if (FAILED(r = bindSamplers(d, pass.shader, color))) return r;
         ++draws;
         if (pass.shader.vs.get()) return d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
@@ -326,6 +340,13 @@ bool EnbEffectExec::load(IDirect3DDevice9* device, const EnbLowered& lowered, co
                     log += std::string(program.vs_entry) + ": the vertex shader or its constant table was rejected\n";
                     return false;
                 }
+                // This path owns pixel sampler state. A vertex fetch would otherwise
+                // consume whichever vertex texture happens to belong to the game.
+                if (std::any_of(pass.shader.vs_constants.begin(), pass.shader.vs_constants.end(),
+                                [](const Constant& c) { return c.set == 3; })) {
+                    log += std::string(program.vs_entry) + ": vertex texture sampling is unavailable\n";
+                    return false;
+                }
             }
             built.back().push_back(std::move(pass));
         }
@@ -354,6 +375,28 @@ void EnbEffectExec::setImage(const std::string& name, IDirect3DBaseTexture9* tex
 
 unsigned EnbEffectExec::techniqueCount() const { return unsigned(impl_->techniques.size()); }
 unsigned EnbEffectExec::passCount(unsigned t) const { return t < impl_->techniques.size() ? unsigned(impl_->techniques[t].size()) : 0; }
+bool EnbEffectExec::samplesImage(unsigned technique, const char* name) const {
+    if (!name || technique >= impl_->techniques.size()) return false;
+    for (const auto& pass : impl_->techniques[technique]) {
+        for (const auto& c : pass.shader.ps_constants) {
+            if (c.set != 3) continue;
+            const auto* binding = impl_->samplerBinding(c.name);
+            const char* image = binding && binding->texture[0] ? binding->texture : c.name.c_str();
+            if (!std::strcmp(image, name)) return true;
+        }
+    }
+    return false;
+}
+bool EnbEffectExec::usesFloatConstant(unsigned technique, const char* name) const {
+    if (!name || technique >= impl_->techniques.size()) return false;
+    const auto matches = [name](const Constant& c) { return c.set == 2 && c.name == name; };
+    for (const auto& pass : impl_->techniques[technique]) {
+        const auto& s = pass.shader;
+        if (std::any_of(s.ps_constants.begin(), s.ps_constants.end(), matches) ||
+            std::any_of(s.vs_constants.begin(), s.vs_constants.end(), matches)) return true;
+    }
+    return false;
+}
 bool EnbEffectExec::targetsOutput(unsigned technique) const {
     const unsigned count = passCount(technique);
     return count && !impl_->lowered.techniques[technique].passes[count - 1].render_target[0];

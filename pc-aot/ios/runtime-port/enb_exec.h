@@ -51,6 +51,8 @@ class EnbEffectExec {
     void setImage(const std::string& name, IDirect3DBaseTexture9* texture);
     unsigned techniqueCount() const;
     unsigned passCount(unsigned technique) const;
+    bool samplesImage(unsigned technique, const char* name) const;
+    bool usesFloatConstant(unsigned technique, const char* name) const;
     // Whether this technique can draw to the requested destination.
     bool targetsOutput(unsigned technique) const;
     // Draw from a separate sampleable scene copy into an A8R8G8B8 / X8R8G8B8 render target.

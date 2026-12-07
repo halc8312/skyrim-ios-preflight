@@ -51,7 +51,7 @@ int enb_value_parse(const char *text, float out[4]) {
 }
 
 typedef struct { const char *p, *end; } Cursor;
-typedef struct { char text[ENB_FX_NAME]; int kind; } Token; /* 0 ident/number, 1 string, 2 punctuation, -1 end */
+typedef struct { char text[ENB_FX_NAME]; int kind, invalid_string; } Token; /* 0 ident/number, 1 string, 2 punctuation, -1 end */
 
 /* Skips whitespace and comments. */
 static void skip_space(Cursor *c) {
@@ -69,7 +69,7 @@ static void skip_space(Cursor *c) {
 }
 
 static Token next(Cursor *c) {
-    Token t = {"", -1};
+    Token t = {"", -1, 0};
     skip_space(c);
     if (c->p >= c->end) return t;
     const char ch = *c->p;
@@ -84,8 +84,13 @@ static Token next(Cursor *c) {
     } else if (ch == '"') {
         size_t n = 0;
         ++c->p;
-        while (c->p < c->end && *c->p != '"' && *c->p != '\n') { if (n + 1 < sizeof t.text) t.text[n++] = *c->p; ++c->p; }
+        while (c->p < c->end && *c->p != '"' && *c->p != '\n') {
+            if (n + 1 < sizeof t.text && *c->p) t.text[n++] = *c->p;
+            else t.invalid_string = 1;
+            ++c->p;
+        }
         if (c->p < c->end && *c->p == '"') ++c->p;
+        else t.invalid_string = 1;
         t.text[n] = 0;
         t.kind = 1;
     } else {
@@ -125,7 +130,7 @@ static void skip_block(Cursor *c, EnbFx *fx) { /* after the opening brace; funct
     }
 }
 
-typedef struct { char name[ENB_FX_NAME], type[ENB_FX_NAME], text[ENB_FX_NAME]; int has_text; float number; int has_number; } Annotation;
+typedef struct { char name[ENB_FX_NAME], type[ENB_FX_NAME], text[ENB_FX_NAME]; int has_text, invalid_text; float number; int has_number; } Annotation;
 
 /* After '<': read "type Name = value;" entries up to '>'. */
 static void read_annotations(Cursor *c, Annotation *list, unsigned *count, unsigned capacity) {
@@ -145,7 +150,11 @@ static void read_annotations(Cursor *c, Annotation *list, unsigned *count, unsig
             *a = (Annotation){0};
             snprintf(a->name, sizeof a->name, "%s", name.text);
             snprintf(a->type, sizeof a->type, "%s", type.text);
-            if (value.kind == 1) { snprintf(a->text, sizeof a->text, "%s", value.text); a->has_text = 1; }
+            if (value.kind == 1) {
+                snprintf(a->text, sizeof a->text, "%s", value.text);
+                a->has_text = 1;
+                a->invalid_text = value.invalid_string;
+            }
             else { char *end; a->number = sign * (float)strtod(value.text, &end); a->has_number = end != value.text; }
         }
         Token semi = next(c);
@@ -478,8 +487,10 @@ int enb_fx_lower(const char *text, size_t length, EnbLowered *out) {
                     unsigned n;
                     read_annotations(&a, notes, &n, 12);
                     for (unsigned k = 0; k < n; ++k)
-                        if (notes[k].has_text && !strcasecmp(notes[k].name, "ResourceName"))
+                        if (notes[k].has_text && !strcasecmp(notes[k].name, "ResourceName")) {
                             copy_name(out->texture_resources[out->texture_count], ENB_FX_NAME, notes[k].text);
+                            out->invalid_resource_name[out->texture_count] = notes[k].invalid_text;
+                        }
                 }
                 ++out->texture_count;
             }

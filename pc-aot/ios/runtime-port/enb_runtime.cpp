@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "enb_runtime.h"
+#include "enb_image.h"
 
 extern "C" {
 #include "mod_plugins.h"
@@ -13,6 +14,21 @@ extern "C" {
 #include <unistd.h>
 
 namespace {
+constexpr const char* auxiliaryNames[] = {"TextureAdaptation", "TextureBloom", "TextureLens"};
+struct FrameUniform {
+    const char* name;
+    unsigned count;
+    const float* (*values)(const EnbVars&);
+};
+constexpr FrameUniform frameUniforms[] = {
+    {"Timer", 4, [](const EnbVars& v) { return v.timer; }},
+    {"ScreenSize", 4, [](const EnbVars& v) { return v.screen_size; }},
+    {"TimeOfDay1", 4, [](const EnbVars& v) { return v.tod1; }},
+    {"TimeOfDay2", 4, [](const EnbVars& v) { return v.tod2; }},
+    {"ENightDayFactor", 1, [](const EnbVars& v) { return &v.night_day; }},
+    {"EInteriorFactor", 1, [](const EnbVars& v) { return &v.interior; }},
+    {"FieldOfView", 1, [](const EnbVars& v) { return &v.field_of_view; }},
+};
 bool readFile(const std::string& path, std::string& out) {
     const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return false;
@@ -77,12 +93,14 @@ struct EnbRuntime::Impl {
     EnbPreset preset{};
     struct Stage {
         std::unique_ptr<EnbEffectExec> exec;
-        std::vector<EnbFxUniform> uniforms;
+        unsigned auxiliaryInputs = 0;
+        std::vector<const FrameUniform*> frameInputs;
+        bool usesOriginal = false, usesDepth = false;
         bool loaded = false;
     } stages[ENB_EFFECT_COUNT];
     Ref<IDirect3DTexture9> images[ENB_EFFECT_COUNT];   // output of adaptation, bloom and lens
     Ref<IDirect3DTexture9> neutral[3];                 // 1x1 stand-ins when a stage is not run: white adaptation, black bloom and lens
-    bool produced[3] = {false, false, false};
+    EnbPresetImages resourceImages;
     Ref<IDirect3DTexture9> chain[2];
     D3DSURFACE_DESC chainDesc{};
     IDirect3DDevice9* device = nullptr;
@@ -108,13 +126,15 @@ unsigned long long EnbRuntime::drawCount() const {
 
 void EnbRuntime::release() {
     Impl& m = *impl_;
-    for (auto& s : m.stages) { if (s.exec) s.exec->release(); s.loaded = false; }
+    for (auto& s : m.stages) s = {};
+    m.resourceImages.clear();
     for (auto& i : m.images) i.reset();
     for (auto& n : m.neutral) n.reset();
     m.chain[0].reset();
     m.chain[1].reset();
     m.device = nullptr;
     m.loaded = false;
+    depth_ = nullptr;
     plan_ = {};
 }
 
@@ -126,8 +146,8 @@ bool EnbRuntime::load(IDirect3DDevice9* device, const char* root, const EnbEffec
     char dir[4096];
     if (skyrim_plugin_child_path(root, "enbseries", dir, sizeof dir) != 1) { log += "no enbseries folder\n"; return false; }
     for (int e = 0; e < ENB_EFFECT_COUNT; ++e) {
-        const EnbEffectInfo& info = m.preset.effects[e];
-        if (!info.present || !info.enabled || !info.usable) continue;
+        EnbEffectInfo& info = m.preset.effects[e];
+        if (!info.present || !info.enabled || info.scan_status) continue;
         char path[4096];
         std::string text, source;
         std::string name = enb_effect_file(EnbEffect(e));
@@ -138,13 +158,19 @@ bool EnbRuntime::load(IDirect3DDevice9* device, const char* root, const EnbEffec
         }
         std::unique_ptr<EnbFx> scan(new EnbFx);
         EnbLowered lowered;
-        if (enb_fx_scan(source.data(), source.size(), scan.get()) || enb_fx_lower(source.data(), source.size(), &lowered)) {
+        // A root .fx may consist entirely of includes. Decide what can run only
+        // after expanding them and reject classifications the lowerer cannot honor.
+        if (enb_fx_scan(source.data(), source.size(), scan.get()) || !scan->technique_count ||
+            std::any_of(scan->issues, scan->issues + scan->issue_count, [](const EnbFxIssue& issue) {
+                return issue.kind == ENB_FX_ISSUE_SM4_SYNTAX || issue.kind == ENB_FX_ISSUE_LIMIT;
+            }) || enb_fx_lower(source.data(), source.size(), &lowered)) {
             log += name + ": cannot be parsed\n";
             continue;
         }
         auto exec = std::make_unique<EnbEffectExec>();
         std::string effectLog;
-        const bool ok = exec->load(device, lowered, compile, effectLog);
+        const bool ok = exec->load(device, lowered, compile, effectLog) &&
+                        enb_bind_images(device, dir, lowered, *exec, m.resourceImages, effectLog);
         enb_lowered_free(&lowered);
         if (!ok) { log += name + ": switched off: " + effectLog; continue; }
         if (!exec->targetsOutput(0)) log += name + ": first technique writes no stage output\n";
@@ -157,7 +183,17 @@ bool EnbRuntime::load(IDirect3DDevice9* device, const char* root, const EnbEffec
             const int n = value ? enb_value_parse(value, v) : 0;
             if (n) exec->setConstant(uniform.name, v, unsigned(n));
         }
-        m.stages[e].uniforms.assign(scan->uniforms, scan->uniforms + scan->uniform_count);
+        info.usable = 1;
+        info.uses = scan->uses;
+        info.technique_count = scan->technique_count;
+        info.pass_count = 0;
+        for (unsigned t = 0; t < scan->technique_count; ++t) info.pass_count += scan->techniques[t].pass_count;
+        for (unsigned image = 0; image <= ENB_EFFECT_LENS; ++image)
+            if (exec->samplesImage(0, auxiliaryNames[image])) m.stages[e].auxiliaryInputs |= 1u << image;
+        for (const auto& uniform : frameUniforms)
+            if (exec->usesFloatConstant(0, uniform.name)) m.stages[e].frameInputs.push_back(&uniform);
+        m.stages[e].usesOriginal = exec->samplesImage(0, "TextureOriginal");
+        m.stages[e].usesDepth = exec->samplesImage(0, "TextureDepth");
         m.stages[e].exec = std::move(exec);
         m.stages[e].loaded = true;
     }
@@ -182,70 +218,56 @@ EnbRenderResult EnbRuntime::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, I
     for (int e = 0; e < ENB_EFFECT_COUNT; ++e) {
         const auto& stage = m.stages[e];
         if (!stage.loaded || !stage.exec->targetsOutput(0)) view.effects[e].enabled = 0;
+        else view.effects[e].pass_count = stage.exec->passCount(0);
     }
     enb_plan_build(&view, quality, depth_ != nullptr, &plan);
     plan_ = plan;
     if (!plan.count) return {D3D_OK, false};
 
     EnbVars vars;
-    enb_vars_compute(&state_, &vars);
-    EnbGameState state = state_;
-    if (!state.width) { state.width = target.Width; state.height = target.Height; }
-    enb_vars_compute(&state, &vars);
-    for (int e = 0; e < ENB_EFFECT_COUNT; ++e) {
-        EnbEffectExec* exec = m.stages[e].exec.get();
-        if (!exec || !m.stages[e].loaded) continue;
-        exec->setConstant("Timer", vars.timer, 4);
-        exec->setConstant("ScreenSize", vars.screen_size, 4);
-        exec->setConstant("TimeOfDay1", vars.tod1, 4);
-        exec->setConstant("TimeOfDay2", vars.tod2, 4);
-        const float nd[4] = {vars.night_day, 0, 0, 0}, in[4] = {vars.interior, 0, 0, 0}, fov[4] = {vars.field_of_view, 0, 0, 0};
-        exec->setConstant("ENightDayFactor", nd, 1);
-        exec->setConstant("EInteriorFactor", in, 1);
-        exec->setConstant("FieldOfView", fov, 1);
-        exec->setImage("TextureOriginal", scene);
-        exec->setImage("TextureDepth", depth_);
-    }
-    // Stages that do not run this frame leave neutral images, so the effects that sample them still work.
-    for (int image = 0; image <= ENB_EFFECT_LENS; ++image) {
-        m.produced[image] = false;
-        if (!m.neutral[image].get()) {
-            Ref<IDirect3DTexture9> texture;
-            Ref<IDirect3DSurface9> surface;
-            if (FAILED(r = d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, target.Format, D3DPOOL_DEFAULT, texture.put(), nullptr)) ||
-                FAILED(r = texture.get()->GetSurfaceLevel(0, surface.put())) ||
-                FAILED(r = d->ColorFill(surface.get(), nullptr, image == ENB_EFFECT_ADAPTATION ? 0xffffffff : 0xff000000)))
-                return {r, false};
-            m.neutral[image] = std::move(texture);
-        }
-    }
-    auto bindImages = [&]() {
-        static const char* const names[] = {"TextureAdaptation", "TextureBloom", "TextureLens"};
-        for (int e = 0; e < ENB_EFFECT_COUNT; ++e) {
-            EnbEffectExec* exec = m.stages[e].exec.get();
-            if (!exec || !m.stages[e].loaded) continue;
-            for (int image = 0; image <= ENB_EFFECT_LENS; ++image)
-                exec->setImage(names[image], m.produced[image] && m.images[image].get() ? static_cast<IDirect3DBaseTexture9*>(m.images[image].get())
-                                                                                    : static_cast<IDirect3DBaseTexture9*>(m.neutral[image].get()));
-        }
-    };
-    bindImages();   // a stage's image is real only after its pass ran; until then effects see the stand-in
-
+    bool haveVars = false;
     // Frame-sized chain textures for effects that follow one another.
     unsigned chainStages = 0;
     for (unsigned i = 0; i < plan.count; ++i) if (plan.steps[i].effect >= ENB_EFFECT_PREPASS) ++chainStages;
-    if (chainStages > 1 && (!m.chain[0].get() || !m.chain[1].get() ||
-                            m.chainDesc.Width != target.Width || m.chainDesc.Height != target.Height ||
-                            m.chainDesc.Format != target.Format)) {
-        for (auto& c : m.chain) if (FAILED(r = d->CreateTexture(target.Width, target.Height, 1, D3DUSAGE_RENDERTARGET, target.Format,
-                                                                D3DPOOL_DEFAULT, c.put(), nullptr))) return {r, false};
+    if (m.chainDesc.Width != target.Width || m.chainDesc.Height != target.Height || m.chainDesc.Format != target.Format) {
+        if (m.chainDesc.Format != target.Format)
+            for (auto& n : m.neutral) n.reset();
+        for (auto& c : m.chain) c.reset();
         m.chainDesc = target;
     }
+    for (unsigned n = 0; n < 2 && n + 1 < chainStages; ++n)
+        if (!m.chain[n].get() && FAILED(r = d->CreateTexture(target.Width, target.Height, 1, D3DUSAGE_RENDERTARGET, target.Format,
+                                                             D3DPOOL_DEFAULT, m.chain[n].put(), nullptr))) return {r, false};
     IDirect3DTexture9* current = scene;
     unsigned chainIndex = 0, chainDone = 0;
+    bool produced[3] = {};
     for (unsigned i = 0; i < plan.count; ++i) {
         const EnbPlanStep& step = plan.steps[i];
-        EnbEffectExec* exec = m.stages[step.effect].exec.get();
+        const Impl::Stage& stage = m.stages[step.effect];
+        EnbEffectExec* exec = stage.exec.get();
+        if (!stage.frameInputs.empty() && !haveVars) {
+            EnbGameState state = state_;
+            if (!state.width) { state.width = target.Width; state.height = target.Height; }
+            enb_vars_compute(&state, &vars);
+            haveVars = true;
+        }
+        for (const auto* uniform : stage.frameInputs)
+            exec->setConstant(uniform->name, uniform->values(vars), uniform->count);
+        if (stage.usesOriginal) exec->setImage("TextureOriginal", scene);
+        if (stage.usesDepth) exec->setImage("TextureDepth", depth_);
+        for (unsigned image = 0; image <= ENB_EFFECT_LENS; ++image) {
+            if (!(stage.auxiliaryInputs & (1u << image))) continue;
+            if (!produced[image] && !m.neutral[image].get()) {
+                Ref<IDirect3DTexture9> neutral;
+                Ref<IDirect3DSurface9> fill;
+                if (FAILED(r = d->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, target.Format, D3DPOOL_DEFAULT, neutral.put(), nullptr)) ||
+                    FAILED(r = neutral.get()->GetSurfaceLevel(0, fill.put())) ||
+                    FAILED(r = d->ColorFill(fill.get(), nullptr, image == ENB_EFFECT_ADAPTATION ? 0xffffffff : 0xff000000)))
+                    return {r, false};
+                m.neutral[image] = std::move(neutral);
+            }
+            exec->setImage(auxiliaryNames[image], produced[image] ? m.images[image].get() : m.neutral[image].get());
+        }
         EnbEffectExec::Options options;
         options.scaleDiv = 1;
         Ref<IDirect3DSurface9> surface;
@@ -261,8 +283,7 @@ EnbRenderResult EnbRuntime::run(IDirect3DDevice9* d, IDirect3DTexture9* scene, I
             const EnbRenderResult result = exec->run(d, current, surface.get(), options);
             if (FAILED(result.status)) return result;
             if (!result.produced) return {D3DERR_NOTAVAILABLE, false};
-            m.produced[step.effect] = true;
-            bindImages();
+            produced[step.effect] = true;
             continue;
         }
         const bool last = chainDone + 1 == chainStages;

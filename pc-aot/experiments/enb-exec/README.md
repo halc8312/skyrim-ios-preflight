@@ -22,11 +22,17 @@ chain, one broken effect switched off and named while the rest runs, and a missi
 The result carries both the API status and an explicit `produced` flag. The flag is set after a successful draw to the
 requested destination, scene completion and state restoration. A terminal pass targeting only a private named texture
 does not count as frame output. The preset planner excludes those techniques from the chain, and a named-only
-auxiliary effect leaves its neutral input in use. Preset loading reports the reason when the first technique has no stage output. The 24 checks cover disabled effects, empty
+auxiliary effect leaves its neutral input in use. Preset loading reports the reason when the first technique has no stage output. The pixel checks cover disabled effects, empty
 plans when depth is unavailable, auxiliary-only work, terminal named targets, and a failure after an earlier chain draw.
 The no-output cases compare the destination against a sentinel. A future presenter should leave the original frame
 unchanged unless `produced` is true, and initialize its separate destination for shaders that discard fragments.
 Arbitrary shaders that leave portions of intermediate targets unwritten still require separate coverage and initialization checks.
+
+The preset loader uploads external 2D PNG and DDS images once, shares matching paths across effects, and retains the
+original channel values and DDS mip levels. The GPU fixture exercises exact RGBA values, padded DDS rows, explicit
+mip selection, missing or ambiguous names, unused resources, reloads, and effects declared through includes.
+Active vertex texture samplers are reported as unsupported. File-backed samples have a 16 MiB source limit, a maximum
+dimension of 4,096 and a combined limit of 64 MiB of decoded surface data for the preset.
 
 This is the pixel arithmetic and state handling on a software driver. It says nothing about Apple GPU speed, MoltenVK output
 or real presets.

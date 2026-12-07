@@ -52,7 +52,7 @@ python3 scripts/enb_report.py /path/to/preset-a /path/to/preset-b ...
 - `SM4 syntax:` が出たファイル（DX9のSM3専用なので使えない）。
 - `include: … (MISSING)` と `image resource … (MISSING)`（プリセットの欠品。大文字小文字は区別しない照合）。
 - `[EFFECT]` のスイッチ名が実物の `enbseries.ini` と合っているか（合っていないと「効果がオンのまま」になる）。
-- 画像（`enbpalette.png` など）の形式（PNGのデコードに使える部品があるか）。
+- 画像（`enbpalette.png` など）の色深度、ミップ、用途。試験済みの8ビットまでの2D PNGと対応DDSで、プリセット作者の想定する色や階調が得られるか照合する。
 
 この結果を `docs/ENB_PLAN.md` の §5 の表に反映する。
 
@@ -109,7 +109,7 @@ python3 scripts/enb_report.py /path/to/preset-a /path/to/preset-b ...
 **既知の制限**
 - `EnbEffectExec::run` は、MSAAでない `A8R8G8B8`／`X8R8G8B8` の描画ターゲットだけを出力に受け付ける。アプリでは、MSAAの解決後の画像を渡す。
 - パスの描画状態（`AlphaBlendEnable`、`ZEnable` など）は適用せず、無視した名前を `EnbLowered::ignored_states` に残す。効果が必要とする状態があれば追加する。
-- 画像ファイル（`enbpalette.png` など）の読み込みは未実装。`EnbFxImage::resource` と `EnbLowered::texture_resources` に名前だけ取れている。
+- 有効なパスがサンプルする `ResourceName` は、エフェクト実行部で同じプリセットの `enbseries/` から読み込む。8ビットまでのPNGと、固定デコーダーが対応する2D DDS（ミップを含む）をPCのDXVKで描画確認済み。実際のゲーム画面に適用できる暖色はアプリ内蔵の色調補正で、任意プリセットの実行を本編のPresentへ接続する作業は残っている。
 - `.fx` のコンパイルはゲーム開始前に済ませる設計だが、アプリ側の呼び出しは未実装。
 
 ## 7. 所有者に必要なもの
