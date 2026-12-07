@@ -4,6 +4,7 @@
  * opened for reading. Names are returned lower-case with '/' separators ("meshes/architecture/x.nif"). */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +27,17 @@ int skyrim_bsa_read(const SkyrimBsa *a, size_t i, uint8_t **out, size_t *size);
 
 /* Same contract, with a byte limit on both the stored and inflated buffers. */
 int skyrim_bsa_read_limited(const SkyrimBsa *a, size_t i, size_t limit, uint8_t **out, size_t *size);
+
+/* Read-only evidence for a Classic archive stream. Both FDs must already be
+ * held: the profile-selected archive and the file backing this exact stream.
+ * offset is its physical member start, size its expanded length after Open.
+ * Only unambiguous named entries without embedded filenames are supported.
+ * Reading uses pread and leaves the guest's file position untouched. */
+bool skyrim_bsa_matches_open_member(int profile_fd, int stream_fd, const char *canonical_member,
+                                    uint32_t offset, uint32_t size, bool compressed,
+                                    size_t metadata_limit, size_t payload_limit,
+                                    const uint8_t expected_sha256[32],
+                                    bool (*sha256)(const void *, size_t, uint8_t[32]));
 
 #ifdef __cplusplus
 }

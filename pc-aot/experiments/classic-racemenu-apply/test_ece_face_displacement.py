@@ -51,7 +51,7 @@ def pinned(root, relative, size, digest):
     return blob
 
 
-def scan(blob, n, count):
+def scan(blob, n, count, *, max_vertices=996):
     """Validate the entire ordinary FRTRI003 table before returning any keys."""
     offset = 0
 
@@ -63,7 +63,7 @@ def scan(blob, n, count):
         return blob[offset - length:offset]
 
     magic, v, faces, q, x, y, uv, flag, m, *tail = struct.unpack("<8s14I", take(64))
-    if (magic != b"FRTRI003" or v != n or not 0 < n <= 996 or m != count or not 0 < m < 176
+    if (magic != b"FRTRI003" or v != n or not 0 < n <= max_vertices or m != count or not 0 < m < 176
             or not faces or not uv or flag != 1 or any((q, x, y, *tail))):
         raise ValueError("Unsupported TRI header")
 
@@ -218,7 +218,7 @@ class FaceDisplacementTests(unittest.TestCase):
             keys.append((a, c))
         return keys
 
-    def build(self, stock):
+    def build(self, stock, *, beast_heads=False):
         cc = shutil.which(os.environ.get("CC", "cc"))
         if not cc:
             self.skipTest("Requires a C compiler")
@@ -233,6 +233,8 @@ class FaceDisplacementTests(unittest.TestCase):
         (out / "stock.c").write_text("#include <stock.inc>\n", encoding="ascii")
         exe = out / ("face.exe" if os.name == "nt" else "face")
         flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off"]
+        if beast_heads:
+            flags += ["-DECE_TEST_BEAST_HEADS"]
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
             if sys.platform.startswith("linux"):
@@ -240,7 +242,8 @@ class FaceDisplacementTests(unittest.TestCase):
         subprocess.run([cc, *flags, "-I", PORT, "-isystem", out, "-isystem", stock / "gen",
                         "-isystem", stock / "source/runtime", out / "stock.c", HERE / "test_ece_face_displacement.c",
                         HERE / "ece_nose_preview.c", "-DECE_TEST_MORPH_TRANSFER", HERE / "test_face_morph_save.c",
-                        PORT / "mod_ece_slot.c", PORT / "mod_racemenu_preset.c", "-lm", "-o", exe], check=True, timeout=90, cwd=out,
+                        PORT / "mod_ece_slot.c", PORT / "mod_racemenu_preset.c",
+                        *([PORT / "bsa_classic.c", "-lz"] if beast_heads else []), "-lm", "-o", exe], check=True, timeout=90, cwd=out,
                        env={**os.environ, "TMPDIR": temp.name})
         return exe
 
@@ -398,6 +401,101 @@ class FaceDisplacementTests(unittest.TestCase):
                         input=struct.pack("<I", 0x3ffff) + prior + payload, capture_output=True, cwd=exe.parent, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
                     self.assertGreater(int(result.stdout), 0)
+
+    def test_original_beast_heads_stock_slider_and_save(self):
+        """Run original LE functions on original beast NPC morph words and head TRI records."""
+        from test_mod_ece_profile import COMMON, EceProfileTests
+        from test_mod_ece_face_preview import HEADER
+        from test_ece_head_mesh import shape_source
+        esm = os.getenv("SKYRIM_TEST_SKYRIM_ESM")
+        owned = os.getenv("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
+        if not (esm and owned):
+            self.skipTest("Requires original master and meshes BSA, ECE 1.59 and the fixed Classic lift")
+        root, human = self.inputs()
+        beast_ini = pinned(root, COMMON / "unSupportedRaces_Slider.ini", 3991,
+                           "845d200015531e8db14e50aae401828dacafb21eddce98775969b5888b43e48d")
+        fields = {}
+        for line in beast_ini.splitlines():
+            row = [x.strip() for x in line.split(b"#")[0].split(b",")]
+            if len(row) == 5 and row[2] == b"200" and row[1].isdigit():
+                self.assertNotIn(int(row[1]), fields)
+                fields[int(row[1])] = row[3:]
+        pairs = [fields[i] for i in IDS]
+        self.assertEqual(pairs, human)
+        stock = Path(owned)
+        keys = self.addresses(stock, pairs)
+        exe = self.build(stock, beast_heads=True)
+        archive = Path(esm).with_name("Skyrim - Meshes.bsa")
+        def member(path):
+            self.assertTrue(path.endswith(b"\0"))
+            name = "meshes/" + path[:-1].decode("ascii").replace("\\", "/").lower()
+            return subprocess.check_output([exe, "--read-original-member", archive, name], timeout=20)
+        records = EceProfileTests().race_parts(esm, (b"RACE", b"HDPT", b"NPC_"))
+        inputs = {
+            (0x13740, 0): ("5e4ec5e585f20a1dd2e7810fc60b011f82aa7f43a026aa863bea8b0566ec0ba6",
+                           "12c0c01e363225d08dfe88c8b7d689550ba473f20d0442ca75d757553f2f0aeb"),
+            (0x13740, 1): ("6108c489112b09145dbf43d6d6e2ff7c94700624c07b108056a81fe5e6b0fca3",
+                           "9e22530f2ab61dd2f3c177c61b3c9dc17eace5bc8f7dbd6e10cd10d1e6b1b05e"),
+            (0x13745, 0): ("0678e4db073d0832352514c5f8554017b4c9093b2181fa29aa6274cea29587b4",
+                           "b574ec9ffeb751ac61b3a0c66b96add59b933dc26b2750ae999e508b39b1fb76"),
+            (0x13745, 1): ("6dc53dbd5fa6f3d0b11287bd21bdc7f4338acfb8d591789d68604a0bc4377e42",
+                           "1b284afac2890eac1cfbea6e87daabae610512ceb9574c3c6a6db176faaf5909"),
+        }
+        starting = {}
+        for kind, rows in records.values():
+            npc = dict(rows)
+            if kind != b"NPC_" or len(npc.get(b"NAM9", b"")) != 76 or len(npc.get(b"NAMA", b"")) != 16:
+                continue
+            race = int.from_bytes(npc[b"RNAM"], "little")
+            if race not in (0x13740, 0x13745):
+                continue
+            values = struct.unpack_from("<18f", npc[b"NAM9"])
+            if any(values) and all(-1 <= v <= 1 for v in values):
+                starting.setdefault((race, npc[b"ACBS"][0] & 1), npc[b"NAM9"] + npc[b"NAMA"])
+        self.assertEqual(len(starting), 4)
+        for (race, sex), prior in sorted(starting.items()):
+            with self.subTest(race=hex(race), sex=sex):
+                active, heads = None, []
+                for tag, data in records[race][1]:
+                    if tag in (b"MNAM", b"FNAM"):
+                        active = tag
+                    if active == (b"MNAM", b"FNAM")[sex] and tag == b"HEAD":
+                        part = records[int.from_bytes(data, "little")][1]
+                        if dict(part).get(b"PNAM") == struct.pack("<I", 1):
+                            heads.append(part)
+                head, = heads
+                model = member(dict(head)[b"MODL"])
+                tri_path, = [head[i+1][1] for i, row in enumerate(head)
+                             if row == (b"NAM0", struct.pack("<I", 2)) and head[i+1][0] == b"NAM1"]
+                tri = member(tri_path)
+                self.assertEqual((hashlib.sha256(model).hexdigest(), hashlib.sha256(tri).hexdigest()), inputs[race, sex])
+                _, n, face_count, coords, indices = shape_source(model)
+                self.assertEqual(n, 1219 if race == 0x13740 else (1356, 1342)[sex])
+                _, table = scan(tri, n, 52, max_vertices=1356)
+                tri_indices = struct.unpack_from(f"<{3 * face_count}I", tri, 64 + 12 * n)
+                def oriented(indices):
+                    triples = zip(*[iter(indices)] * 3)
+                    return sorted(min((a, b, c), (b, c, a), (c, a, b)) for a, b, c in triples)
+                self.assertEqual(oriented(indices), oriented(tri_indices))
+                signs = [[lookup(table, k) for k in pair] for pair in pairs]
+                self.assertTrue(all(entry for pair in signs for entry in pair))
+                shape = (0, n, 52, struct.pack(f"<{len(coords)}f", *coords), signs)
+                # Pass all 18 coefficients directly to the original math fixture.
+                # The app's recipient gate remains closed for these races.
+                for polarity in (-1, 1):
+                    slot = HEADER + "".join(f"{i},{polarity * (-1)**j * (j+1)/32}\n"
+                                   for j, i in enumerate(IDS)).encode()
+                    stream = self.stream(shape, slot, keys)
+                    if polarity == 1:
+                        for packed in (0, 1):
+                            output = subprocess.check_output([exe, str(packed)] + ([] if sex else ["--male"]),
+                                                             input=stream, timeout=30)
+                            counts = list(map(int, output.split()))
+                            self.assertEqual(len(counts), 37)
+                            self.assertTrue(all(0 < count <= n for count in counts))
+                    result = subprocess.check_output([exe, "1", "--loaded-face"] + ([] if sex else ["--male"]),
+                        input=struct.pack("<I", 0x3ffff) + prior + stream, timeout=30)
+                    self.assertGreater(int(result), 0)
 
     def test_owned_existing_face_full_and_sparse_round_trip(self):
         owned = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")

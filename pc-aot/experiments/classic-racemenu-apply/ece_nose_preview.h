@@ -2,7 +2,13 @@
 #pragma once
 #include "ece_nose_witness.h"
 
+/* The displacement fixture can model the four larger stock beast heads.
+ * The installed host retains its independent witness and buffer limits. */
+#ifdef ECE_TEST_BEAST_HEADS
+enum { ECE_NOSE_MAX_VERTICES = 1356 };
+#else
 enum { ECE_NOSE_MAX_VERTICES = 996 };
+#endif
 
 typedef enum {
     ECE_SIGN_UNKNOWN, ECE_SIGN_VERIFIED_ABSENT, ECE_SIGN_PRESENT
