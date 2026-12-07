@@ -197,7 +197,7 @@ def build_programs(base):
     return functions, (base / "p32.bin").read_bytes(), records
 
 
-def synthetic_pe(directory, functions, code):
+def synthetic_pe(directory, functions, code, *, iat=None):
     size = (len(code) + 511) // 512 * 512
     assert size <= 0x1000, "test code too large for the one-page synthetic section"
     image = bytearray(512 + size)
@@ -214,7 +214,7 @@ def synthetic_pe(directory, functions, code):
                      0x60000020)
     image[512:512 + len(code)] = code
     (directory / "synthetic.exe").write_bytes(image)
-    (directory / "functions.json").write_text(json.dumps({"functions": functions, "iat": {}, "jump_tables": {}}))
+    (directory / "functions.json").write_text(json.dumps({"functions": functions, "iat": iat or {}, "jump_tables": {}}))
 
 
 def build_tree(directory, patches):

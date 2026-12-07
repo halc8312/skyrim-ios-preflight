@@ -170,6 +170,41 @@ def program_table(records):
     return "\n".join(lines) + "\n"
 
 
+def nonlocal_program(directory):
+    # longjmp leaves its callee's host frame without running the generated return.
+    # The outer frame must observe all three x87 pushes after resumption.
+    functions = {
+        "outer": [
+            ["fld qword ptr [edx]", "push 0x5000", "call dword ptr [0x6000]"],
+            ["add esp, 4", "test eax, eax", "jnz @outer.4"],
+            ["inc dword ptr [edx+60]", "fld qword ptr [edx+8]", "call @inner"],
+            ["mov eax, 0xdead", "ret"],
+            ["fstp qword ptr [edx+32]", "fstp qword ptr [edx+40]", "fstp qword ptr [edx+48]", "ret"],
+        ],
+        "inner": [
+            ["fld qword ptr [edx+16]", "mov ebx, 0", "mov esi, 0", "mov edi, 0", "mov ebp, 0",
+             "push dword ptr [edx+24]", "push 0x5000", "call dword ptr [0x6004]"],
+            ["inc dword ptr [edx+56]", "ret"],
+        ],
+    }
+    assembly = T.program_text("nl", {"funcs": functions}, 32)
+    (directory / "jumps.s").write_text(".intel_syntax noprefix\n.text\n" + assembly)
+    T.run(["as", "--32", "-o", "jumps.o", "jumps.s"], cwd=directory)
+    T.run(["ld", "-m", "elf_i386", "-Ttext=0x401000", "-e", "nl_outer", "-o", "jumps.elf", "jumps.o"],
+          cwd=directory)
+    T.run(["objcopy", "-O", "binary", "-j", ".text", "jumps.elf", "jumps.bin"], cwd=directory)
+    symbols = {name: int(address, 16) for address, _, name in
+               (line.split() for line in T.run(["nm", "jumps.elf"], cwd=directory).stdout.decode().splitlines())}
+    blocks = {}
+    for name, body in functions.items():
+        starts = [symbols[T.label("nl", name, i)] for i in range(len(body))]
+        end = symbols[T.label("nl", name) + "__end"]
+        blocks[hex(starts[0])] = list(zip(starts, starts[1:] + [end]))
+    T.synthetic_pe(directory, blocks, (directory / "jumps.bin").read_bytes(),
+                   iat={"0x6000": "msvcrt.dll!_setjmp3", "0x6004": "msvcrt.dll!longjmp"})
+    return symbols["nl_outer"], symbols["nl_inner"]
+
+
 def bits(value):
     return struct.unpack("<Q", struct.pack("<d", value))[0]
 
@@ -277,6 +312,26 @@ class X87TopTests(unittest.TestCase):
 
     def test_patched_matches_native_o2(self):
         self.compare("new", "O2")
+
+    def test_runtime_longjmp_across_x87_frames(self):
+        with tempfile.TemporaryDirectory(prefix="x87-nonlocal-") as tmp:
+            work = Path(tmp)
+            outer, inner = nonlocal_program(work)
+            for name, tree in self.trees.items():
+                emitted = work / name
+                T.lift(T.lifter_python(), tree, work, emitted)
+                self.assertIn("setjmp(*rt_setjmp_slot(", T.body_of(emitted, outer))
+                if name == "new":
+                    for address in (outer, inner):
+                        self.assertIn("FPUSH87(", T.body_of(emitted, address))
+                for opt in ("-O0", "-O2"):
+                    with self.subTest(translation=name, optimization=opt):
+                        exe = work / ("run-" + name + opt)
+                        T.run([os.environ.get("CC", "gcc"), opt, "-std=gnu11", "-I", emitted,
+                               "-isystem", tree / "runtime", f"-DTEST_ENTRY=f_{outer:X}",
+                               ROOT / "tests/native_x87_nonlocal.c", emitted / "exe_00.c",
+                               tree / "runtime/setjmp.c", "-lm", "-o", exe], cwd=work)
+                        T.run([exe], cwd=work)
 
     def text(self, which, record):
         return "".join(T.body_of(self.out[which], a) for a in record["addresses"])
