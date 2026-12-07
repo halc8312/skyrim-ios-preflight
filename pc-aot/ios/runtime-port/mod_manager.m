@@ -4579,12 +4579,13 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
             found=skyrim_hdt_default_xml_read(paths,roots.count,&provider,&bytes,&size);
         }
         SkyrimHdtSystem system={0};
-        SkyrimHdtXmlStatus status=found==1 ? skyrim_hdt_xml_system(bytes,size,&system) : HDT_XML_INVALID;
+        SkyrimHdtMassCenters centers={0};
+        SkyrimHdtXmlStatus status=found==1 ? skyrim_hdt_xml_mass_centers(bytes,size,&system,&centers) : HDT_XML_INVALID;
         free(bytes);
         NSMutableArray<NSString *> *details=[NSMutableArray array];
         if (system.bindings_known) {
             SkyrimHdtSkeleton skeletons[2];
-            skyrim_hdt_inspect_skeletons(&system,paths,roots.count,firstIsOriginal,skeletons);
+            skyrim_hdt_inspect_skeletons(&system,paths,roots.count,firstIsOriginal,&centers,skeletons);
             for (unsigned sex=0;sex<2;++sex) {
                 SkyrimHdtSkeleton *record=&skeletons[sex];
                 NSString *title=sex ? T(@"Female skeleton", @"女性の骨格") : T(@"Male skeleton", @"男性の骨格");
@@ -4596,11 +4597,13 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
                 [details addObject:source ? [NSString stringWithFormat:@"%@ · %@",title,source] : title];
                 if (!record->inspected) {
                     [details addObject:T(@"Default skeleton could not be verified.", @"標準の骨格ファイルを確認できませんでした。")];
-                    continue;
-                }
-                [details addObject:[NSString stringWithFormat:
+                } else [details addObject:[NSString stringWithFormat:
                     T(@"Unique bone matches: %u/%u · Matched constraint pairs: %u/%u", @"骨が一意に一致：%u/%u · 両端が一致した拘束：%u/%u"),
                     record->matched_bodies,system.bodies,record->matched_pairs,system.constraints]];
+                [details addObject:record->starts_known
+                    ? T(@"Initial body placement calculated from the skeleton file.", @"骨格ファイルから剛体の初期配置を計算できました。")
+                    : T(@"Initial body placement could not be verified from these files.", @"今回のファイルからは剛体の初期配置を確認できませんでした。")];
+                if (!record->inspected) continue;
                 NSMutableArray *missing=[NSMutableArray array], *ambiguous=[NSMutableArray array];
                 for (unsigned i=0;i<system.bodies;++i) {
                     if (!record->hits[i]) [missing addObject:@(system.names[i])];

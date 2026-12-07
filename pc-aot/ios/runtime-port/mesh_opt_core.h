@@ -81,10 +81,19 @@ void skyrim_meshopt_free(void *p);
  * size (the buffer is then untouched). */
 int skyrim_meshopt_nif(uint8_t *nif, size_t size, unsigned targets, SkyrimMeshoptStats *stats);
 
-/* Count exact names of reachable classic skeleton nodes. On unknown layouts or malformed trees,
- * return 0 and leave matches untouched. Unreferenced blocks and the string table alone are not bones. */
-int skyrim_classic_skeleton_matches(const uint8_t *bytes, size_t size, const char *const *names,
-                                    unsigned count, unsigned *matches);
+typedef struct {
+    float rotation[3][3]; /* Row-major NiTransform rotation. */
+    float translation[3];
+    float scale;
+} SkyrimSkeletonPose;
+
+/* Count exact names of reachable classic skeleton nodes. If poses is
+ * provided, compose each unique node's file rest pose from the root.
+ * A zero scale marks an unavailable pose without changing the hit count.
+ * An unknown layout or malformed tree returns 0 and leaves outputs untouched. */
+int skyrim_classic_skeleton_poses(const uint8_t *bytes, size_t size, const char *const *names,
+                                  unsigned count, unsigned *matches, SkyrimSkeletonPose *poses);
+int skyrim_nif_pose_valid(const SkyrimSkeletonPose *pose);
 
 int skyrim_classic_nif_layout(const uint8_t *bytes,size_t size,size_t max_blocks);
 

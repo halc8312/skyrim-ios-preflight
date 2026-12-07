@@ -26,6 +26,45 @@ SYSTEM = b"""<hkpackfile classversion="9" contentsversion="hk_2013.1.0-r1" tople
 BONES = ["NPC L PreBreast", "NPC R PreBreast", "NPC L PreButt", "NPC R PreButt",
          "NPC L Breast", "NPC R Breast", "NPC L Butt", "NPC R Butt"]
 SKELETON = "meshes/actors/character/character assets/skeleton.nif"
+FEMALE_SKELETON = "meshes/actors/character/character assets female/skeleton_female.nif"
+CENTERS = [(0, 0, 0)] * 4 + [(0, 2, 0)] * 2 + [(0, -2, 0)] * 2
+RZ = (0, -1, 0, 1, 0, 0, 0, 0, 1)
+RX = (1, 0, 0, 0, 0, -1, 0, 1, 0)
+
+
+def default_motion_system():
+    def param(parent, name, value="", **attrs):
+        node = ET.SubElement(parent, "hkparam", name=name, **attrs)
+        node.text = value
+        return node
+
+    root = ET.fromstring(SYSTEM)
+    section = root.find("hksection")
+    system = section.find("hkobject[@name='#s']")
+    param_bodies = system.find("hkparam[@name='rigidBodies']")
+    param_bodies.text = " ".join(f"#body{i}" for i in range(8))
+    param_bodies.set("numelements", "8")
+    param_pairs = system.find("hkparam[@name='constraints']")
+    param_pairs.text = " ".join(f"#pair{i}" for i in range(4))
+    param_pairs.set("numelements", "4")
+    for i, (name, vector) in enumerate(zip(BONES, CENTERS, strict=True)):
+        body = ET.SubElement(section, "hkobject", {"name": f"#body{i}", "class": "hkpRigidBody"})
+        param(body, "name", name)
+        motion = ET.SubElement(param(body, "motion"), "hkobject")
+        state = ET.SubElement(param(motion, "motionState"), "hkobject")
+        param(state, "transform", "(1 0 0)(0 1 0)(0 0 1)(0 0 0)")
+        sweep = ET.SubElement(param(state, "sweptTransform"), "hkobject")
+        for field in ("centerOfMass0", "centerOfMass1", "centerOfMassLocal"):
+            param(sweep, field, "(%d %d %d 0)" % vector)
+        for field in ("rotation0", "rotation1"):
+            param(sweep, field, "(0 0 0 1)")
+    for i in range(4):
+        pair = ET.SubElement(section, "hkobject", {"name": f"#pair{i}", "class": "hkpConstraintInstance"})
+        param(pair, "entities", f"#body{i + 4} #body{i}")
+        param(pair, "data", "#generic")
+    ET.SubElement(section, "hkobject", {"name": "#generic", "class": "hkpGenericConstraintData"})
+    return ET.tostring(root)
+
 
 
 def binding_xml():
@@ -45,13 +84,14 @@ def mass_center_field(vector):
             b'</hkparam></hkobject></hkparam></hkobject></hkparam></hkobject></hkparam>')
 
 
-def skeleton(names, children):
+def skeleton(names, children, poses=None):
     # Construct a classic file with one NiNode per name and an unreachable
     # "B" in the string table even if the node tree doesn't contain it.
     strings = [s.encode() for s in [*names, "B"]]
     blocks = []
     for index, refs in enumerate(children):
-        blocks.append(struct.pack("<IIiI", index, 0, -1, 0) + bytes(52) +
+        local = bytes(52) if poses is None else struct.pack("<13f", *poses[index])
+        blocks.append(struct.pack("<IIiI", index, 0, -1, 0) + local +
                       struct.pack("<iI", -1, len(refs)) + b"".join(struct.pack("<I", r) for r in refs) +
                       struct.pack("<I", 0))
     header = b"Gamebryo File Format, Version 20.2.0.7\n" + struct.pack("<IBIII", 0x14020007, 1, 12, len(blocks), 83)
@@ -60,6 +100,65 @@ def skeleton(names, children):
     header += struct.pack("<II", len(strings), max(map(len, strings)))
     header += b"".join(struct.pack("<I", len(s)) + s for s in strings) + bytes(4)
     return header + b"".join(blocks) + struct.pack("<II", 1, 0)
+
+
+def nif_rest_positions(data):
+    """Independent homogeneous-matrix reference for the two owned skeletons."""
+    offset = data.index(b"\n") + 1
+
+    def read(schema):
+        nonlocal offset
+        buf = struct.Struct("<" + schema)
+        fields = buf.unpack_from(data, offset)
+        offset += buf.size
+        return fields
+
+    def raw(length):
+        nonlocal offset
+        chunk = data[offset:offset + length]
+        offset += length
+        return chunk
+
+    version, endian, user, blocks, bethesda = read("IBIII")
+    assert (version, endian, user, bethesda) == (0x14020007, 1, 12, 83)
+    for _ in range(3):
+        raw(read("B")[0])
+    types = [raw(read("I")[0]) for _ in range(read("H")[0])]
+    indices = read(f"{blocks}H")
+    sizes = read(f"{blocks}I")
+    strings_count, _ = read("II")
+    strings = [raw(read("I")[0]) for _ in range(strings_count)]
+    raw(4 * read("I")[0])
+    chunks = [raw(size) for size in sizes]
+    roots, root = read("II")
+    assert roots == 1 and offset == len(data)
+    positions = {}
+
+    def visit(index, parent):
+        if types[indices[index] & 0x7fff] not in (b"NiNode", b"BSFadeNode"):
+            return
+        block = chunks[index]
+        name_id, extras = struct.unpack_from("<II", block)
+        start = 16 + extras * 4
+        x, y, z, *axes, scale = struct.unpack_from("<13f", block, start)
+        local = [[value * scale for value in axes[i * 3:i * 3 + 3]] + [t]
+                 for i, t in enumerate((x, y, z))] + [[0, 0, 0, 1]]
+        world = [[sum(a * b for a, b in zip(row, column, strict=True))
+                  for column in zip(*local)] for row in parent]
+        name = strings[name_id].decode("ascii") if name_id != 0xffffffff else None
+        if name in BONES:
+            assert name not in positions
+            original = (0, 0, 0, 1)
+            shifted = (*CENTERS[BONES.index(name)], 1)
+            positions[name] = tuple(sum(a * b for a, b in zip(row, vector, strict=True)) * 0.01425
+                                    for vector in (original, shifted) for row in world[:3])
+        count, = struct.unpack_from("<I", block, start + 56)
+        for child in struct.unpack_from(f"<{count}I", block, start + 60):
+            if child != 0xffffffff:
+                visit(child, world)
+
+    visit(root, [[float(i == j) for j in range(4)] for i in range(4)])
+    return [positions[name] for name in BONES]
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX MOD roots")
@@ -160,6 +259,86 @@ class HdtXmlTests(unittest.TestCase):
             self.write(override, bad, SKELETON)
             self.assertEqual(self.bindings(self.base, override)[3], "skeleton 0 1 0 0 0")
 
+    def starts(self, *roots):
+        return subprocess.check_output([self.binary, "--starts", *roots], text=True, timeout=60).splitlines()[1:]
+
+    def check_starts(self, lines, sex, expected):
+        rows = [line.split() for line in lines if line.startswith(f"start {sex} ")]
+        self.assertIn(f"starts {sex} 1", lines)
+        self.assertEqual(len(rows), len(expected))
+        for i, (row, target) in enumerate(zip(rows, expected, strict=True)):
+            self.assertEqual(row[:3], ["start", str(sex), str(i)])
+            for actual, ref in zip(map(float, row[3:]), target, strict=True):
+                self.assertAlmostEqual(actual, ref, places=5)
+
+    def test_rest_poses_compose_axes_translation_and_scale(self):
+        self.write(self.base, default_motion_system())
+        names = ["root", *BONES]
+        children = [list(range(1, 9)), *([[]] * 8)]
+        poses = [(10, 20, 30, *RZ, 2)]
+        poses += [(-i, i + 1, 0, *RX, 0.5) for i in range(8)]
+        self.write(self.base, skeleton(names, children, poses), SKELETON)
+        female_poses = [(-10, 20, -30, *RX, 1)] + [(i, -i, 1, *RZ, 2) for i in range(8)]
+        self.write(self.base, skeleton(names, children, female_poses), FEMALE_SKELETON)
+        result = self.starts(self.base)
+
+        def expected(sex):
+            for i, (_, local_y, _) in enumerate(CENTERS):
+                if sex:
+                    row = (-10 + i, 19, -30 - i, -10 + i - 2 * local_y, 19, -30 - i)
+                else:
+                    row = (8 - 2*i, 20 - 2*i, 30, 8 - 2*i, 20 - 2*i, 30 + local_y)
+                yield tuple(value * 0.01425 for value in row)
+
+        self.check_starts(result, 0, list(expected(0)))
+        self.check_starts(result, 1, list(expected(1)))
+
+        pose_changed = poses.copy()
+        pose_changed[1] = (0, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0, 1, 1)
+        variants = [
+            (skeleton(names, children, pose_changed), "skeleton 0 1 1 8 4"),
+            (skeleton(names[:-1], [list(range(1, 8)), *([[]] * 7)], poses[:-1]), "skeleton 0 1 1 7 3"),
+            (skeleton([*names, BONES[-1]], [list(range(1, 10)), *([[]] * 9)], [*poses, poses[-1]]),
+             "skeleton 0 1 1 7 3"),
+            (skeleton(names, [children[0], [0], *children[2:]], poses), "skeleton 0 1 0 0 0"),
+        ]
+        for data, counts in variants:
+            with self.subTest(counts=counts):
+                self.write(self.base, data, SKELETON)
+                result = self.starts(self.base)
+                self.assertIn(counts, result)
+                self.assertIn("starts 0 0", result)
+                self.check_starts(result, 1, list(expected(1)))
+
+        self.write(self.base, skeleton(names, children, poses), SKELETON)
+        xml = default_motion_system()
+        for change in [xml.replace(b"#body4 #body0", b"#body5 #body0"),
+                       xml.replace(b"(1 0 0)(0 1 0)(0 0 1)(0 0 0)", b"(1 0 0)(0 1 0)(0 0 1)(1 0 0)", 1),
+                       xml.replace(b'name="centerOfMass1">(0 0 0 0)', b'name="centerOfMass1">(1 0 0 0)', 1)]:
+            self.write(self.base, change)
+            result = self.starts(self.base)
+            self.assertIn("skeleton 0 1 1 8 4", result)
+            self.assertIn("starts 0 0", result)
+            self.assertIn("starts 1 0", result)
+
+    @unittest.skipUnless(os.environ.get("SKYRIM_TEST_OWNED_HDT_7Z") and os.environ.get("SKYRIM_TEST_OWNED_ECE_7Z"),
+                         "owner HDT PE and ECE XPMSE skeletons unavailable")
+    def test_owned_ece_xpmse_male_and_female_rest_poses(self):
+        self.write(self.base, subprocess.check_output(
+            ["7z", "x", "-so", os.environ["SKYRIM_TEST_OWNED_HDT_7Z"], "-ir!hdtPhysicsExtensionsDefaultBBP.xml"]))
+        expected = []
+        for member, location in (("character assets/skeleton.nif", SKELETON),
+                                 ("character assets female/skeleton_female.nif", FEMALE_SKELETON)):
+            archive_path = f"EnhancedCharacterEdit/Option - Skeleton XPMSE/Meshes/actors/character/{member}"
+            data = subprocess.check_output(["7z", "x", "-so", os.environ["SKYRIM_TEST_OWNED_ECE_7Z"], archive_path])
+            self.write(self.base, data, location)
+            expected.append(nif_rest_positions(data))
+        result = self.starts(self.base)
+        self.assertIn("skeleton 0 1 1 8 4", result)
+        self.assertIn("skeleton 1 1 1 8 4", result)
+        for sex, rows in enumerate(expected):
+            self.check_starts(result, sex, rows)
+
     def test_unverifiable_xml_keeps_counts_only(self):
         xml = binding_xml()
         for bad in [xml.replace(b"#b #a", b"#b #unused"), xml.replace(b"#b #a", b"#a #a"),
@@ -191,7 +370,7 @@ class HdtXmlTests(unittest.TestCase):
         expected = ["body " + n + " 0 0" for n in names] + [f"pair {a} {b}" for a, b in pairs]
         self.assertEqual(self.bindings(self.base)[:-2], expected)
 
-        vectors = [(0, 0, 0)] * 4 + [(0, 2, 0)] * 2 + [(0, -2, 0)] * 2
+        vectors = CENTERS
         for ref, vector in zip(refs, vectors, strict=True):
             motion = entries[ref].find("hkparam[@name='motion']/hkobject")
             state = motion.find("hkparam[@name='motionState']/hkobject")
@@ -252,6 +431,7 @@ class HdtXmlTests(unittest.TestCase):
         actual = self.bindings(original, self.base)
         self.assertEqual(actual[:8], ["body " + n + " 0 0" for n in BONES])
         self.assertEqual(actual[-2:], ["skeleton 0 2 1 0 0", "skeleton 1 2 1 0 0"])
+        self.assertEqual(self.starts(original, self.base)[-2:], ["starts 0 0", "starts 1 0"])
         self.write(self.base, b"broken", SKELETON)
         self.assertEqual(self.bindings(original, self.base)[-2:], ["skeleton 0 1 0 0 0", "skeleton 1 2 1 0 0"])
 

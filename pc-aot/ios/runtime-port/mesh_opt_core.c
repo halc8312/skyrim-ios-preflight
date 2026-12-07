@@ -779,7 +779,7 @@ static int has_animation(const Nif *h) {
            type_name_has(h, "Behavior") || type_name_has(h, "Morph") || type_name_has(h, "Particle");
 }
 
-typedef struct { size_t cpos; uint32_t count; uint32_t *refs; } Kids;
+typedef struct { size_t cpos, pose_offset; uint32_t count; uint32_t *refs; } Kids;
 
 static int parse_kids(const Nif *h, size_t pi, Kids *k) {
     memset(k, 0, sizeof *k);
@@ -791,6 +791,7 @@ static int parse_kids(const Nif *h, size_t pi, Kids *k) {
     skip(&r, (size_t)ne * 4);
     i32(&r);
     u32(&r);
+    k->pose_offset = r.o;
     skip(&r, 52);
     i32(&r);
     k->cpos = r.o - bl->off;                 /* relative to the start of the block */
@@ -805,8 +806,59 @@ static int parse_kids(const Nif *h, size_t pi, Kids *k) {
     return 0;
 }
 
-int skyrim_classic_skeleton_matches(const uint8_t *bytes, size_t size, const char *const *names,
-                                    unsigned count, unsigned *matches) {
+static float pose_dot(const float a[3], const float b[3]) {
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+
+int skyrim_nif_pose_valid(const SkyrimSkeletonPose *pose) {
+    if (!pose || !isfinite(pose->scale) || pose->scale <= 0) return 0;
+    const float (*r)[3] = pose->rotation;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!isfinite(pose->translation[i])) return 0;
+        for (unsigned j = 0; j < 3; ++j)
+            if (!isfinite(r[i][j]) || fabsf(r[i][j]) > 1.002f) return 0;
+    }
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j <= i; ++j)
+            if (fabsf(pose_dot(r[i], r[j]) - (float)(i == j)) > 0.002f) return 0;
+    const float cross[3] = {r[0][1]*r[1][2] - r[0][2]*r[1][1], r[0][2]*r[1][0] - r[0][0]*r[1][2],
+                            r[0][0]*r[1][1] - r[0][1]*r[1][0]};
+    return fabsf(pose_dot(cross, r[2]) - 1.0f) <= 0.002f;
+}
+
+static float pose_float(const uint8_t *bytes) {
+    _Static_assert(sizeof(float) == sizeof(uint32_t), "NIF uses 32-bit floats");
+    uint32_t bits = get32(bytes);
+    float value;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+static SkyrimSkeletonPose compose_pose(const SkyrimSkeletonPose *parent, const uint8_t *bytes) {
+    if (parent->scale <= 0) return (SkyrimSkeletonPose){0};
+    SkyrimSkeletonPose local;
+    for (unsigned i = 0; i < 3; ++i)
+        local.translation[i] = pose_float(bytes + 4*i);
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 3; ++j)
+            local.rotation[i][j] = pose_float(bytes + 12 + 4*(3*i+j));
+    local.scale = pose_float(bytes + 48);
+    if (!skyrim_nif_pose_valid(&local)) return (SkyrimSkeletonPose){0};
+
+    SkyrimSkeletonPose world;
+    world.scale = parent->scale * local.scale;
+    for (unsigned i = 0; i < 3; ++i) {
+        const float *row = parent->rotation[i];
+        world.translation[i] = parent->translation[i] + parent->scale * pose_dot(row, local.translation);
+        for (unsigned j = 0; j < 3; ++j)
+            world.rotation[i][j] = row[0]*local.rotation[0][j] + row[1]*local.rotation[1][j] +
+                                   row[2]*local.rotation[2][j];
+    }
+    return skyrim_nif_pose_valid(&world) ? world : (SkyrimSkeletonPose){0};
+}
+
+int skyrim_classic_skeleton_poses(const uint8_t *bytes, size_t size, const char *const *names,
+                                  unsigned count, unsigned *matches, SkyrimSkeletonPose *poses) {
     Nif h;
     unsigned hits[64] = {0};
     if (!bytes || size > 8u * 1024u * 1024u || !names || !count || count > 64 || !matches) return 0;
@@ -816,6 +868,7 @@ int skyrim_classic_skeleton_matches(const uint8_t *bytes, size_t size, const cha
     uint32_t *queue = NULL;
     uint8_t *seen = NULL;
     const uint8_t **strings = NULL;
+    SkyrimSkeletonPose *world = NULL, resolved[64] = {0};
     if (h.nblocks > 4096 || h.strings_count > 8192 || size - h.end_blocks != 8 ||
         get32(bytes + h.end_blocks) != 1) goto end;
     uint32_t root = get32(bytes + h.end_blocks + 4);
@@ -831,6 +884,10 @@ int skyrim_classic_skeleton_matches(const uint8_t *bytes, size_t size, const cha
     }
     queue[0] = root;
     seen[root] = 1;
+    if (poses) {
+        world = calloc(h.nblocks, sizeof *world);
+        if (world) world[root] = (SkyrimSkeletonPose){.rotation = {{1,0,0},{0,1,0},{0,0,1}}, .scale = 1};
+    }
     size_t tail = 1;
     for (size_t head = 0; head < tail; ++head) {
         uint32_t index = queue[head];
@@ -841,13 +898,17 @@ int skyrim_classic_skeleton_matches(const uint8_t *bytes, size_t size, const cha
         }
         Kids kids;
         if (parse_kids(&h, index, &kids)) goto end;
+        if (world) world[index] = compose_pose(&world[index], bytes + kids.pose_offset);
         uint32_t name = get32(bytes + h.blocks[index].off);
         int valid = name == UINT32_MAX || name < h.strings_count;
         if (valid && name != UINT32_MAX) {
             const uint8_t *entry = strings[name];
             size_t len = get32(entry);
-            for (unsigned i = 0; i < count; ++i)
-                if (strlen(names[i]) == len && !memcmp(names[i], entry + 4, len)) ++hits[i];
+            for (unsigned i = 0; i < count; ++i) {
+                if (strlen(names[i]) != len || memcmp(names[i], entry + 4, len)) continue;
+                ++hits[i];
+                if (world) resolved[i] = hits[i] == 1 ? world[index] : (SkyrimSkeletonPose){0};
+            }
         }
         for (unsigned j = 0; valid && j < kids.count; ++j) {
             uint32_t child = kids.refs[j];
@@ -856,17 +917,20 @@ int skyrim_classic_skeleton_matches(const uint8_t *bytes, size_t size, const cha
             if (valid) {
                 seen[child] = 1;
                 queue[tail++] = child;
+                if (world) world[child] = world[index];
             }
         }
         free(kids.refs);
         if (!valid) goto end;
     }
     memcpy(matches, hits, count * sizeof *matches);
+    if (poses) memcpy(poses, resolved, count * sizeof *poses);
     ok = 1;
 end:
     free(queue);
     free(seen);
     free(strings);
+    free(world);
     nif_free(&h);
     return ok;
 }

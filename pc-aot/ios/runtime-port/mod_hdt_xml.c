@@ -163,31 +163,57 @@ static bool read_number(const xmlChar **text, double *out) {
     return true;
 }
 
-static bool read_local_center(xmlNodePtr body, float out[3]) {
+static bool read_vectors(xmlNodePtr node, unsigned groups, unsigned width, double *values) {
+    if (!plain(node)) return false;
+    xmlChar *content = xmlNodeGetContent(node);
+    if (!content) return false;
+    const xmlChar *s = content;
+    bool ok = true;
+    for (unsigned group = 0; ok && group < groups; ++group) {
+        skip_space(&s);
+        if (*s++ != '(') { ok = false; break; }
+        for (unsigned i = 0; ok && i < width; ++i) {
+            if (i && !xml_space(*s)) { ok = false; break; }
+            skip_space(&s);
+            ok = read_number(&s, &values[group * width + i]);
+        }
+        if (ok) { skip_space(&s); ok = *s++ == ')'; }
+    }
+    if (ok) { skip_space(&s); ok = !*s; }
+    xmlFree(content);
+    return ok;
+}
+
+static bool vector_is(xmlNodePtr node, unsigned groups, unsigned width, const double *expected) {
+    double actual[12];
+    if (!read_vectors(node, groups, width, actual)) return false;
+    for (unsigned i = 0; i < groups * width; ++i)
+        if (expected[i] != actual[i]) return false;
+    return true;
+}
+
+static bool read_local_center(xmlNodePtr body, unsigned index, float out[3], bool *template) {
     xmlNodePtr motion = object_parameter(body, "motion");
     xmlNodePtr state = motion ? object_parameter(motion, "motionState") : NULL;
     xmlNodePtr swept = state ? object_parameter(state, "sweptTransform") : NULL;
-    xmlNodePtr center = swept ? parameter(swept, "centerOfMassLocal") : NULL;
-    if (!plain(center)) return false;
-    xmlChar *content = xmlNodeGetContent(center);
-    if (!content) return false;
-    const xmlChar *s = content;
-    skip_space(&s);
     double value[4];
-    bool ok = *s++ == '(';
-    for (unsigned i = 0; ok && i < 4; ++i) {
-        if (i && !xml_space(*s)) { ok = false; break; }
-        skip_space(&s);
-        ok = read_number(&s, &value[i]);
+    if (!swept || !read_vectors(parameter(swept, "centerOfMassLocal"), 1, 4, value) || value[3] != 0)
+        return false;
+    for (unsigned i = 0; i < 3; ++i) out[i] = (float)value[i];
+    if (*template) {
+        static const double identity[] = {1,0,0, 0,1,0, 0,0,1, 0,0,0};
+        static const double orientation[] = {0,0,0,1};
+        const double center[] = {0, index < 4 ? 0 : index < 6 ? 2 : -2, 0, 0};
+        /* The original templates already express these vectors in the local
+         * frame. Do not apply the reviewed formula to other initial states. */
+        *template = value[0] == center[0] && value[1] == center[1] && value[2] == center[2] &&
+                    vector_is(parameter(state, "transform"), 4, 3, identity) &&
+                    vector_is(parameter(swept, "centerOfMass0"), 1, 4, center) &&
+                    vector_is(parameter(swept, "centerOfMass1"), 1, 4, center) &&
+                    vector_is(parameter(swept, "rotation0"), 1, 4, orientation) &&
+                    vector_is(parameter(swept, "rotation1"), 1, 4, orientation);
     }
-    if (ok) {
-        skip_space(&s);
-        ok = *s++ == ')' && value[3] == 0;
-        if (ok) { skip_space(&s); ok = !*s; }
-    }
-    if (ok) for (unsigned i = 0; i < 3; ++i) out[i] = (float)value[i];
-    xmlFree(content);
-    return ok;
+    return true;
 }
 
 static SkyrimHdtXmlStatus inspect(xmlNodePtr root, xmlHashTablePtr objects, SkyrimHdtSystem *out,
@@ -229,9 +255,14 @@ static SkyrimHdtXmlStatus inspect(xmlNodePtr root, xmlHashTablePtr objects, Skyr
     if (!bodies || !constraints) return HDT_XML_INVALID;
     info.bindings_known = read_bindings(objects, body_nodes, pair_nodes, &info);
     if (centers && info.bindings_known) {
-        SkyrimHdtMassCenters extracted = {.known = true};
+        SkyrimHdtMassCenters extracted = {
+            .known = true, .default_template = info.bodies == HDT_DEFAULT_BODY_COUNT
+        };
         for (unsigned i = 0; i < info.bodies; ++i)
-            if (!read_local_center(body_nodes[i], extracted.local[i])) { extracted.known = false; break; }
+            if (!read_local_center(body_nodes[i], i, extracted.local[i], &extracted.default_template)) {
+                extracted.known = false;
+                break;
+            }
         if (extracted.known) *centers = extracted;
     }
     *out = info;
@@ -273,21 +304,12 @@ static float dot3(const float a[3], const float b[3]) {
     return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 }
 
-bool skyrim_hdt_place_mass_center(const SkyrimHdtBoneFrame *bone, const float local_center[3],
+bool skyrim_hdt_place_mass_center(const SkyrimSkeletonPose *bone, const float local_center[3],
                                    SkyrimHdtBodyStart *out) {
-    if (!bone || !local_center || !out || !isfinite(bone->scale) || bone->scale <= 0) return false;
+    if (!local_center || !out || !skyrim_nif_pose_valid(bone)) return false;
     const float (*r)[3] = bone->rotation;
-    for (unsigned i = 0; i < 3; ++i) {
-        if (!isfinite(local_center[i]) || !isfinite(bone->translation[i])) return false;
-        for (unsigned j = 0; j < 3; ++j)
-            if (!isfinite(r[i][j]) || fabsf(r[i][j]) > 1.002f) return false;
-    }
     for (unsigned i = 0; i < 3; ++i)
-        for (unsigned j = 0; j <= i; ++j)
-            if (fabsf(dot3(r[i], r[j]) - (float)(i == j)) > 0.002f) return false;
-    const float cross[3] = {r[0][1]*r[1][2] - r[0][2]*r[1][1], r[0][2]*r[1][0] - r[0][0]*r[1][2],
-                            r[0][0]*r[1][1] - r[0][1]*r[1][0]};
-    if (fabsf(dot3(cross, r[2]) - 1.0f) > 0.002f) return false;
+        if (!isfinite(local_center[i])) return false;
     /* hdt-pe: the node's scale affects body-local geometry; it does not
      * multiply the already-world-space node translation. */
     const float scale_to_havok = 0.01425f;
@@ -328,14 +350,29 @@ static bool vanilla_skeleton(SkyrimBsa *archive, bool female, unsigned char **by
     return match != SIZE_MAX && skyrim_bsa_read_limited(archive, match, HDT_SKELETON_LIMIT, bytes, size) == 0;
 }
 
+static bool default_bindings(const SkyrimHdtSystem *system) {
+    static const char *const names[HDT_DEFAULT_BODY_COUNT] = {
+        "NPC L PreBreast", "NPC R PreBreast", "NPC L PreButt", "NPC R PreButt",
+        "NPC L Breast", "NPC R Breast", "NPC L Butt", "NPC R Butt"
+    };
+    if (system->bodies != HDT_DEFAULT_BODY_COUNT || system->constraints != 4) return false;
+    for (unsigned i = 0; i < HDT_DEFAULT_BODY_COUNT; ++i)
+        if (strcmp(system->names[i], names[i])) return false;
+    for (unsigned i = 0; i < 4; ++i)
+        if (system->endpoints[i][0] != i + 4 || system->endpoints[i][1] != i) return false;
+    return true;
+}
+
 void skyrim_hdt_inspect_skeletons(const SkyrimHdtSystem *system, const char *const *roots,
-                                  size_t count, bool first_is_original, SkyrimHdtSkeleton result[2]) {
+                                  size_t count, bool first_is_original, const SkyrimHdtMassCenters *centers,
+                                  SkyrimHdtSkeleton result[2]) {
     if (!result) return;
     memset(result, 0, 2 * sizeof *result);
     if (!system || !system->bindings_known || !system->bodies || system->bodies > HDT_BODY_LIMIT ||
         system->constraints > HDT_PAIR_LIMIT || !roots || !count) return;
     const char *names[HDT_BODY_LIMIT];
     for (unsigned i = 0; i < system->bodies; ++i) names[i] = system->names[i];
+    bool check_starts = centers && centers->known && centers->default_template && default_bindings(system);
     SkyrimBsa *archive = NULL;
     bool attempted = false;
     for (unsigned sex = 0; sex < 2; ++sex) {
@@ -352,7 +389,9 @@ void skyrim_hdt_inspect_skeletons(const SkyrimHdtSystem *system, const char *con
             }
             if (archive && vanilla_skeleton(archive, sex != 0, &bytes, &size)) s->source = HDT_SOURCE_VANILLA_BSA;
         }
-        s->inspected = skyrim_classic_skeleton_matches(bytes, size, names, system->bodies, s->hits);
+        SkyrimSkeletonPose poses[HDT_DEFAULT_BODY_COUNT];
+        s->inspected = skyrim_classic_skeleton_poses(bytes, size, names, system->bodies, s->hits,
+                                                      check_starts ? poses : NULL);
         free(bytes);
         if (!s->inspected) continue;
         for (unsigned i = 0; i < system->bodies; ++i) s->matched_bodies += s->hits[i] == 1;
@@ -361,6 +400,15 @@ void skyrim_hdt_inspect_skeletons(const SkyrimHdtSystem *system, const char *con
             if (e[0] < system->bodies && e[1] < system->bodies &&
                 strcmp(names[e[0]], names[e[1]]) && s->hits[e[0]] == 1 && s->hits[e[1]] == 1)
                 ++s->matched_pairs;
+        }
+        if (check_starts && s->matched_bodies == HDT_DEFAULT_BODY_COUNT && s->matched_pairs == system->constraints) {
+            SkyrimHdtBodyStart starts[HDT_DEFAULT_BODY_COUNT];
+            unsigned i = 0;
+            while (i < HDT_DEFAULT_BODY_COUNT && skyrim_hdt_place_mass_center(&poses[i], centers->local[i], &starts[i])) ++i;
+            if (i == HDT_DEFAULT_BODY_COUNT) {
+                memcpy(s->starts, starts, sizeof starts);
+                s->starts_known = true;
+            }
         }
     }
     if (archive) skyrim_bsa_close(archive);

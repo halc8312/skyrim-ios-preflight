@@ -1081,3 +1081,5 @@
 "Constraint endpoints in the XML" = "Extrémités des contraintes dans le XML";
 "This compares loose skeletons or the original archive. In-game skeleton selection and physics still need verification." = "La comparaison porte sur les squelettes installés séparément ou sur l’archive originale. Le choix du squelette et la physique en jeu restent à vérifier.";
 "The bone names or constraint endpoints could not be verified." = "Impossible de vérifier les noms des os ou les extrémités des contraintes.";
+"Initial body placement calculated from the skeleton file." = "La position initiale des corps rigides a été calculée à partir du fichier du squelette.";
+"Initial body placement could not be verified from these files." = "Ces fichiers n'ont pas permis de vérifier la position initiale des corps rigides.";

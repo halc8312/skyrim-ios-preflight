@@ -12,7 +12,7 @@ static void show_centers(const SkyrimHdtSystem *system, const SkyrimHdtMassCente
     if (!centers->known) return;
     /* Different translations, rotations and scales expose transposing the
      * transform, swapping the L/R frames, and scaling the world origin. */
-    const SkyrimHdtBoneFrame frames[] = {
+    const SkyrimSkeletonPose frames[] = {
         {{{0,-1,0},{1,0,0},{0,0,1}}, {10,20,30}, 1.5f},
         {{{1,0,0},{0,0,-1},{0,1,0}}, {-40,50,60}, 0.75f}
     };
@@ -30,14 +30,14 @@ static void show_centers(const SkyrimHdtSystem *system, const SkyrimHdtMassCente
 
 static void check_invalid_frames(void) {
     const float local[] = {1, 2, -3}, nan_center[] = {1, NAN, -3};
-    const SkyrimHdtBoneFrame invalid[] = {
+    const SkyrimSkeletonPose invalid[] = {
         {{{-1,0,0},{0,1,0},{0,0,1}}, {10,20,30}, 1}, // Reflection.
         {{{1,0.5f,0},{0,1,0},{0,0,1}}, {10,20,30}, 1}, // Shear.
         {{{0,-1,0},{1,0,0},{0,0,1}}, {10,20,30}, 0},
         {{{0,-1,0},{1,0,0},{0,0,1}}, {10,INFINITY,30}, 1},
         {{{0,-1,0},{1,0,0},{0,0,NAN}}, {10,20,30}, 1}
     };
-    const SkyrimHdtBoneFrame valid = {{{1,0,0},{0,1,0},{0,0,1}}, {10,20,30}, 1};
+    const SkyrimSkeletonPose valid = {{{1,0,0},{0,1,0},{0,0,1}}, {10,20,30}, 1};
     SkyrimHdtBodyStart result = {{2,3,5},{7,11,13}}, before = result;
     for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
         assert(!skyrim_hdt_place_mass_center(&invalid[i], local, &result));
@@ -50,14 +50,15 @@ static void check_invalid_frames(void) {
 int main(int argc, char **argv) {
     int detail = argc > 1 && !strcmp(argv[1], "--bindings");
     int centers_mode = argc > 1 && !strcmp(argv[1], "--centers");
-    if (detail || centers_mode) { ++argv; --argc; }
+    int starts_mode = argc > 1 && !strcmp(argv[1], "--starts");
+    if (detail || centers_mode || starts_mode) { ++argv; --argc; }
     size_t provider = SIZE_MAX, size = 0;
     unsigned char *data = NULL;
     int found = skyrim_hdt_default_xml_read((const char *const *)(argv + 1), (size_t)(argc - 1),
                                              &provider, &data, &size);
     SkyrimHdtSystem system = {0};
     SkyrimHdtMassCenters centers;
-    SkyrimHdtXmlStatus status = centers_mode ? skyrim_hdt_xml_mass_centers(data, size, &system, &centers)
+    SkyrimHdtXmlStatus status = (centers_mode || starts_mode) ? skyrim_hdt_xml_mass_centers(data, size, &system, &centers)
                                              : skyrim_hdt_xml_system(data, size, &system);
     printf("%d %d %u %u %zu\n", found, (int)status, system.bodies, system.constraints,
            provider == SIZE_MAX ? 0 : provider + 1);
@@ -65,9 +66,10 @@ int main(int argc, char **argv) {
         check_invalid_frames();
         show_centers(&system, &centers);
     }
-    if (detail && system.bindings_known) {
+    if ((detail || starts_mode) && system.bindings_known) {
         SkyrimHdtSkeleton result[2];
-        skyrim_hdt_inspect_skeletons(&system, (const char *const *)(argv + 1), (size_t)(argc - 1), true, result);
+        skyrim_hdt_inspect_skeletons(&system, (const char *const *)(argv + 1), (size_t)(argc - 1), true,
+                                     starts_mode ? &centers : NULL, result);
         for (unsigned i = 0; i < system.bodies; ++i)
             printf("body %s %u %u\n", system.names[i], result[0].hits[i], result[1].hits[i]);
         for (unsigned i = 0; i < system.constraints; ++i)
@@ -75,6 +77,19 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < 2; ++i)
             printf("skeleton %u %u %u %u %u\n", i, (unsigned)result[i].source,
                    (unsigned)result[i].inspected, result[i].matched_bodies, result[i].matched_pairs);
+        if (starts_mode) {
+            for (unsigned sex = 0; sex < 2; ++sex) {
+                printf("starts %u %u\n", sex, (unsigned)result[sex].starts_known);
+                if (!result[sex].starts_known) continue;
+                for (unsigned i = 0; i < HDT_DEFAULT_BODY_COUNT; ++i) {
+                    const SkyrimHdtBodyStart *start = &result[sex].starts[i];
+                    printf("start %u %u", sex, i);
+                    for (unsigned j = 0; j < 3; ++j) printf(" %.9g", (double)start->origin[j]);
+                    for (unsigned j = 0; j < 3; ++j) printf(" %.9g", (double)start->center[j]);
+                    puts("");
+                }
+            }
+        }
     }
     free(data);
     return 0;
