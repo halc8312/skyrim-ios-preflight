@@ -1366,10 +1366,10 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     // bar. Bring the live row back into view before testing cancellation.
     trial = [self findRow:@"Try 720p once after restart"];
     [[trial coordinateWithNormalizedOffset:CGVectorMake(.25, .5)] tap];
-    NSPredicate *unscheduled = [NSPredicate predicateWithFormat:@"exists == NO"];
-    XCTNSPredicateExpectation *cancelled = [[XCTNSPredicateExpectation alloc]
-        initWithPredicate:unscheduled object:trial.staticTexts[@"Scheduled"]];
-    XCTAssertEqual([XCTWaiter waitForExpectations:@[cancelled] timeout:6], XCTWaiterResultCompleted);
+    // Verify the saved cancellation on a newly opened settings page. XCTest
+    // can keep the previous subtitle in its snapshot after the row is reused.
+    [self goBackFrom:@"Graphics & frame rate"];
+    [[self findRow:@"Graphics & frame rate"] tap];
     XCTAssertFalse([self findRow:@"Try 720p once after restart"].staticTexts[@"Scheduled"].exists);
     XCTAssertTrue([self findRow:@"Current render size"].exists);
     [[self findRow:@"Render resolution"] tap];
