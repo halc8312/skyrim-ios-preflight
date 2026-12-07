@@ -89,15 +89,11 @@ class OrderedStoreTests(unittest.TestCase):
     def test_actual_arm64_compiler_keeps_ordering_and_removes_stack_spills(self):
         spec=importlib.util.spec_from_file_location("guest_build",ROOT/"scripts/build_title_guest.py")
         build=importlib.util.module_from_spec(spec); spec.loader.exec_module(build)
-        clang=build.LLVM/"clang.exe"
-        resource=Path(subprocess.check_output([clang,"-print-resource-dir"],text=True).strip())/"include"
-        flags=["--target=arm64-apple-ios18.0","-std=gnu11","-O1","-g0","-fno-strict-aliasing",
-            "-fwrapv","-fsigned-char","-fvisibility=hidden","-fno-stack-protector","-fno-builtin",
-            "-DLB_STRICT_ORDER","-DGAME_SKYRIM","-w","-nostdlibinc","-isystem",str(resource),"-isystem",str(build.DARWIN)]
+        toolchain = build.toolchain()
         bodies={}
         for label in ("baseline","patched"):
             asm=self.folder/label/"helpers.s"
-            subprocess.run([clang,*flags,"-I",str(self.folder/label/"runtime"),"-S",self.folder/"helpers.c","-o",asm],
+            subprocess.run([toolchain["clang"],*toolchain["compile_flags"],"-I",str(self.folder/label/"runtime"),"-S",self.folder/"helpers.c","-o",asm],
                            capture_output=True,check=True,timeout=60)
             bodies[label]=asm.read_text()
         for op in (r"\bldarh?\b",r"\bstlrh?\b",r"\bdmb\s+\w+"):
