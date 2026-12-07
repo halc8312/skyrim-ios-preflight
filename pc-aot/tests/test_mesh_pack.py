@@ -535,6 +535,21 @@ int main(int argc, char **argv) {
         out = subprocess.run([str(self.cli), 'list', str(archive)], capture_output=True, text=True, timeout=30)
         return out.returncode, out.stdout.split()
 
+    def test_archive_name_storage_handles_empty_indexes_and_a_late_failure(self):
+        archive = self.folder() / 'index.bsa'
+        write_bsa(archive, {})
+        self.assertEqual(self.list_names(archive), (0, ['open=0']))
+
+        names = [f'F{folder:02d}/LongPrefix/File{i:03d}.NIF' for folder in range(12) for i in range(36)]
+        write_bsa(archive, {name: b'' for name in names})
+        # Distinct members keep their archive order and all remain available after open returns.
+        self.assertEqual(self.list_names(archive), (0, ['open=0', *(name.lower() for name in names)]))
+        data = bytearray(archive.read_bytes())
+        self.assertEqual(data[-1], 0)  # With empty payloads, this is the final leaf's terminator.
+        data[-1] = ord('x')
+        archive.write_bytes(data)
+        self.assertEqual(self.list_names(archive), (1, ['open=-4']))
+
     def test_shared_folder_prefix_and_file_name_boundaries(self):
         archive = self.folder() / 'names.bsa'
         folder = 'A' * 246 + '/Meshes'  # 253 bytes plus its terminator in a one-byte length field

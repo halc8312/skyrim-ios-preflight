@@ -14,8 +14,11 @@
 #include <unistd.h>
 #include <zlib.h>
 
-typedef struct { char *name; uint32_t size, offset; } Entry;
-struct SkyrimBsa { int fd; uint32_t flags; Entry *e; size_t n; };
+typedef struct {
+    union { const uint8_t *folder_record; const char *name; };
+    uint32_t size, offset;
+} Entry;
+struct SkyrimBsa { int fd; uint32_t flags; Entry *e; size_t n; char *paths; };
 
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
@@ -56,7 +59,7 @@ static int valid_folder_name(const uint8_t *name, size_t n) {
 void skyrim_bsa_close(SkyrimBsa *a) {
     if (!a) return;
     if (a->fd >= 0) close(a->fd);
-    for (size_t i = 0; i < a->n; ++i) free(a->e[i].name);
+    free(a->paths);
     free(a->e);
     free(a);
 }
@@ -75,8 +78,8 @@ static int open_archive(int fd, size_t metadata_limit, SkyrimBsa **out) {
     a->flags = flags;
     if (folder_offset != 36 || nfolders > 1000000 || nfiles > 5000000 || !(flags & 1) || !(flags & 2)) { skyrim_bsa_close(a); return -3; }
     /* Every expanded path may repeat a full byte-length folder prefix. */
-    const uint64_t maximum = sizeof *a + sizeof(Entry) + 1u + (uint64_t)nfolders * 17u +
-        (uint64_t)nfiles * (16u + sizeof(Entry) + UINT8_MAX + 2u) + folder_names + (uint64_t)file_names * 2u;
+    const uint64_t maximum = sizeof *a + 1u + (uint64_t)nfolders * 17u +
+        (uint64_t)nfiles * (16u + sizeof(Entry) + UINT8_MAX) + folder_names + (uint64_t)file_names * 2u;
     if (maximum > metadata_limit) { skyrim_bsa_close(a); return -4; }
     /* folder records (16 bytes each), then per folder: name (length byte + chars) and its file records (16 bytes each) */
     const size_t table_len = (size_t)nfolders * 16 + (size_t)nfiles * 16 + (size_t)nfolders + folder_names;
@@ -84,10 +87,12 @@ static int open_archive(int fd, size_t metadata_limit, SkyrimBsa **out) {
     if ((uint64_t)folder_offset + total > (uint64_t)st.st_size) { skyrim_bsa_close(a); return -4; }
     uint8_t *t = malloc(total ? total : 1);
     if (!t || pread_all(a->fd, t, total, folder_offset)) { free(t); skyrim_bsa_close(a); return -4; }
-    a->e = calloc(nfiles ? nfiles : 1, sizeof *a->e);
-    if (!a->e) { free(t); skyrim_bsa_close(a); return -1; }
+    if (nfiles) {
+        a->e = malloc((size_t)nfiles * sizeof *a->e);
+        if (!a->e) { free(t); skyrim_bsa_close(a); return -1; }
+    }
     const uint8_t *names = t + table_len;
-    size_t pos = (size_t)nfolders * 16, name_at = 0, k = 0;
+    size_t pos = (size_t)nfolders * 16, name_at = 0, path_bytes = 0, k = 0;
     for (uint32_t f = 0; f < nfolders; ++f) {
         const uint32_t count = le32(t + (size_t)f * 16 + 8);
         if (pos >= table_len) { free(t); skyrim_bsa_close(a); return -4; }
@@ -118,23 +123,37 @@ static int open_archive(int fd, size_t metadata_limit, SkyrimBsa **out) {
             if (!end || !valid_name_component(leaf, (size_t)(end - leaf))) {
                 free(t); skyrim_bsa_close(a); return -4;
             }
-            size_t flen = (size_t)(end - leaf);
-            char *name = malloc(prefix + flen + 1);
-            if (!name) { free(t); skyrim_bsa_close(a); return -1; }
-            memcpy(name, folder, prefix);
-            for (size_t q = 0; q < flen; ++q) name[prefix + q] = (char)tolower(leaf[q]);
-            name[prefix + flen] = 0;
-            name_at += flen + 1;
-            a->e[k].name = name;
+            size_t leaf_bytes = (size_t)(end - leaf) + 1;
+            name_at += leaf_bytes;
+            path_bytes += prefix + leaf_bytes;  /* covered by maximum above */
+            a->e[k].folder_record = prefix ? folder - 1 : NULL;
             a->e[k].size = le32(rec + 8);
             a->e[k].offset = le32(rec + 12);
             ++k;
-            a->n = k;
         }
+    }
+    if (k != nfiles) { free(t); skyrim_bsa_close(a); return -4; }
+    if (path_bytes) {
+        a->paths = malloc(path_bytes);
+        if (!a->paths) { free(t); skyrim_bsa_close(a); return -1; }
+    }
+    /* The prior pass verified every terminator. All member names share the
+     * archive's lifetime, so give callers stable pointers in one allocation. */
+    char *path = a->paths;
+    const uint8_t *leaf = names;
+    for (size_t i = 0; i < k; ++i) {
+        const uint8_t *folder = a->e[i].folder_record;
+        a->e[i].name = path;
+        if (folder) {
+            memcpy(path, folder + 1, *folder);
+            path += *folder;
+        }
+        while (*leaf) *path++ = (char)tolower(*leaf++);
+        *path++ = '\0';
+        ++leaf;
     }
     free(t);
     a->n = k;
-    if (k != nfiles) { skyrim_bsa_close(a); return -4; }
     *out = a;
     return 0;
 }
