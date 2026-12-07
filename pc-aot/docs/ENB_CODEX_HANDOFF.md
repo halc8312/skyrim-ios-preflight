@@ -30,7 +30,7 @@ GitHub Actionsの`ios-preflight.yml`を`enb_preset_trial=true`で手動実行す
 
 取り込み後、Windows上のUbuntu（WSL）で、GCCによるENBの解析とレポート3件、MOD機能検出10件、診断データの検証2件が合格しました。D3D9の画素試験は、上流のLinuxで17件が合格しています。2026-11-24の環境で試験用バイナリとApple SDKが必要だった項目は保留しました。画素試験は2026-12-01に再実行しました。
 
-**iPhoneでENBはまだ効きません**（アプリへの接続が未完了）。ただし、`.fx` を実際に実行して画素を検証するところまでは、Linux（ネイティブDXVK＋ソフトウェアVulkan＋vkd3d-shader 2.0）で実装・検証済みです。
+プリセット固有の `.fx` を動かす試作では、LinuxのDXVK、ソフトウェアVulkan、vkd3d-shader 2.0で実際の画素を照合済みです。iPhone向けの通常ホストでゲーム画面に適用できるのは、上記の色調設定と対応するLUTです。
 
 | 部分 | 状態 | 場所 |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ GitHub Actionsの`ios-preflight.yml`を`enb_preset_trial=true`で手動実行す
 | passの実行（D3D9の公開インターフェース経由）：シェーダー作成、定数表（CTAB）からの定数・サンプラーの結び付け、HLSLの初期値、複数pass、縮小した中間画像、名前付き `RenderTarget<N>`、状態の保存と復元、シーン内での呼び出し拒否 | 実装。**ネイティブDXVK＋lavapipe上で、全画素をCPUの値と比較して合格** | `enb_exec.{h,cpp}`、`experiments/enb-exec` |
 | プリセット全体の実行：ini値のUI変数への反映、`#include` の展開、ENB変数、TextureBloom/Lens/Adaptationの受け渡し、品質ごとの縮小、省いた段の中立画像、効果単位の無効化 | 実装。同上のデバイスで合格（17件） | `enb_runtime.{h,cpp}` |
 | 起動時の選択、`SKYRIM_IOS_ENB` | 診断用に実装。Apple SDK未確認 | `mod_manager.m`、`enb_preset.c` |
-| アプリのPresent経路への接続、ゲームの時刻・天候・室内の取得、HUD直前の位置 | **未実装**（Apple SDK・固定版生成物が必要） | — |
+| プリセットの `.fx` を本編で実行する描画経路、時刻・天候・室内の取得、HUD直前への組み込み | 未実装。HUDの前後で単一の色調効果を入れ替える画素比較はPCで実施 | `experiments/d3d9-present-grade` |
 | シェーダーコンパイル関数（`EnbEffectExec::Compile`） | `ps_2_0` など既存のD3D9プロファイルに対応する共通関数を実装。単体試験で使用し、iOSホストはオプションでコンパイル対象に含める | `enb_shader_compile.{h,cpp}`、`tests/test_enb_exec.py` |
 | 深度（TextureDepth）の供給、ブルーム・順応・レンズの**内部の計算**（ENB本体が行う部分） | 未実装。現状は、プリセットの `enbbloom.fx` などが書く内容をそのまま実行するだけ。ENB本体固有の処理は再現していない | — |
 

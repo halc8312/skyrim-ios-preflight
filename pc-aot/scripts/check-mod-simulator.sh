@@ -81,6 +81,8 @@ if (( status != 0 )); then
     if fixture="$(xcrun simctl get_app_container "$UDID" org.skyrimios.tests.modscreens data)"; then
         marker="$fixture/Library/Application Support/SkyrimIOS/launch.json"
         if [[ -f "$marker" ]]; then cp "$marker" "$EVIDENCE/launch.json"; fi
+        trace="$fixture/Documents/settings-menu-requests.txt"
+        if [[ -f "$trace" ]]; then cp "$trace" "$EVIDENCE/settings-menu-requests.txt"; fi
     fi
 fi
 if [[ -d "$result" ]]; then
@@ -211,6 +213,7 @@ if [[ "$mode" == enb-preset ]]; then
     exit 0
 fi
 python3 "$PREP" verify "$container" "$RUN/work/Fixtures" "$EVIDENCE/summary.json"
+cp "$container/Documents/settings-menu-requests.txt" "$EVIDENCE/settings-menu-requests.txt"
 python3 - "$container/Documents/settings-menu-requests.txt" <<'PY'
 from pathlib import Path
 import sys

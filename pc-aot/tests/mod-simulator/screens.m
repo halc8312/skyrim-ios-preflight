@@ -296,21 +296,21 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTFail(@"Files could not locate %@ at stage %lu. %@", name, (unsigned long)stage, self.app.debugDescription);
     return nil;
 }
-- (void)pick:(NSString *)name folder:(BOOL)folder importedPackage:(NSString *)package {
+- (void)pick:(NSString *)name folder:(BOOL)folder showing:(XCUIElement *)destination {
     XCUICoordinate *fallback = nil;
     XCUIElement *item = [self locateFile:name fallback:&fallback];
     [self capture:[@"picker-" stringByAppendingString:name]];
     if (fallback) [fallback tap]; else [item tap];
     XCUIElement *picker = self.app.navigationBars[@"FullDocumentManagerViewControllerNavigationBar"];
     XCUIElement *files = self.app.collectionViews[@"File View"];
-    XCUIElement *result = package ? self.app.tables[@"mod-hub"].staticTexts[package] : nil;
-    // A file tap can import immediately. Allow the remote Files view to
-    // dismiss before querying a confirmation button from that process.
+    // Files may dismiss itself after the first tap. When a native result is
+    // known, wait on that result; the remote picker can linger in the AX tree.
     NSPredicate *closed = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
         (void)obj; (void)bindings;
+        if (destination && destination.exists) return YES;
         return !picker.exists && !files.exists;
     }];
-    if (!result || ![result waitForExistenceWithTimeout:4]) {
+    if (!destination || ![destination waitForExistenceWithTimeout:4]) {
         XCTNSPredicateExpectation *automatic = [[XCTNSPredicateExpectation alloc] initWithPredicate:closed object:self.app];
         if ([XCTWaiter waitForExpectations:@[automatic] timeout:3] != XCTWaiterResultCompleted) {
             NSArray *labels = folder ? @[@"Open", @"Choose"] : @[@"Open", @"Choose", @"Copy", @"Import"];
@@ -319,13 +319,16 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
             if ([confirm waitForExistenceWithTimeout:6] && confirm.hittable) [confirm tap];
         }
     }
+    if (destination) {
+        XCTAssertTrue([destination waitForExistenceWithTimeout:30], @"Missing app result after selecting %@", name);
+        return;
+    }
     XCTNSPredicateExpectation *dismissed = [[XCTNSPredicateExpectation alloc] initWithPredicate:closed object:self.app];
     XCTAssertEqual([XCTWaiter waitForExpectations:@[dismissed] timeout:18], XCTWaiterResultCompleted,
                    @"Files did not close after selecting %@", name);
-    if (package) XCTAssertTrue([result waitForExistenceWithTimeout:12], @"Missing imported package %@", package);
 }
 - (void)pick:(NSString *)name folder:(BOOL)folder {
-    [self pick:name folder:folder importedPackage:nil];
+    [self pick:name folder:folder showing:nil];
 }
 - (void)recordNexusResult:(NSString *)result detail:(NSString *)detail {
     [self capture:[@"nexus-live-" stringByAppendingString:result]];
@@ -495,7 +498,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-StartAtEnbModSection"];
     [self launchEnbHub];
     [[self findRow:@"Add an archive or character preset"] tap];
-    [self pick:@"00 AuthoredEnb.zip" folder:NO importedPackage:@"00 AuthoredEnb"];
+    [self pick:@"00 AuthoredEnb.zip" folder:NO showing:self.app.tables[@"mod-hub"].staticTexts[@"00 AuthoredEnb"]];
     [self openModDetails:@"00 AuthoredEnb"];
     [self findRow:@"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer."];
     [self.app.buttons[@"Color LUT"] tap];
@@ -504,7 +507,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"00 AuthoredEnb"];
 
     [[self findRow:@"Add a folder"] tap];
-    [self pick:@"01 AuthoredEnbFolder" folder:YES importedPackage:@"01 AuthoredEnbFolder"];
+    [self pick:@"01 AuthoredEnbFolder" folder:YES showing:self.app.tables[@"mod-hub"].staticTexts[@"01 AuthoredEnbFolder"]];
     [self openModDetails:@"01 AuthoredEnbFolder"];
     [self findRow:@"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer."];
     [self capture:@"enb-preset-folder"];
@@ -1451,7 +1454,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 
     XCUIElement *installer = self.app.navigationBars[@"Step 1/1"];
     [[self findRow:@"Add an archive or character preset"] tap];
-    [self pick:@"AuthoredDlcConditions.zip" folder:NO];
+    [self pick:@"AuthoredDlcConditions.zip" folder:NO showing:installer];
     XCTAssertTrue([installer waitForExistenceWithTimeout:15]);
     [self findRow:@"Installed and enabled DLC only"];
     [self cancelInstaller:installer];
@@ -1556,13 +1559,13 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self setMod:@"AuthoredZip" enabled:NO];
 
     [[self findRow:@"Add an archive or character preset"] tap];
-    [self pick:@"AuthoredDlcConditions.zip" folder:NO];
+    [self pick:@"AuthoredDlcConditions.zip" folder:NO showing:installer];
     XCTAssertTrue([installer waitForExistenceWithTimeout:15]);
     [self findRow:@"No DLC inherited from Default"];
     [self cancelInstaller:installer];
 
     [[self findRow:@"Add an archive or character preset"] tap];
-    [self pick:@"AuthoredInstaller.zip" folder:NO];
+    [self pick:@"AuthoredInstaller.zip" folder:NO showing:installer];
     // The package is named in the compact header or the regular navigation prompt.
     XCTAssertTrue([installer waitForExistenceWithTimeout:15]);
     XCUIElement *description = self.app.staticTexts[@"mod-installer-description"];
@@ -1586,7 +1589,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self findRow:@"AuthoredInstaller"];
 
     [[self findRow:@"Add a folder"] tap];
-    [self pick:@"AuthoredCancelledInstaller" folder:YES];
+    [self pick:@"AuthoredCancelledInstaller" folder:YES showing:installer];
     XCTAssertTrue([installer waitForExistenceWithTimeout:15]);
     [self cancelInstaller:installer];
     XCTAssertFalse(self.app.staticTexts[@"AuthoredCancelledInstaller"].exists);
@@ -1601,7 +1604,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertFalse(self.app.staticTexts[@"AuthoredBrokenInstaller"].exists);
 
     [[self findRow:@"Add a folder"] tap];
-    [self pick:@"AuthoredFolderInstaller" folder:YES];
+    [self pick:@"AuthoredFolderInstaller" folder:YES showing:installer];
     XCTAssertTrue([installer waitForExistenceWithTimeout:15]);
     XCTAssertTrue([description waitForExistenceWithTimeout:8]);
     XCTAssertTrue([description.label containsString:@"Choose an expanded-folder sample"]);
@@ -1617,7 +1620,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         NSString *name = fixture[0];
         BOOL folder = !name.pathExtension.length;
         [[self findRow:(folder ? @"Add a folder" : @"Add an archive or character preset")] tap];
-        [self pick:name folder:folder];
+        [self pick:name folder:folder showing:installer];
         XCTAssertTrue([installer waitForExistenceWithTimeout:15]);
         if (folder) [[self findRow:@"Unavailable sample"] tap];
         [installer.buttons[@"Install"] tap];
