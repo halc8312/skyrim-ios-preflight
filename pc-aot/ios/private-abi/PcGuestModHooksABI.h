@@ -168,8 +168,12 @@ enum SkyrimEceNoseNotice {
     SkyrimEceNoseMenu = 1, SkyrimEceNoseMenuEnd, SkyrimEceNoseBegin, SkyrimEceNoseEnd,
     SkyrimEceNoseFace, SkyrimEceNoseHead, SkyrimEceNoseHeadEnd, SkyrimEceNoseLookup,
     SkyrimEceNoseLookupEnd, SkyrimEceNoseParse, SkyrimEceNoseParsed, SkyrimEceNoseConstructed,
-    SkyrimEceNoseRetiring, SkyrimEceNoseMorph, SkyrimEceNoseMorphRecord, SkyrimEceNosePartLayout, SkyrimEceNoseParseDone
+    SkyrimEceNoseRetiring, SkyrimEceNoseMorph, SkyrimEceNoseMorphRecord, SkyrimEceNosePartLayout, SkyrimEceNoseParseDone,
+    SkyrimEceNoseReaderReady, SkyrimEceNoseReaderDone
 };
+/* A new loader advertises this notification in Parse's third argument.
+ * The sentinel selects a read-only observation and never serves as a receipt. */
+#define PC_GUEST_ECE_READER_REQUEST UINT64_MAX
 typedef struct {
     uint64_t (*notify)(const struct CPU *, enum SkyrimEceNoseNotice, uint32_t first, uint32_t second,
                        uint32_t third, uint32_t fourth, uint64_t receipt);

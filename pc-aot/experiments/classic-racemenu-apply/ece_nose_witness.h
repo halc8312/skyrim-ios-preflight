@@ -7,6 +7,16 @@
 
 struct CPU;
 
+enum EceArgonianMember { NoReaderRequest, UnknownMember, DifferentLayout, MatchingLayout };
+
+/* A filter for the compressed female Argonian CharGen member in the fixed
+ * English LE archive. The coordinates alone cannot identify the backing file. */
+static inline enum EceArgonianMember ece_argonian_member_layout(uint32_t start, uint32_t cursor,
+                                                               uint32_t expanded) {
+    if (start > UINT32_MAX - 4 || cursor != start + 4) return UnknownMember;
+    return start == 0x4284D1C1 && expanded == 457967 ? MatchingLayout : DifferentLayout;
+}
+
 typedef bool (*EceNoseRead)(void *context, uint32_t address, void *output, size_t size);
 /* The hosting fixture owns source validation, independently of the selected
  * path. Begin scopes an already-open source and finish validates that receipt. */

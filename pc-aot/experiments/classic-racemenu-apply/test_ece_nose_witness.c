@@ -2,6 +2,7 @@
 #include "funcs_exe.h"
 #include "lift_prelude.h"
 #include "ece_nose_witness.h"
+#include "PcGuestModHooksABI.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -39,7 +40,28 @@ static uint16_t geometry_vertices;
 
 void test_original_lookup(CPU *owner);
 void test_original_lookup_only(CPU *owner);
-void test_parser_constructor(CPU *owner);
+void test_parser_constructor(CPU *owner, bool observe);
+void test_app_loader(CPU *owner);
+bool skyrim_ece_nose_guest_selected;
+static bool app_loader, request_reader;
+static unsigned reader_events, reader_stage;
+uint64_t skyrim_ece_nose_guest_notify(const CPU *owner, enum SkyrimEceNoseNotice site, uint32_t slot,
+                                     uint32_t reader, uint32_t third, uint32_t fourth, uint64_t ticket) {
+    assert(owner == &cpu && app_loader && !fourth && !ticket);
+    if (site == SkyrimEceNoseParse) {
+        assert(reader_stage++ == 0 && slot == LOADER_PATH && reader == STREAM_SLOT && third == 1);
+        return request_reader ? PC_GUEST_ECE_READER_REQUEST : 0;
+    }
+    assert(request_reader && !third && slot == STREAM_SLOT);
+    if (site == SkyrimEceNoseReaderReady) {
+        assert(reader_stage++ == 1 && reader == READER && M32(slot) == M32(reader + 0x10));
+        assert(M32(reader) == 0x11191D8);
+        ++reader_events;
+    } else {
+        assert(site == SkyrimEceNoseReaderDone && reader_stage++ == 2 && reader == 1 && M32(slot) == STREAM);
+    }
+    return 0;
+}
 
 static uint32_t record_address(uint32_t ordinal) {
     return ordinal < 0xB0 ? RECORD + ordinal * TRI_RECORD_BYTES : TRI_RECORDS;
@@ -117,15 +139,18 @@ void f_B2A320(CPU *c) { assert(c->r[1] == READER); c->r[4] += 4; }
 void f_406890(CPU *c) { assert(c->r[1] == STREAM); c->r[4] += 4; }
 void f_AC6FB0(CPU *c) { (void)c; abort(); }
 void f_A47E00(CPU *c) { (void)c; abort(); }
-void f_59EF90(CPU *c) {
+void test_parser_tail(CPU *c, bool observe) {
     assert(M32(c->r[4] + 8) == STREAM_SLOT);
     CPU caller = *c;
-    test_parser_constructor(c);
+    unsigned before = reader_events;
+    test_parser_constructor(c, observe);
+    assert(reader_events == before + (unsigned)observe);
     assert(c->r[0] == READER && M32(READER + 0x10) == STREAM);
     *c = caller;
     c->r[0] = 1;
     c->r[4] += 12;
 }
+void f_59EF90(CPU *c) { test_parser_tail(c, false); }
 void f_A48D60(CPU *c) {
     uint32_t bytes = M32(c->r[4] + 4);
     assert(bytes == 0x30 || bytes == 0x20);
@@ -178,7 +203,8 @@ static void original_parse(void) {
     M32(PARSE_STACK + 8) = kind == STALE_PARSER_PATH ? STALE_PATH : LOADER_PATH;
     M32(PARSE_STACK + 12) = NAME_REF;
     M32(PARSE_STACK + 16) = 0;
-    f_5A0710(&cpu);
+    if (app_loader) test_app_loader(&cpu);
+    else f_5A0710(&cpu);
     assert(cpu.r[4] == PARSE_STACK + 4 && cpu.r[0] == ENTRY && M32(TLS_DATA + 0x4AC) == 0);
 }
 
@@ -459,6 +485,15 @@ int main(int argc, char **argv) {
     test_both_records(false, false);
     test_both_records(true, false);
     test_both_records(false, true);
+    app_loader = true;
+    kind = UNVERIFIED_SOURCE;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        skyrim_ece_nose_guest_selected = mode > 0;
+        request_reader = mode == 2;
+        reader_stage = 0;
+        original_parse();
+        assert(reader_stage == (request_reader ? 3u : mode));
+    }
     free(MEM);
     return 0;
 }

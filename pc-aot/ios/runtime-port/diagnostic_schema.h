@@ -138,6 +138,7 @@ typedef enum SkyrimDiagnosticSettingKey {
     X("IOS_CAMERA_CULL", "^IOS_CAMERA_CULL schema=1 stages=[1357] producer=(?:[0-9]|[1-9][0-9]|1[0-2][0-9])(?:,(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])){2} first=(?:[0-9]|[1-9][0-9]|1[0-2][0-9])(?:,(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])){2} second=(?:[0-9]|[1-9][0-9]|1[0-2][0-9])(?:,(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])){2}$") \
     X("IOS_ECE_TRI", "^IOS_ECE_TRI schema=1 (?:source=0 parsed=0|source=[0-2] parsed=1)$") \
     X("IOS_ECE_ARGONIAN", "^IOS_ECE_ARGONIAN schema=1 stream=(?:none|loose|archive|other) entry=[01]$") \
+    X("IOS_ECE_ARGONIAN_MEMBER", "^IOS_ECE_ARGONIAN_MEMBER schema=1 layout=(?:unknown|different|matches)$") \
     X("IOS_ECE_CACHE", "^IOS_ECE_CACHE schema=1 verified=[01]$") \
     X("IOS_ECE_LAYOUT", "^IOS_ECE_LAYOUT schema=1 complete=[01]$") \
     X("IOS_ECE_EDIT", "^IOS_ECE_EDIT schema=1 status=(?:[6-9]|1[0-4])$") \

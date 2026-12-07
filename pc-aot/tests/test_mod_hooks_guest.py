@@ -304,6 +304,12 @@ class OwnedLiftTests(unittest.TestCase):
             from_end = tri_original.index(b"\n}\n", from_start) + len(b"\n}\n")
             self.assertIn(tri_original[from_start:from_end], tri_stage)
             self.assertEqual(tri_stage.count(b"ece_nose_parse(c,"), 1)
+            self.assertEqual(tri_stage.count(b"ece_facegen_parse(c, observe_reader);"), 1)
+            # Archive Open, buffered Read, refill and the shared copy retain
+            # their stock bodies across the complete normal-app composition.
+            self.assertTrue({"exe_256.c", "exe_257.c", "exe_258.c", "exe_279.c", "exe_467.c"}.isdisjoint(staged))
+            self.assertEqual(tri_stage.count(b"void f_59EF90(CPU *c) { ece_facegen_parse(c, false); }"), 1)
+            self.assertEqual(tri_stage.count(b"ECE_NOSE_NOTIFY(ReaderReady,"), 1)
             reader = (root / "gen" / "exe_261.c").read_bytes()
             start, end = hooks.function_span(reader, "f_A580A0")
             caller = re.search(rb"LOOSE_READ_RETURN\s*=\s*(0x[0-9A-F]+)",

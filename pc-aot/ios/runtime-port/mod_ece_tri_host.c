@@ -43,13 +43,16 @@ static atomic_bool nose_observed;
 static atomic_uint nose_attempts;
 static bool detailed_diagnostics;
 static atomic_uint argonian_reports;
+static atomic_uint argonian_member_reports;
 enum ArgonianPhase { NoPreview, Preview, Face, Head, Lookup, Returned, HeadEnded };
 enum ArgonianStream { NoLocalParse, LooseParser, ArchiveParser, OtherParser };
 static _Thread_local struct {
     enum ArgonianPhase phase;
     uint32_t menu, actor, preview, race, face, path;
+    uint32_t reader_slot, member_stream;
     enum ArgonianStream stream;
-    bool entry;
+    enum EceArgonianMember member;
+    bool entry, saw_reader, completed_reader;
 } argonian;
 static pthread_mutex_t tri_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { uint32_t entry, tri; uint64_t serial; SkyrimEcePart part; } EceCachedTri;
@@ -113,6 +116,7 @@ bool skyrim_ece_tri_configure(int data, SkyrimEceProfileDigest digest) {
     }
     ++launch;
     atomic_store_explicit(&argonian_reports, 0, memory_order_relaxed);
+    atomic_store_explicit(&argonian_member_reports, 0, memory_order_relaxed);
     atomic_store_explicit(&nose_attempts, 0, memory_order_relaxed);
     configured = true;
     return true;
@@ -235,10 +239,40 @@ static bool argonian_event(enum SkyrimEceNoseNotice site, uint32_t a, uint32_t b
             if (type == ARCHIVE_STREAM || type == ARCHIVE_ENTRY_STREAM) argonian.stream = ArchiveParser;
             else if (type == LOOSE_STREAM && !word(stream + LOOSE_BACKING_STREAM)) argonian.stream = LooseParser;
             else argonian.stream = OtherParser;
+            if (type == ARCHIVE_ENTRY_STREAM && c == 1) {
+                argonian.member = UnknownMember;
+                argonian.reader_slot = b;
+                argonian.member_stream = stream;
+                argonian.saw_reader = argonian.completed_reader = false;
+                return true;
+            }
+        }
+        break;
+    case SkyrimEceNoseReaderReady:
+        if (argonian.phase == Lookup && argonian.member != NoReaderRequest) {
+            const bool expected = a == argonian.reader_slot && !argonian.saw_reader && !argonian.completed_reader;
+            argonian.saw_reader = true;
+            argonian.member = UnknownMember;
+            if (!expected || !a || b < FIRST_MAPPED || (b & 3) || b > UINT32_MAX - 0x13 ||
+                referenced_stream(a) != argonian.member_stream || word(b) != 0x11191D8 ||
+                word(b + 0x10) != argonian.member_stream || word(argonian.member_stream) != ARCHIVE_ENTRY_STREAM ||
+                word(ARCHIVE_ENTRY_STREAM + 4) != 0xA3B950) break;
+            argonian.member = ece_argonian_member_layout(word(argonian.member_stream + 0x10),
+                                                         word(argonian.member_stream + 0x14),
+                                                         word(argonian.member_stream + 4));
+        }
+        break;
+    case SkyrimEceNoseReaderDone:
+        if (argonian.phase == Lookup && argonian.member != NoReaderRequest) {
+            if (argonian.completed_reader || !argonian.saw_reader || !b || a != argonian.reader_slot ||
+                referenced_stream(a) != argonian.member_stream) argonian.member = UnknownMember;
+            argonian.completed_reader = true;
+            argonian.reader_slot = 0;
         }
         break;
     case SkyrimEceNoseLookupEnd:
         if (argonian.phase == Lookup) {
+            if (argonian.member != NoReaderRequest && !argonian.completed_reader) argonian.member = UnknownMember;
             argonian.entry = entry_tri(a) != 0;
             argonian.phase = Returned;
         }
@@ -256,6 +290,15 @@ static bool argonian_event(enum SkyrimEceNoseNotice site, uint32_t a, uint32_t b
                 fprintf(stderr, "IOS_ECE_ARGONIAN schema=1 stream=%s entry=%u\n",
                         names[argonian.stream], (unsigned)argonian.entry);
                 errno = previous;
+            }
+            if (argonian.member != NoReaderRequest) {
+                static const char *const layout[] = {"", "unknown", "different", "matches"};
+                const unsigned mask = 1u << (unsigned)argonian.member;
+                if (!(atomic_fetch_or_explicit(&argonian_member_reports, mask, memory_order_relaxed) & mask)) {
+                    const int previous = errno;
+                    fprintf(stderr, "IOS_ECE_ARGONIAN_MEMBER schema=1 layout=%s\n", layout[argonian.member]);
+                    errno = previous;
+                }
             }
         }
         argonian.phase = NoPreview;
@@ -358,8 +401,8 @@ static uint64_t begin_read(const struct CPU *cpu, uint32_t path, uint32_t stream
     current.nose = nose;
     current.part = part;
     current.witness = false;
+    if (current.next >= UINT64_MAX - 1) current.next = 0;
     current.ticket = ++current.next;
-    if (!current.ticket) current.ticket = ++current.next;
     current.reference = nose ? stream : 0;
     if (nose) stream = referenced_stream(stream);
     current.stream = stream;
@@ -511,11 +554,13 @@ uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNo
                 argonian.race = third;
                 argonian.phase = Preview;
                 argonian.stream = NoLocalParse;
+                argonian.member = NoReaderRequest;
                 argonian.entry = false;
                 return 1;
             }
         } else if (argonian.phase != NoPreview) {
             const bool follow = argonian_event(site, first, second, third, fourth, ticket);
+            if (site == SkyrimEceNoseParse && follow) return PC_GUEST_ECE_READER_REQUEST;
             /* Keep independent, pre-existing resource lifetime callbacks active. */
             if (site != SkyrimEceNoseParse && site != SkyrimEceNoseParsed && site != SkyrimEceNoseConstructed &&
                 site != SkyrimEceNoseRetiring && site != SkyrimEceNoseParseDone) return follow;
@@ -609,6 +654,7 @@ uint64_t skyrim_ece_nose_app_observe(const struct CPU *cpu, enum SkyrimEceNoseNo
     }
     case SkyrimEceNoseMenu: case SkyrimEceNoseParse: case SkyrimEceNoseParsed:
     case SkyrimEceNoseConstructed: case SkyrimEceNoseParseDone: case SkyrimEceNoseRetiring:
+    case SkyrimEceNoseReaderReady: case SkyrimEceNoseReaderDone:
         break;
     }
     return 0;

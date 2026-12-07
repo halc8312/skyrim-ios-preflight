@@ -106,15 +106,31 @@ class EceNoseWitnessTests(unittest.TestCase):
                 # units. Run the pinned fresh-parse wrapper and morph selector
                 # against the same authored memory/geometry fixture.
                 if name == "exe_66.c":
-                    start, end = function_span(original, "59EF90")
-                    reader = original[start:end]
-                    constructor = b"SPILL(); f_AC6840(c); RELOAD();\n"
-                    self.assertEqual(reader.count(constructor), 1)
-                    prefix = reader[:reader.index(constructor) + len(constructor)]
+                    app = stage(name, original, app_base=original)
+                    start = app.index(b"\nstatic void ece_facegen_parse(")
+                    end = app.index(b"\n}\n", start) + 3
+                    reader = app[start:end]
+                    event = b"if (observe) ECE_NOSE_NOTIFY(ReaderReady, M32(esp + 0x48u), eax, 0, 0, 0);\n"
+                    self.assertEqual(reader.count(event), 1)
+                    prefix = reader[:reader.index(event) + len(event)]
                     # Run the original parser up to the return of its stream
                     # constructor, then hand control back to the test wrapper.
-                    prefix = prefix.replace(b"void f_59EF90(", b"void test_parser_constructor(", 1)
+                    prefix = prefix.replace(b"static void ece_facegen_parse(", b"void test_parser_constructor(", 1)
+                    # Use the shipping declaration/macro and its enum at this
+                    # real call site. Test storage and virtual Open are hosted.
+                    fixture += b'#include "PcGuestModHooksABI.h"\n'
+                    for macro in (b"ECE_NOSE_NOTIFY", b"ece_nose_parse", b"ece_nose_parsed"):
+                        matches = [line for line in app.splitlines(keepends=True)
+                                   if line.startswith(b"#define " + macro + b"(")]
+                        fixture += matches[-1]
                     fixture += prefix + b"    SPILL(); return;\nL_59EFD4: __builtin_trap();\n}\n"
+                    start, end = function_span(app, "5A0710")
+                    # The complete shipping outer function calls the same prefix;
+                    # only the body after the constructor is a test return.
+                    fixture += b"void test_parser_tail(CPU *, bool);\n"
+                    fixture += app[start:end].replace(b"void f_5A0710(", b"void test_app_loader(", 1).replace(
+                        b"ece_facegen_parse(c, observe_reader)", b"test_parser_tail(c, observe_reader)", 1)
+                    fixture += b"#undef ece_nose_parse\n#undef ece_nose_parsed\n#undef ECE_NOSE_NOTIFY\n"
                 for function in {"exe_66.c": ("5A0710", "5A0660"), "exe_67.c": ("5A4870",),
                                  "exe_68.c": ("5A7570", "5A75F0")}.get(name, ()):
                     start, end = function_span(staged, function)
@@ -151,7 +167,8 @@ class EceNoseWitnessTests(unittest.TestCase):
                 flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
                 if sys.platform.startswith("linux"):
                     flags += ["-fno-pie", "-no-pie"]
-            subprocess.run([compiler, *flags, "-I", HERE, "-isystem", directory,
+            subprocess.run([compiler, *flags, "-I", HERE, "-I", ROOT / "ios/private-abi",
+                            "-I", ROOT / "experiments/fuz-voice", "-isystem", directory,
                             "-isystem", gen, "-isystem", runtime, entry,
                             HERE / "ece_nose_witness.c", HERE / "ece_head_geometry.c",
                             HERE / "test_ece_nose_witness.c", "-o", binary],

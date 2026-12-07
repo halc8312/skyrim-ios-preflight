@@ -126,9 +126,18 @@ def lookup(function):
 
 def parse(function, *, app=False):
     function = insert(function, b"L_5A0710:\n", before=b"    bool ece_fresh = false;\n")
-    function = insert(function, call("5A078B", "59EF90"),
-                      b"    const uint64_t ece_receipt = ece_nose_parse(c, edi, M32(esp + 4u));\n",
-                      b"    ece_fresh = ece_nose_parsed(c, ece_receipt, (uint8_t)eax != 0);\n")
+    stock_call = call("5A078B", "59EF90")
+    declaration = b"    const uint64_t ece_receipt = ece_nose_parse(c, edi, M32(esp + 4u));\n"
+    completion = b"    ece_fresh = ece_nose_parsed(c, ece_receipt, (uint8_t)eax != 0);\n"
+    if app:
+        declaration = (b"    const uint32_t ece_slot = M32(esp + 4u);\n"
+                       b"    const uint64_t ece_answer = ece_nose_parse(c, edi, ece_slot);\n"
+                       b"    const bool observe_reader = ece_answer == PC_GUEST_ECE_READER_REQUEST;\n"
+                       b"    const uint64_t ece_receipt = observe_reader ? 0 : ece_answer;\n")
+        completion += b"    if (observe_reader) ECE_NOSE_NOTIFY(ReaderDone, ece_slot, (uint8_t)eax != 0, 0, 0, 0);\n"
+    function = insert(function, stock_call, declaration, completion)
+    if app:
+        function = function.replace(stock_call, stock_call.replace(b"f_59EF90(c);", b"ece_facegen_parse(c, observe_reader);"))
     if not app:
         return insert(function, call("5A07D3", "5A0550"), after=b"    ece_nose_constructed(ece_fresh, eax);\n")
     function = insert(function, call("5A07D3", "5A0550"),
@@ -190,4 +199,17 @@ def stage(unit, original, *, app_base=None, racemenu=False):
         else:
             body = transform(prior)
         data = data[:start] + body + data[end:]
-    return (APP_DECLARATION if app else DECLARATION) + data
+    prefix = APP_DECLARATION if app else DECLARATION
+    if app and unit == "exe_66.c":
+        start, end = function_span(data, "59EF90")
+        before, after = function_span(original, "59EF90")
+        if data[start:end] != original[before:after]:
+            raise ValueError("Another stage changed the FaceGen parser")
+        reader = data[start:end].replace(b"void f_59EF90(CPU *c)", b"static void ece_facegen_parse(CPU *c, bool observe)")
+        reader = insert(reader, call("59EFD2", "AC6840"),
+                        after=b"    if (observe) ECE_NOSE_NOTIFY(ReaderReady, M32(esp + 0x48u), eax, 0, 0, 0);\n")
+        reader += b"\nvoid f_59EF90(CPU *c) { ece_facegen_parse(c, false); }\n"
+        data = data[:start] + reader + data[end:]
+        prefix += (b"#undef ece_nose_parse\n"
+                   b"#define ece_nose_parse(cpu, path, ref) ECE_NOSE_NOTIFY(Parse, path, ref, 1, 0, 0)\n")
+    return prefix + data

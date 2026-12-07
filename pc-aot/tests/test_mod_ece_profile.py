@@ -384,15 +384,20 @@ class EceProfileTests(unittest.TestCase):
                                    env={**os.environ, "SKYRIM_TEST_ARGONIAN_PHASES": "1"})
             case = None
             argonian = []
+            members = []
             for line in probe.stderr.decode().splitlines():
                 if line.startswith("TEST_ARGONIAN case="):
                     case = int(line.split("=")[1])
                 elif line.startswith("IOS_ECE_ARGONIAN "):
                     argonian.append((case, line))
+                elif line.startswith("IOS_ECE_ARGONIAN_MEMBER "):
+                    members.append((case, line))
             self.assertEqual(argonian, [
                 (i, "IOS_ECE_ARGONIAN schema=1 " + fields) for i, fields in enumerate((
                     "stream=archive entry=1", "stream=none entry=1", "stream=loose entry=1",
                     "stream=other entry=1", "stream=none entry=0"), start=6)])
+            self.assertEqual(members, [(i, "IOS_ECE_ARGONIAN_MEMBER schema=1 layout=" + state)
+                                       for i, state in ((12, "unknown"), (19, "different"), (21, "matches"))])
             heels = [line for line in completed.stderr.decode().splitlines() if line.startswith("IOS_CLASSIC_HIGHHEEL_PEX")]
             self.assertEqual(heels, [
                 "IOS_CLASSIC_HIGHHEEL_PEX schema=1 phase=0 verified=0",

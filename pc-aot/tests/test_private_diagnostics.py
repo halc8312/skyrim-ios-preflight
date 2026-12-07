@@ -123,6 +123,8 @@ class ReceiverTests(unittest.TestCase):
         for stream in ('none', 'loose', 'archive', 'other'):
             for entry in (0, 1):
                 self.schema.line(f'IOS_ECE_ARGONIAN schema=1 stream={stream} entry={entry}')
+        for state in ('unknown', 'different', 'matches'):
+            self.schema.line(f'IOS_ECE_ARGONIAN_MEMBER schema=1 layout={state}')
         for status in range(6,15):
             self.schema.line(f'IOS_ECE_EDIT schema=1 status={status}')
         self.schema.line('IOS_ECE_CACHE schema=1 verified=1')
@@ -249,6 +251,8 @@ class ReceiverTests(unittest.TestCase):
                      'IOS_ECE_TRI schema=1 source=2 parsed=0',
                      'IOS_ECE_ARGONIAN schema=1 stream=verified entry=1',
                      'IOS_ECE_ARGONIAN schema=1 stream=archive entry=1 fd=12',
+                     'IOS_ECE_ARGONIAN_MEMBER schema=1 layout=verified',
+                     'IOS_ECE_ARGONIAN_MEMBER schema=1 layout=matches member=Data/sensitive.tri',
                      'IOS_ECE_NOSE schema=1 female_nord=1 head=1 geometry=1 path=1 fresh=2 record=1',
                      'IOS_ECE_NOSE schema=1 female_nord=1 head=1 geometry=1 path=1 fresh=1 record=1 file=Data/face.tri',
                      'IOS_ECE_TRI schema=1 source=1 parsed=1 path=Data/face.tri',

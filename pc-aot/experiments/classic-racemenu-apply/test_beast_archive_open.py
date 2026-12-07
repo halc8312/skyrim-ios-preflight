@@ -129,6 +129,14 @@ class ArchiveStreamTests(unittest.TestCase):
             # Reopening this member retains the block. Moving between the
             # actual two heads loads a different block into the same buffer.
             female, male = (0x4284D1C1, 0x14C77), (0x426228E3, 0x14930)
+            with archive.open("rb") as original:
+                for start, _ in (female, male):
+                    original.seek(start)
+                    self.assertEqual(int.from_bytes(original.read(4), "little"), 457967)
+            self.assertEqual(self.probe(*args, PIN, mode="layout"), "matches\nmatched")
+            self.assertEqual(self.probe(exe, archive, archive, MEMBER, *male, PIN, mode="layout"),
+                             "different\nrefused")
+            self.assertEqual(self.probe(*args, "00"*32, mode="layout"), "matches\nrefused")
             self.assertEqual(self.probe(*args, PIN, mode="warm", prime=female), "matched")
             self.assertEqual(self.probe(*args, PIN, mode="lost", prime=female), "refused")
             self.assertEqual(self.probe(*args, PIN, mode="refill", prime=male), "matched")

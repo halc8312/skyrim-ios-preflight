@@ -191,7 +191,10 @@ static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
     assert(data >= 0);
     if (getenv("SKYRIM_TEST_ARGONIAN_PHASES")) {
         enum { WRONG_SEX, WRONG_HEAD, FOREIGN_PARSE, REENTER, RELAUNCH, SWITCH_ACTOR,
-               READ_ARCHIVE, NO_LOCAL_PARSE, READ_LOOSE, WRAPPED_LOOSE, NO_ENTRY, REPEAT, DISABLED };
+               READ_ARCHIVE, NO_LOCAL_PARSE, READ_LOOSE, WRAPPED_LOOSE, NO_ENTRY, REPEAT,
+               FOREIGN_THREAD, CHANGED_SLOT, WRONG_READER, NO_OPEN, CHANGED_AFTER, FAILED_PARSE, LOST_COMPLETION,
+               CHANGED_SIZE, DIFFERENT_MEMBER, MATCHING_MEMBER,
+               DISABLED };
         strcpy(GSTR(RELATIVE_PATH), "Actors\\Character\\Character Assets\\FemaleHeadArgonianCharGen.tri");
         M32(RACE + 0x0C) = 0x13740;
         M32(HEAD + 0x7C) = RELATIVE_PATH;
@@ -216,8 +219,32 @@ static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
             M32(ECE_STREAM) = test == READ_LOOSE || test == WRAPPED_LOOSE ? 0x110CD68 : 0x110CBE4;
             M32(ECE_STREAM + 0x30) = test == WRAPPED_LOOSE ? OTHER_TRI : 0;
             if (test != NO_LOCAL_PARSE && test != NO_ENTRY) {
-                assert(!NOSE(Parse, test == FOREIGN_PARSE ? NOSE_NAME : RELATIVE_PATH, ECE_STREAM_SLOT, 0, 0, 0));
+                bool supports = test >= FOREIGN_THREAD && test <= MATCHING_MEMBER;
+                uint64_t answer = NOSE(Parse, test == FOREIGN_PARSE ? NOSE_NAME : RELATIVE_PATH,
+                                       ECE_STREAM_SLOT, supports, 0, 0);
+                assert(answer == (supports ? PC_GUEST_ECE_READER_REQUEST : 0));
                 assert(!skyrim_ece_tri_read_pending);
+                if (supports) {
+                    const uint32_t reader = 0x42000;
+                    M32(reader) = 0x11191D8;
+                    M32(reader + 0x10) = test == WRONG_READER ? OTHER_TRI : ECE_STREAM;
+                    M32(0x110CBE4 + 4) = 0xA3B950;
+                    M32(ECE_STREAM + 4) = test == CHANGED_SIZE ? 1024 : 457967;
+                    M32(ECE_STREAM + 0x10) = test == DIFFERENT_MEMBER ? 0x426228E3 : 0x4284D1C1;
+                    M32(ECE_STREAM + 0x14) = M32(ECE_STREAM + 0x10) + (test == NO_OPEN ? 0 : 4);
+                    if (test == CHANGED_SLOT) M32(ECE_STREAM_SLOT) = 0;
+                    if (test == FOREIGN_THREAD) {
+                        CPU loader = {0};
+                        t_cpu = &loader;
+                        assert(!skyrim_ece_nose_app_observe(&loader, SkyrimEceNoseReaderReady, ECE_STREAM_SLOT,
+                                                            reader, 0, 0, 0));
+                        t_cpu = cpu;
+                    } else assert(!NOSE(ReaderReady, ECE_STREAM_SLOT, reader, 0, 0, 0));
+                    if (test == CHANGED_AFTER) M32(ECE_STREAM_SLOT) = OTHER_TRI;
+                    if (test != LOST_COMPLETION)
+                        assert(!NOSE(ReaderDone, ECE_STREAM_SLOT, test != FAILED_PARSE, 0, 0, 0));
+                    M32(ECE_STREAM_SLOT) = ECE_STREAM;
+                }
             }
             if (test == REENTER) assert(!NOSE(Menu, 0xA5CE2B, MENU, 0, 0, 0));
             if (test == RELAUNCH) {

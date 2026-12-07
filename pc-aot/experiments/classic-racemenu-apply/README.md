@@ -556,6 +556,21 @@ read and before accepting the parse. The owned-input regression runs the
 original loader and the parser up through its complete reader constructor,
 and checks the actual stream passed to virtual Open.
 
+A guest rebuilt with the reader notification can also report
+`IOS_ECE_ARGONIAN_MEMBER schema=1 layout=unknown|different|matches`.
+For this one compressed head, the host compares the reader's retained
+stream and the caller's current slot, then checks the member start,
+post-header cursor, and expanded size against the original English LE
+archive. It checks that the parser returned success and the caller's
+slot still holds the same stream at return. The original male entry has
+the same expanded size and a different start. A match leaves the backing
+file and bytes unverified.
+A missing or changed reader leaves the layout unknown. Each outcome is
+reported once per launch. A cache hit that skips parsing produces no
+member record. Build 67's guest emits the stream and entry record above.
+The additional notification requires a regenerated guest. It adds no
+notifications to shared file Open, refill, or copy paths.
+
 Proving the backing member in a future diagnostic build requires starting
 at resource selection, before compressed Open, and stopping at cache
 construction, rejection or timeout.

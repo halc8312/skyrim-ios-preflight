@@ -26,6 +26,7 @@ static bool digest(const void *data, size_t size, uint8_t out[32]) {
 }
 
 #ifdef ECE_TEST_OWNED_ARCHIVE_OPEN
+#include "ece_nose_witness.h"
 #include "funcs_exe.h"
 #include "lift_prelude.h"
 enum { STREAM = 0x18000, BACKING = 0x19000, DEVICE = 0x1a000, VTABLE = 0x1b000, STACK = 0x80000,
@@ -144,7 +145,7 @@ int main(int argc, char **argv) {
     assert(lseek(backing_fd, 7, SEEK_SET)==7);
     bool ok = true;
 #ifdef ECE_TEST_OWNED_ARCHIVE_OPEN
-    if (!strcmp(argv[8], "open") || argc == 11) {
+    if (!strcmp(argv[8], "open") || !strcmp(argv[8], "layout") || argc == 11) {
         MEM = calloc(1, 0x1070000);
         assert(MEM);
         M32(CACHE) = DEVICE;
@@ -162,6 +163,12 @@ int main(int argc, char **argv) {
         }
         ok = compressed && fixed_open(offset, size, &offset, &size);
         assert(fills == (!strcmp(argv[8], "refill") ? 2u : 1u));
+        if (!strcmp(argv[8], "layout")) {
+            assert(ok);
+            enum EceArgonianMember layout = ece_argonian_member_layout(M32(STREAM+0x10),
+                                                                      M32(STREAM+0x14), M32(STREAM+4));
+            puts(layout == MatchingLayout ? "matches" : layout == DifferentLayout ? "different" : "unknown");
+        }
         free(MEM);
     }
 #endif
