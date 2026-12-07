@@ -28,7 +28,11 @@ class PresetColorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cc = shutil.which(os.getenv("CC", "cc"))
-        stb = Path(os.getenv("SKYRIM_MOD_CODEC_DIR", ROOT / "vendor")) / "stb"
+        codec_dir = os.getenv("SKYRIM_MOD_CODEC_DIR")
+        stb = Path(codec_dir or ROOT / "vendor") / "stb"
+        if not codec_dir and not (stb / "stb_image.h").is_file():
+            skydream = Path(os.getenv("SKYRIM_SKYDREAM_SOURCE", ROOT / "vendor/skydream"))
+            stb = skydream / "third_party/stb"
         if not cc or not (stb / "stb_image.h").is_file():
             raise unittest.SkipTest("C compiler and pinned MOD codecs required")
         cls.temp = tempfile.TemporaryDirectory()
