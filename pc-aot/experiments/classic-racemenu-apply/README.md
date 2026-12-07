@@ -493,12 +493,24 @@ and real player save/reload require separate checks.
 
 The `test_beast_archive_open` experiment verifies the female Argonian
 CharGen member using the original Classic compressed stream's Open function
-and the owner's original meshes BSA. Its hosted file backend retains the
-descriptor from which Open reads the member header. The matcher compares
+and the owner's original meshes BSA. It runs the original buffered reader,
+refill and range-selection functions as well as Open. At the raw file
+boundary its hosted device retains the descriptor that fills the buffer.
+At the memory-copy boundary the fixture recovers the actual header offset
+from that fill and the selected byte range. The matcher compares
 that descriptor with the archive selected by the profile resolver, checks
 the full canonical path, physical start, compression, expanded size and
 SHA-256, and rejects overlapping entries, ambiguous names and file changes.
 The male Argonian entry has the same expanded size and fails this check.
+
+On the PC fixture's 4 KiB buffer, two consecutive opens of the original
+female entry take one physical read. Moving between the two original heads
+takes two and replaces the previous fill. Two authored entries with identical
+payloads in a single block are distinguished by their offsets. The fixture
+also refuses a buffer after its receipt is lost, and an identically named,
+byte-identical foreign archive even if the device now points at the expected
+file. This covers headers wholly within one witnessed fill. The installed
+guest does not report the fill or the subsequent copy.
 
 The experiment supplies the file backend and entry metadata. The iPhone
 runtime still needs a witnessed association between the live guest stream
