@@ -1107,7 +1107,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         [self openModDetails:@"Face 2"];
         XCUIElement *copy = self.app.cells[@"mod-racemenu-apply-nord/Shared.jslot"];
         XCTAssertTrue([copy waitForExistenceWithTimeout:8]);
-        XCTAssertTrue([copy.label containsString:@"Copy 18 standard sliders for the current character"]);
+        XCTAssertEqualObjects(copy.label, @"Copy 18 standard sliders for the current character\nnord/Shared.jslot",
+                              @"%@", copy.debugDescription);
         [copy tap];
         if (i == recipientArguments.count - 1) {
             XCTAssertTrue([self.app.tables[@"race-stock-refused"] waitForExistenceWithTimeout:8]);

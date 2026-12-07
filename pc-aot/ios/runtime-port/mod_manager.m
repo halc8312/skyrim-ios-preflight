@@ -3643,6 +3643,9 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
         NSString *file = self.raceMenuFiles[row - self.lines.count];
         c.textLabel.text = [c.textLabel.text stringByAppendingFormat:@"\n%@", file];
         c.accessibilityIdentifier = [@"mod-racemenu-apply-" stringByAppendingString:file];
+        c.isAccessibilityElement = YES;
+        c.accessibilityLabel = c.textLabel.text;
+        c.accessibilityTraits |= UIAccessibilityTraitButton;
         c.textLabel.numberOfLines = 0;
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return c;
