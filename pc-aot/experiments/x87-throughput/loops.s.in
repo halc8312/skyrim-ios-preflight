@@ -1,0 +1,40 @@
+.intel_syntax noprefix
+.text
+weighted:
+    fld QWORD PTR [edx]
+    fmul QWORD PTR [edx + 8]
+    fld QWORD PTR [edx + 16]
+    fmul QWORD PTR [edx + 24]
+    faddp st(1), st
+    fstp QWORD PTR [edx + 32]
+    add edx, 40
+    dec ecx
+    jnz weighted
+weighted_ret:
+    ret
+weighted_end:
+.p2align 4
+choose:
+    fld QWORD PTR [edx]
+    call adjust
+choose_after:
+    fstp QWORD PTR [edx + 32]
+    add edx, 40
+    dec ecx
+    jnz choose
+choose_ret:
+    ret
+choose_end:
+.p2align 4
+adjust:
+    test ecx, 1
+    jz subtract
+add_value:
+    fld QWORD PTR [edx + 8]
+    faddp st(1), st
+    ret
+subtract:
+    fld QWORD PTR [edx + 16]
+    fsubp st(1), st
+    ret
+adjust_end:
