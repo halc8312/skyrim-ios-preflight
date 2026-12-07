@@ -495,12 +495,17 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 
 - (void)testBareEnbPresetImport {
+    // An accessibility identifier query is limited to 128 characters. Match
+    // the complete user-facing explanation by its label on both detail pages.
+    NSPredicate *reportText = [NSPredicate predicateWithFormat:@"label == %@",
+        @"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer."];
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-StartAtEnbModSection"];
     [self launchEnbHub];
+    XCUIElement *report = [self.app.staticTexts matchingPredicate:reportText].firstMatch;
     [[self findRow:@"Add an archive or character preset"] tap];
     [self pick:@"00 AuthoredEnb.zip" folder:NO showing:self.app.tables[@"mod-hub"].staticTexts[@"00 AuthoredEnb"]];
     [self openModDetails:@"00 AuthoredEnb"];
-    [self findRow:@"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer."];
+    XCTAssertTrue([report waitForExistenceWithTimeout:10]);
     [self.app.buttons[@"Color LUT"] tap];
     [self.app.buttons[@"enbseries/color/Fixture.png"] tap];
     [self capture:@"enb-preset-archive"];
@@ -509,7 +514,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [[self findRow:@"Add a folder"] tap];
     [self pick:@"01 AuthoredEnbFolder" folder:YES showing:self.app.tables[@"mod-hub"].staticTexts[@"01 AuthoredEnbFolder"]];
     [self openModDetails:@"01 AuthoredEnbFolder"];
-    [self findRow:@"Open this MOD and choose Color LUT to apply a compatible color table to the game and HUD. ENB shaders and weather-specific lighting require a separate renderer."];
+    XCTAssertTrue([report waitForExistenceWithTimeout:10]);
     [self capture:@"enb-preset-folder"];
 
     [self.app terminate];
