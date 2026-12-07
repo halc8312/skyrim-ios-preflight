@@ -1061,8 +1061,9 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self.app launch];
     [self openHub];
     [self openModDetails:@"Face 1"];
-    XCUIElement *elf = self.app.cells[@"mod-racemenu-apply-Elf/Shared.jslot"];
-    XCUIElement *nord = self.app.cells[@"mod-racemenu-apply-Nord/Shared.jslot"];
+    XCUIElementQuery *actions = [self.app descendantsMatchingType:XCUIElementTypeAny];
+    XCUIElement *elf = actions[@"mod-racemenu-apply-Elf/Shared.jslot"];
+    XCUIElement *nord = actions[@"mod-racemenu-apply-Nord/Shared.jslot"];
     XCTAssertTrue([elf waitForExistenceWithTimeout:6]);
     [elf tap];
     // The later package wins Nord/Shared.jslot. This tap must leave Elf pending.
@@ -1100,12 +1101,12 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         [self openHub];
         if (i == 0) {
             [self openModDetails:@"Face 1"];
-            [self.app.cells[@"mod-racemenu-apply-Nord/Shared.jslot"] tap];
+            [actions[@"mod-racemenu-apply-Nord/Shared.jslot"] tap];
             XCTAssertFalse(self.app.alerts.firstMatch.exists);
             [self goBackFrom:@"Face 1"];
         }
         [self openModDetails:@"Face 2"];
-        XCUIElement *copy = self.app.cells[@"mod-racemenu-apply-nord/Shared.jslot"];
+        XCUIElement *copy = actions[@"mod-racemenu-apply-nord/Shared.jslot"];
         XCTAssertTrue([copy waitForExistenceWithTimeout:8]);
         XCTAssertEqualObjects(copy.label, @"Copy 18 standard sliders for the current character\nnord/Shared.jslot",
                               @"%@", copy.debugDescription);
@@ -1113,6 +1114,10 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         if (i == recipientArguments.count - 1) {
             XCTAssertTrue([self.app.tables[@"race-stock-refused"] waitForExistenceWithTimeout:8]);
             XCTAssertFalse(self.app.alerts.firstMatch.exists);
+            [self goBackFrom:@"Face 2"];
+            XCUIElement *result = [self findRow:@"Add an archive or character preset"];
+            NSString *reason = @"Open character creation in the ECE test profile with a base-game human, elf or orc.";
+            XCTAssertTrue(result.staticTexts[reason].exists, @"%@", result.debugDescription);
             continue;
         }
         XCUIElement *confirm = self.app.alerts[[NSString stringWithFormat:@"Shared.jslot · #%@", slot]];
