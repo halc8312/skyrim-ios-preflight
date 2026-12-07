@@ -20,7 +20,9 @@ class ModPluginTests(unittest.TestCase):
                            "SKModNoticeNone, 0"):
             self.assertIn("(SKModNotice){" + assignment + "}", scan)
         self.assertNotIn("modNotice = L(", scan)
-        self.assertIn('modNoticeText() ?: L(@"Import files, enable plugins and check compatibility."', ui)
+        categories = ui.split("SKSettingsCategories(void) {", 1)[1].split("\n}", 1)[0]
+        mods = categories.split("settingsLink(SKSettingsMods,", 1)[1].split("settingsLink(SKSettingsDisplay,", 1)[0]
+        self.assertIn("modNoticeText() ?: L(", mods)
         self.assertIn("skyrim_mods_launch_notice() ?: @\"\", modNoticeText() ?: @\"\"", ui)
 
     @unittest.skipUnless(sys.platform == "darwin", "Apple Foundation host required")

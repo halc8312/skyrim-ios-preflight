@@ -137,7 +137,8 @@ add_library(skyrim_ios_runtime STATIC ${runtime_sources}
     "${CMAKE_CURRENT_SOURCE_DIR}/diagnostic_upload.m"
     "${CMAKE_CURRENT_SOURCE_DIR}/lifecycle_controller.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/lifecycle_runtime.m"
-    "${CMAKE_CURRENT_SOURCE_DIR}/mobile_ui.m")
+    "${CMAKE_CURRENT_SOURCE_DIR}/mobile_ui.m"
+    "${CMAKE_CURRENT_SOURCE_DIR}/settings_home.m")
 target_include_directories(skyrim_ios_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" "${SKYRIM_IOS_RUNTIME_OVERLAY_DIR}"
     "${SKYRIM_IOS_BINDING_INCLUDE_DIR}"

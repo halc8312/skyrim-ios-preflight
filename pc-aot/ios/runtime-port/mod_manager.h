@@ -82,6 +82,8 @@ UIViewController *skyrim_mod_ece_presets_controller(void (^returnToCharacterMenu
 #endif
 /* Settings > MOD. */
 UIViewController *skyrim_mods_hub_controller(void);
+/* Reveal a MOD settings row for a search result. No setting is changed. */
+UIViewController *skyrim_mods_hub_controller_focusing(NSString *rowIdentifier);
 /* Accept a file shared to the app (zip / 7z / rar / MOD list). Any thread. */
 void skyrim_mods_import_url(NSURL *url, BOOL security_scoped);
 

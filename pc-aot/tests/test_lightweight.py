@@ -213,7 +213,11 @@ class OffPathAndWiringTests(unittest.TestCase):
         source = text(PORT / 'mobile_ui.m')
         rows = source[source.index('static NSArray<NSDictionary *> *graphicsRows(void) {'):source.index('/* Lightweight mode: its own row')]
         self.assertNotIn('lightweight', rows)
-        self.assertIn('section==2 ? graphicsRows().count+6 :', source)
+        groups = source.split('static NSArray<NSIndexPath *> *settingsActions(NSInteger group)', 1)[1]
+        common = groups.split('case SKGroupPerformance:', 1)[1].split('case SKGroupQuality:', 1)[0]
+        trials = groups.split('case SKGroupGraphicsTrials:', 1)[1].split('case SKGroupLayout:', 1)[0]
+        self.assertIn('settingAction(2,graphicsRows().count+1)', common)
+        self.assertIn('settingAction(2,graphicsRows().count+2)', trials)
         self.assertIn('if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+1) return lightweightRow();', source)
         # The fifth step (Maximum + experimental) froze the game after loading on a device; no screen path selects mode 4.
         self.assertIn('@"values":@[@0,@1,@2,@3], @"default":@0', source)

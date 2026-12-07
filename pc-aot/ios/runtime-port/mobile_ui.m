@@ -41,6 +41,7 @@
 #include "lightweight_core.h"
 #include "game_language.h"
 #import "ui_language_layout.h"
+#import "settings_home.h"
 #include "mod_plugins.h"
 #include "mod_manager.h"
 #include "diagnostic_upload.h"
@@ -991,7 +992,8 @@ static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 
 typedef NS_ENUM(NSInteger, SKSettingsPage) {
     SKSettingsHome, SKSettingsMods, SKSettingsDisplay, SKSettingsInput,
-    SKSettingsLanguageSaves, SKSettingsDiagnostics
+    SKSettingsLanguageSaves, SKSettingsDiagnostics, SKSettingsAdvancedGraphics,
+    SKSettingsAdvancedDiagnostics
 };
 
 static NSString *settingsTitle(SKSettingsPage page) {
@@ -1001,19 +1003,110 @@ static NSString *settingsTitle(SKSettingsPage page) {
     case SKSettingsInput: return L(@"Controls & layout", @"操作とボタン配置");
     case SKSettingsLanguageSaves: return L(@"Language & saves", @"言語とセーブ");
     case SKSettingsDiagnostics: return L(@"Diagnostics & benchmarks", @"診断とベンチマーク");
+    case SKSettingsAdvancedGraphics: return L(@"Advanced graphics", @"画質の詳細設定");
+    case SKSettingsAdvancedDiagnostics: return L(@"Advanced diagnostics", @"診断の詳細設定");
     case SKSettingsHome: return L(@"SkyrimIOS Settings", @"SkyrimIOS 設定");
     }
     return nil;
 }
 
+typedef NS_ENUM(NSInteger, SKSettingsGroup) {
+    SKGroupPerformance, SKGroupQuality, SKGroupMonitoring, SKGroupRenderSize,
+    SKGroupSurfaces, SKGroupWorld, SKGroupGraphicsTrials,
+    SKGroupLayout, SKGroupMovement, SKGroupControllers, SKGroupReset,
+    SKGroupAppLanguage, SKGroupGameLanguage, SKGroupSaving,
+    SKGroupReports, SKGroupMeasurement, SKGroupDiagnosticTools,
+    SKGroupRecording, SKGroupShaders
+};
+
 static NSArray<NSNumber *> *settingsSections(SKSettingsPage page) {
     switch (page) {
-    case SKSettingsDisplay: return @[@0, @2];
-    case SKSettingsInput: return @[@1, @3];
-    case SKSettingsLanguageSaves: return @[@5, @4];
-    case SKSettingsDiagnostics: return @[@7, @8, @9, @6];
+    case SKSettingsDisplay: return @[@(SKGroupPerformance), @(SKGroupQuality), @(SKGroupMonitoring), @(SKGroupRenderSize)];
+    case SKSettingsAdvancedGraphics: return @[@(SKGroupSurfaces), @(SKGroupWorld), @(SKGroupGraphicsTrials)];
+    case SKSettingsInput: return @[@(SKGroupLayout), @(SKGroupMovement), @(SKGroupControllers), @(SKGroupReset)];
+    case SKSettingsLanguageSaves: return @[@(SKGroupAppLanguage), @(SKGroupGameLanguage), @(SKGroupSaving)];
+    case SKSettingsDiagnostics: return @[@(SKGroupReports), @(SKGroupMeasurement), @(SKGroupDiagnosticTools)];
+    case SKSettingsAdvancedDiagnostics: return @[@(SKGroupRecording), @(SKGroupShaders)];
     default: return @[];
     }
+}
+
+// These coordinates identify actions independently of their current position on screen.
+static NSIndexPath *settingAction(NSInteger section, NSInteger row) {
+    return [NSIndexPath indexPathForRow:row inSection:section];
+}
+static NSArray<NSIndexPath *> *settingsActions(NSInteger group) {
+    switch (group) {
+    case SKGroupPerformance:
+        return @[settingAction(2,1), settingAction(0,0), settingAction(2,graphicsRows().count+1)];
+    case SKGroupQuality:
+        return @[settingAction(2,0), settingAction(10,SKSettingsAdvancedGraphics)];
+    case SKGroupMonitoring:
+        return @[settingAction(0,1), settingAction(0,2)];
+    case SKGroupRenderSize: {
+        NSInteger n=graphicsRows().count;
+        return @[settingAction(2,n+4), settingAction(2,n+5), settingAction(2,n+3)];
+    }
+    case SKGroupSurfaces: {
+        NSMutableArray *rows=[NSMutableArray arrayWithObjects:settingAction(2,2), settingAction(2,3),
+                              settingAction(2,4), settingAction(2,5), nil];
+#ifdef SKYRIM_IOS_ENB
+        [rows addObject:settingAction(2,graphicsRows().count+6)];
+#endif
+        return rows;
+    }
+    case SKGroupWorld: {
+        NSMutableArray *rows=[NSMutableArray array];
+        NSInteger n=graphicsRows().count;
+        for (NSInteger i=6; i<=n; ++i) [rows addObject:settingAction(2,i)];
+        return rows;
+    }
+    case SKGroupGraphicsTrials:
+        return @[settingAction(2,graphicsRows().count+2), settingAction(6,SKYRIM_SHADER_DISPLAY_SYNC)];
+    case SKGroupLayout:
+        return @[settingAction(3,0), settingAction(1,3), settingAction(1,4)];
+    case SKGroupMovement:
+        return @[settingAction(1,0), settingAction(1,1), settingAction(1,2)];
+    case SKGroupControllers: {
+        NSMutableArray *rows=[NSMutableArray arrayWithObject:settingAction(1,5)];
+        if (touchSettingRows>6) [rows addObject:settingAction(1,6)];
+        if (focusAvailable()) [rows addObject:settingAction(1,7)];
+        return rows;
+    }
+    case SKGroupReset: return @[settingAction(3,1)];
+    case SKGroupAppLanguage: return @[settingAction(5,0)];
+    case SKGroupGameLanguage: return @[settingAction(5,1), settingAction(5,2)];
+    case SKGroupSaving: return @[settingAction(4,0)];
+    case SKGroupReports: return @[settingAction(7,2), settingAction(7,0)];
+    case SKGroupMeasurement: return @[settingAction(9,0), settingAction(7,1)];
+    case SKGroupDiagnosticTools: return @[settingAction(10,SKSettingsAdvancedDiagnostics)];
+    case SKGroupRecording: return @[settingAction(0,3), settingAction(6,SKYRIM_SHADER_CPU_SAMPLE)];
+    case SKGroupShaders: {
+        NSMutableArray *rows=[NSMutableArray array];
+        for (NSInteger i=0; i<SKYRIM_SHADER_CPU_SAMPLE; ++i) [rows addObject:settingAction(6,i)];
+        return rows;
+    }
+    default: return @[];
+    }
+}
+
+static NSString *settingsActionTitle(NSIndexPath *action) {
+    switch (action.section) {
+    case 2: {
+        if (action.row==0) return L(@"Graphics preset", @"画質プリセット");
+        NSInteger n=graphicsRows().count;
+        if (action.row==n+3) return L(@"Try 720p once after restart", @"次の起動だけ720pを試す");
+        if (action.row==n+4) return L(@"Current render size", @"現在の描画解像度");
+        if (action.row==n+5) return L(@"Custom resolution", @"解像度を入力");
+        break;
+    }
+    case 3: return action.row ? L(@"Reset control layout", @"配置を初期状態に戻す") : L(@"Edit control layout", @"ボタンをドラッグして配置");
+    case 7: return @[L(@"Send diagnostics to PC", @"診断ログをPCへ送信"), L(@"Sample water rendering", @"水中描画を計測"),
+                     L(@"Share diagnostic report", @"診断ファイルを共有")][action.row];
+    case 9: return L(@"Run benchmark", @"ベンチマークを実行");
+    case 10: return settingsTitle((SKSettingsPage)action.row);
+    }
+    return nil;
 }
 
 // Child controllers, document pickers and fullscreen sheets can cover settings.
@@ -1042,8 +1135,14 @@ static NSArray<NSNumber *> *settingsSections(SKSettingsPage page) {
 @interface SKSettings : UITableViewController
 @property(nonatomic) SKSettingsPage page;
 @property(nonatomic, copy) NSArray<NSNumber *> *sections;
+@property(nonatomic, copy) NSArray<NSArray<NSIndexPath *> *> *sectionActions;
+@property(nonatomic, copy) NSIndexPath *actionToReveal;
 @property(nonatomic) BOOL sendingDiagnostics, preparingDiagnosticShare;
-@property(nonatomic, strong) NSNumber *diagnosticsReceived;
+@property(nonatomic) NSUInteger shareRequest;
+@property(nonatomic, copy) NSString *sendDiagnosticResult, *shareDiagnosticResult;
+- (NSIndexPath *)visiblePathForAction:(NSIndexPath *)action;
+- (void)revealSettingsAction:(NSIndexPath *)action;
+- (NSDictionary *)row:(NSIndexPath *)action;
 @end
 static NSArray *presets(void) { return @[L(@"Minimal", @"最軽量"),L(@"Performance", @"パフォーマンス"),L(@"Balanced", @"バランス"),L(@"High", @"高画質"),L(@"Ultra", @"最高画質")]; }
 static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
@@ -1272,6 +1371,25 @@ static NSString *benchmarkSummary(void) {
 @interface SKBenchmark : UITableViewController
 @end
 
+static UIListContentConfiguration *settingsRowContent(UITableView *table, BOOL valueStyle) {
+    BOOL sideBySide=valueStyle && !UIContentSizeCategoryIsAccessibilityCategory(table.traitCollection.preferredContentSizeCategory);
+    UIListContentConfiguration *content=sideBySide ? UIListContentConfiguration.valueCellConfiguration : UIListContentConfiguration.subtitleCellConfiguration;
+    content.prefersSideBySideTextAndSecondaryText=sideBySide;
+    content.textProperties.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody compatibleWithTraitCollection:table.traitCollection];
+    content.secondaryTextProperties.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline compatibleWithTraitCollection:table.traitCollection];
+    content.textProperties.adjustsFontForContentSizeCategory=YES;
+    content.secondaryTextProperties.adjustsFontForContentSizeCategory=YES;
+    content.textProperties.numberOfLines=0;
+    content.secondaryTextProperties.numberOfLines=0;
+    content.textProperties.lineBreakMode=NSLineBreakByWordWrapping;
+    content.secondaryTextProperties.lineBreakMode=NSLineBreakByWordWrapping;
+    content.secondaryTextProperties.color=UIColor.secondaryLabelColor;
+    content.textToSecondaryTextVerticalPadding=3;
+    CGFloat vertical=MAX(10, ceil((44-content.textProperties.font.lineHeight)/2));
+    content.directionalLayoutMargins=NSDirectionalEdgeInsetsMake(vertical,16,vertical,16);
+    return content;
+}
+
 @implementation SKBenchmark
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -1292,26 +1410,25 @@ static NSString *benchmarkSummary(void) {
              @"下の項目で専用プロファイルを選びます。再起動前に「設定 → MOD → セーブの確認」で手動セーブを横にスワイプして、ベンチマークにコピーします。再起動後はそのコピーをロードしてください。通常プレイに戻るときは「設定 → MOD → プロファイル」で切り替えます。");
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)p {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    cell.textLabel.numberOfLines = 2;
-    cell.detailTextLabel.numberOfLines = 0;
-    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    UITableViewCell *cell=[table dequeueReusableCellWithIdentifier:@"benchmark-row"];
+    if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"benchmark-row"];
+    UIListContentConfiguration *content=settingsRowContent(table,NO);
+    cell.selectionStyle=p.section ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+    cell.accessoryType=p.section ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
     if (p.section) {
-        cell.textLabel.text = lastBenchmark.scene ? benchmarkTitle(lastBenchmark.scene) : L(@"Result", @"結果");
+        content.text = lastBenchmark.scene ? benchmarkTitle(lastBenchmark.scene) : L(@"Result", @"結果");
         NSMutableString *detail = [benchmarkSummary() mutableCopy];
         if (lastBenchmark.width && lastBenchmark.height)
             [detail appendFormat:L(@"\nRender size %u×%u", @"\n描画解像度 %u×%u"), lastBenchmark.width, lastBenchmark.height];
-        cell.detailTextLabel.text = detail;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        content.secondaryText = detail;
     } else if (skyrim_mods_benchmark_profile_active()) {
         unsigned scene = (unsigned)p.row + 1;
-        cell.textLabel.text = benchmarkTitle(scene);
-        cell.detailTextLabel.text = benchmarkInstruction(scene);
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        content.text = benchmarkTitle(scene);
+        content.secondaryText = benchmarkInstruction(scene);
     } else {
-        cell.textLabel.text = L(@"Select benchmark profile for restart", @"再起動用にベンチマークプロファイルを選ぶ");
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        content.text = L(@"Select benchmark profile for restart", @"再起動用にベンチマークプロファイルを選ぶ");
     }
+    cell.contentConfiguration=content;
     return cell;
 }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)p {
@@ -1356,50 +1473,90 @@ static NSString *benchmarkSummary(void) {
 
 @implementation SKSettings
 - (NSIndexPath *)actionAtPath:(NSIndexPath *)path {
-    NSInteger section=self.sections[path.section].integerValue;
-    NSInteger row=path.row;
-    if (section==8) {
-        if (row==0) return [NSIndexPath indexPathForRow:3 inSection:0]; // Detailed logging.
-        return [NSIndexPath indexPathForRow:SKYRIM_SHADER_CPU_SAMPLE inSection:6];
+    return self.sectionActions[path.section][path.row];
+}
+- (NSIndexPath *)visiblePathForAction:(NSIndexPath *)action {
+    [self loadViewIfNeeded];
+    for (NSUInteger section=0; section<self.sectionActions.count; ++section) {
+        NSUInteger row=[self.sectionActions[section] indexOfObject:action];
+        if (row!=NSNotFound) return [NSIndexPath indexPathForRow:row inSection:section];
     }
-    if (section==0 && row==3) return [NSIndexPath indexPathForRow:SKYRIM_SHADER_DISPLAY_SYNC inSection:6];
-    return [NSIndexPath indexPathForRow:row inSection:section];
+    return nil;
+}
+- (void)revealSettingsAction:(NSIndexPath *)action {
+    self.actionToReveal=action;
+}
+- (void)refreshSettingsSections {
+    self.sections=settingsSections(self.page);
+    NSMutableArray *actions=[NSMutableArray arrayWithCapacity:self.sections.count];
+    for (NSNumber *group in self.sections) [actions addObject:settingsActions(group.integerValue)];
+    self.sectionActions=actions;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad]; self.sections=settingsSections(self.page);
+    [super viewDidLoad]; [self refreshSettingsSections];
     self.tableView.estimatedRowHeight=56; self.tableView.rowHeight=UITableViewAutomaticDimension;
-    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Done", @"完了") style:UIBarButtonItemStyleDone target:self action:@selector(close)];
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:L(@"Resume game", @"ゲームに戻る") style:UIBarButtonItemStyleDone target:self action:@selector(close)];
     self.navigationItem.rightBarButtonItem.accessibilityIdentifier=@"settings-done";
 }
 - (void)close { [overlay clearInput]; [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     shaderSettingsPermission(YES);
+    if (!self.actionToReveal) return;
+    NSIndexPath *path=[self visiblePathForAction:self.actionToReveal];
+    self.actionToReveal=nil;
+    if (!path) return;
+    [self.tableView scrollToRowAtIndexPath:path atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+    [self.tableView layoutIfNeeded];
+    UITableViewCell *cell=[self.tableView cellForRowAtIndexPath:path];
+    [cell setHighlighted:YES animated:NO];
+    [cell setHighlighted:NO animated:YES];
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, cell.accessoryView ?: cell);
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.title=settingsTitle(self.page);
-    self.navigationItem.rightBarButtonItem.title=L(@"Done", @"完了");
+    self.navigationItem.rightBarButtonItem.title=L(@"Resume game", @"ゲームに戻る");
     SKApplyMenuLanguage(self.navigationController);
+    [self refreshSettingsSections];
     [self.tableView reloadData];
 }
-- (void)viewWillDisappear:(BOOL)animated { shaderSettingsPermission(NO); [super viewWillDisappear:animated]; }
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    shaderSettingsPermission(NO);
+    ++self.shareRequest;
+    self.preparingDiagnosticShare=NO;
+}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table {
-    (void)table; return self.page==SKSettingsHome ? 1 : self.sections.count;
+    return self.sections.count;
 }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (self.page==SKSettingsHome) return SKSettingsDiagnostics;
-    section=self.sections[section].integerValue;
-#ifdef SKYRIM_IOS_ENB
-    if (section == 2) return graphicsRows().count+7;
-#endif
-    return section==0 ? 4 : section==1 ? touchSettingRows + (focusAvailable() ? 1 : 0) : section==2 ? graphicsRows().count+6 : section==3 ? 2 : section==5 ? 3 : section==6 ? SKYRIM_SHADER_CPU_SAMPLE : section==7 ? 3 : section==8 ? 2 : 1;
+    return self.sectionActions[section].count;
 }
 static NSString *settingsSectionTitle(NSInteger section) {
-    return @[L(@"Frame rate & temperature", @"フレームレートと発熱"),L(@"Touch controls", @"タッチ操作"),L(@"Graphics — applies after restart", @"画質 — 次回起動から反映"),L(@"Control layout", @"ボタン配置"),L(@"Saving — applies after restart", @"保存 — 次回起動から反映"),L(@"Language / 言語", @"言語 / Language"),L(@"Shader trials — applies after restart", @"シェーダー改善の比較 — 次回起動から反映"),L(@"Diagnostics", @"診断"),L(@"Recording — applies after restart", @"計測の設定 — 次回起動から反映"),L(@"Benchmark", @"ベンチマーク")][section];
+    switch (section) {
+    case SKGroupPerformance: return L(@"Picture & performance", @"画質と動作");
+    case SKGroupQuality: return L(@"Graphics quality", @"画質");
+    case SKGroupMonitoring: return L(@"Frame rate & temperature", @"フレームレートと発熱");
+    case SKGroupRenderSize: return L(@"Render size", @"描画サイズ");
+    case SKGroupSurfaces: return L(@"Textures & filtering", @"テクスチャとフィルター");
+    case SKGroupWorld: return L(@"Shadows & scenery", @"影と風景");
+    case SKGroupGraphicsTrials: return L(@"Experimental options", @"試験機能");
+    case SKGroupLayout: return L(@"Control layout", @"ボタン配置");
+    case SKGroupMovement: return L(@"Camera & movement", @"視点と移動");
+    case SKGroupControllers: return L(@"Controllers & menus", @"コントローラーとメニュー");
+    case SKGroupAppLanguage: return L(@"App interface", @"アプリの表示");
+    case SKGroupGameLanguage: return L(@"Game language", @"ゲームの言語");
+    case SKGroupSaving: return L(@"Saving", @"セーブ");
+    case SKGroupReports: return L(@"Diagnostic report", @"診断レポート");
+    case SKGroupMeasurement: return L(@"Measurements", @"計測");
+    case SKGroupRecording: return L(@"Recording", @"ログの記録");
+    case SKGroupShaders: return L(@"Shader trials", @"シェーダーの比較");
+    default: return nil;
+    }
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
-    return self.page==SKSettingsHome ? nil : settingsSectionTitle(self.sections[section].integerValue);
+    return settingsSectionTitle(self.sections[section].integerValue);
 }
 static NSString *unevenCadenceNote(void) {
     const unsigned fps = (unsigned)value(@"fps", 0), hz = (unsigned)UIScreen.mainScreen.maximumFramesPerSecond;
@@ -1409,36 +1566,47 @@ static NSString *unevenCadenceNote(void) {
         @"この画面の更新は%uHzのため、%uFPS上限では均等にならず、一部のフレームが長く表示されます。更新率で割り切れる上限（30や60など）なら均等になります。"), hz, fps];
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    if (self.page==SKSettingsHome) return L(@"The game is paused while settings are open. Tap Done to resume.", @"設定を開いている間、ゲームは一時停止します。「完了」で再開します。");
     section=self.sections[section].integerValue;
-    if (section==7) {
-        NSString *sharing = L(@"Share a filtered report of performance, settings and error codes. Choose where to save or share it. The report excludes game data and saves.",
-                              @"性能・設定・エラー番号に絞った診断ファイルです。保存先や共有先を選べます。ゲームデータやセーブは含まれません。");
-        if (!skyrim_diagnostics_available()) return sharing;
-        NSString *sending = L(@"Send this and the previous session to your paired PC. Keep the PC awake and connect Tailscale.", @"今回と前回の診断を登録済みのPCに送ります。PCを起動してTailscaleを接続してください。");
-        return [NSString stringWithFormat:@"%@\n\n%@", sending, sharing];
+    switch (section) {
+    case SKGroupPerformance: {
+        NSString *base=L(@"The FPS limit changes immediately. To apply resolution or Lightweight mode, save your game, fully close the app and reopen it.",
+                         @"FPS上限はすぐに変わります。解像度と軽量モードは、ゲーム内で保存してアプリを完全終了し、開き直すと反映されます。");
+        if (renderRecovery) return [base stringByAppendingFormat:@"\n%@",
+            L(@"The last high-resolution attempt did not confirm a frame. Choose a render height to try again.",
+              @"前回の高解像度設定で描画を確認できませんでした。再試行するには、描画の高さを選び直してください。")];
+        return base;
     }
-    if (section==0) { NSString *base = L(@"A lower FPS limit can reduce heat. Thermal protection limits the game to 30 or 24 FPS when the device gets hot. Display pacing changes apply after restart.", @"FPS上限を下げると発熱を抑えられます。自動抑制は高温時に上限を30または24FPSに下げます。表示に合わせたフレーム送出は次回起動から反映します。"); NSString *note = unevenCadenceNote(); return note ? [base stringByAppendingFormat:@"\n%@", note] : base; }
-    if (section==1 && touchSettingRows > 6 && value(@"menuTouch",1) != 0)
-        return L(@"Tap the gamepad icon in a menu to switch between the usual and compact layouts.",
-                 @"メニュー内のゲームパッドのアイコンで、通常の配置とコンパクトな配置を切り替えられます。");
-    if (section==1) return L(@"Drag outside the buttons to look. Use the arrows and LB / RB to navigate menus, and LT / RT for the left and right hands. Hold L+R to use both hands together.", @"ボタン以外をドラッグして視点移動。十字キーとLB／RBでメニュー移動、LT／RTで左右の手を操作します。「両手」を長押しすると左右の手を同時に使えます。");
-    if (section==2) {
-        NSString *details = L(@"Save in the game, then fully close and reopen the app to apply graphics changes. Keep current stops future overrides; it does not restore old values. Ultra may reduce frame rate.", @"変更後はゲーム内で保存し、アプリを完全終了して開き直してください。「維持」は以降の上書きを止める選択で、以前の値には戻しません。最高画質でも滑らかに動く保証はありません。");
-        NSString *light = L(@"Lightweight mode limits graphics without changing the saved settings. It takes priority over the rows above and graphics presets.",
-                             @"軽量モードは保存済みの設定を変えず、画質に上限を設けます。上の項目や画質プリセットより優先されます。");
-        details = [NSString stringWithFormat:@"%@\n\n%@", details, light];
-        if (renderRecovery)
-            return [NSString stringWithFormat:@"%@\n\n%@",
-                L(@"The last high-resolution attempt did not confirm a frame. Choose a render height to try again.",
-                  @"前回の高解像度設定で描画を確認できませんでした。再試行するには、描画の高さを選び直してください。"), details];
-        return details;
+    case SKGroupQuality:
+        return L(@"Presets change several settings at once. At the next launch, Lightweight mode can limit the result while preserving your choices.",
+                 @"プリセットでは複数の項目をまとめて変更します。次回起動時に軽量モードが有効なら、選んだ設定を保ったまま画質に上限がかかります。");
+    case SKGroupMonitoring: {
+        NSString *base=L(@"A lower FPS limit reduces heat. Thermal protection can lower it to 30 or 24 FPS when your iPhone gets hot.",
+                         @"FPS上限を下げると発熱を抑えられます。高温時の自動抑制をオンにすると、iPhoneが熱くなったときに上限が30または24FPSに下がります。");
+        NSString *note=unevenCadenceNote();
+        return note ? [base stringByAppendingFormat:@"\n%@",note] : base;
     }
-    if (section==3) return L(@"Edit layout closes settings. Drag the buttons into place, then tap the checkmark to save.", @"「配置を編集」で設定が閉じます。ボタンをドラッグし、チェックマークで位置を保存してください。");
-    if (section==4) return L(@"Save in the game, then fully close and reopen the app to apply. Off disables saves on pause, travel, waiting and rest; save manually while it is off. Keep current preserves the current values, including a previous Off choice. The game menu can still change them during play.", @"ゲーム内で保存し、アプリを完全終了して開き直すと反映します。オフではメニュー・移動・待機・休息時の自動保存を止めるため、手動で保存してください。「維持」は以前のオフも含めた現在値を保ちます。プレイ中はゲーム内設定からも変更できます。");
-    if (section==5) {
-        NSString *description = L(@"App language changes immediately. Game text and voices apply after a full app restart and require the corresponding installed pack. Unavailable packs use English.",
-            @"アプリの言語はすぐに反映します。ゲームのテキスト・音声はアプリの完全終了・再起動後に反映します。対応パックが未導入・未対応の場合は英語になります。");
+    case SKGroupSurfaces:
+        return L(@"Save your game, fully close the app and reopen it to apply graphics changes. Keep current leaves the game's existing value in place.",
+                 @"画質の変更は、ゲーム内で保存してアプリを完全終了し、開き直すと反映されます。「維持」を選ぶとゲームの現在値をそのまま使います。");
+    case SKGroupGraphicsTrials:
+        return L(@"Back up your saves before loading fewer cells. Distant events may stop running, and returning to the original range can misplace objects in those saves.",
+                 @"読み込む範囲を狭める前に、セーブをバックアップしてください。遠くのイベントが進まなくなったり、範囲を元に戻したときに、その間に作ったセーブで物の位置がずれたりすることがあります。");
+    case SKGroupLayout:
+        return L(@"Edit layout closes settings. Drag the buttons into place, then tap the checkmark to save.", @"「配置を編集」で設定が閉じます。ボタンをドラッグし、チェックマークで位置を保存してください。");
+    case SKGroupMovement:
+        return L(@"Drag outside the buttons to look around. These settings apply when you resume the game.",
+                 @"ボタンのない場所をドラッグすると視点を動かせます。ここでの変更はゲームに戻ると反映されます。");
+    case SKGroupControllers:
+        return touchSettingRows>6 ? L(@"With Menu layout switch on, tap the gamepad icon in a menu to switch between the usual and compact layouts.",
+                                      @"メニューのボタン配置切替をオンにすると、メニュー内のゲームパッドアイコンで通常配置とコンパクト配置を切り替えられます。") : nil;
+    case SKGroupAppLanguage:
+        return L(@"The app language changes immediately.", @"アプリの表示言語はすぐに変わります。");
+    case SKGroupSaving:
+        return L(@"Changes apply after a full app restart. With autosave off, save manually when pausing, travelling, waiting or resting. Keep current preserves the game's autosave settings.",
+                 @"アプリを完全終了して開き直すと反映されます。オフではメニューを開くときや移動・待機・休息の際に手動で保存してください。「維持」ではゲームの現在の設定を使います。");
+    case SKGroupGameLanguage: {
+        NSString *description = L(@"Save your game, fully close the app and reopen it to change game text or voices. English is used when the selected language pack is unavailable.",
+            @"テキストと音声は、ゲーム内で保存してアプリを完全終了し、開き直すと変わります。選んだ言語のパックが使えない場合は英語になります。");
         if (skyrim_mods_has_arabic_text())
             description = [description stringByAppendingFormat:@"\n%@", L(
                 @"Arabic text (العربية) is available from the enabled translation MOD.",
@@ -1446,8 +1614,16 @@ static NSString *unevenCadenceNote(void) {
         NSString *fallback = gameLanguageFallback();
         return fallback ? [description stringByAppendingFormat:@"\n%@", fallback] : description;
     }
-    if (section==6) return L(@"For comparisons, change one option at a time, save in the game and restart the app. Preparation can affect startup time and temperature. The game pauses in Settings. Incompatible caches are rebuilt.", @"比較するときは1項目ずつ変更し、ゲーム内で保存してからアプリを再起動してください。準備処理は起動時間と発熱に影響することがあります。設定を開くとゲームは一時停止します。互換性のないキャッシュは作り直します。");
-    return nil;
+    case SKGroupReports:
+        return L(@"The report contains performance, settings and error codes from this session and the previous one when available. Game files and saves are excluded.",
+                 @"今回のプレイと、記録があれば前回のプレイの性能・設定・エラー番号をまとめます。ゲームファイルやセーブデータは含まれません。");
+    case SKGroupRecording:
+        return L(@"Enable the recording you need, save your game and restart the app. Reproduce the problem, then share the report.",
+                 @"必要な記録をオンにしてゲーム内で保存し、アプリを再起動してください。問題が起きる操作をもう一度行ってから、レポートを共有します。");
+    case SKGroupShaders:
+        return L(@"For comparisons, change one option at a time, save in the game and restart the app. Preparation can affect startup time and temperature. The game pauses in Settings. Incompatible caches are rebuilt.", @"比較するときは1項目ずつ変更し、ゲーム内で保存してからアプリを再起動してください。準備処理は起動時間と発熱に影響することがあります。設定を開くとゲームは一時停止します。互換性のないキャッシュは作り直します。");
+    default: return nil;
+    }
 }
 - (NSDictionary *)row:(NSIndexPath *)p {
     if (p.section==6) return shaderRows()[p.row];
@@ -1492,95 +1668,137 @@ static NSString *unevenCadenceNote(void) {
 #endif
     return nil;
 }
+
+static NSNumber *settingDefault(NSDictionary *option, NSIndexPath *action) {
+    return option[@"default"] ?: (action.section==2 ? [option[@"values"] firstObject] : @0);
+}
+static BOOL liveSwitchAction(NSIndexPath *action) {
+    if (action.section==0) return action.row==1 || action.row==2;
+    return action.section==1 && (action.row==1 || action.row==5 || action.row==6);
+}
+static BOOL requiresRestart(NSIndexPath *action) {
+    return action.section==2 || action.section==4 || action.section==6 ||
+        (action.section==0 && action.row==3) || (action.section==1 && action.row==7) ||
+        (action.section==5 && action.row!=0);
+}
+static NSString *settingValueSummary(NSDictionary *option, NSIndexPath *action) {
+    NSString *key=option[@"key"];
+    NSNumber *fallback=settingDefault(option,action);
+    NSNumber *selected=settings[key] ?: fallback;
+    BOOL pending=requiresRestart(action) && ![selected isEqualToNumber:(startup[key] ?: fallback)];
+    NSString *summary=choiceLabel(option,selected);
+    if ([key isEqualToString:@"game_text"] && selected.unsignedIntValue==SKYRIM_GAME_ARABIC &&
+        ![option[@"values"] containsObject:selected]) summary=L(@"Arabic MOD unavailable", @"アラビア語MODなし");
+    if ([key isEqualToString:@"resolution"]) {
+        int width=0, height=0, startupWidth=0, startupHeight=0;
+        BOOL custom=customRenderSize(settings,&width,&height);
+        BOOL startupCustom=customRenderSize(startup,&startupWidth,&startupHeight);
+        if (custom) summary=[NSString stringWithFormat:@"%d × %d",width,height];
+        pending=pending || custom!=startupCustom || width!=startupWidth || height!=startupHeight;
+    }
+    return pending ? [NSString stringWithFormat:L(@"%@ · Restart to apply", @"%@・再起動で反映"),summary] : summary;
+}
+- (void)setLivePreference:(NSString *)key enabled:(BOOL)enabled {
+    settings[key]=@(enabled);
+    persist();
+    [overlay refreshLanguage];
+    [overlay setNeedsLayout];
+}
+
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)p {
-    if (self.page==SKSettingsHome) {
-        SKSettingsPage destination=(SKSettingsPage)(p.row+1);
-        UITableViewCell *cell=[table dequeueReusableCellWithIdentifier:@"settings-destination"];
-        if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"settings-destination"];
-        NSArray *details=@[modNoticeText() ?: L(@"Import files, enable plugins and check compatibility.", @"ファイルの追加、プラグインの有効化、互換性の確認"),
-                           L(@"Resolution, lightweight mode, FPS limit and heat.", @"解像度、軽量モード、FPS上限、発熱対策"),
-                           L(@"Touch sensitivity, virtual buttons and their positions.", @"タッチ感度、仮想ボタンの表示と位置"),
-                           L(@"App and game languages, voices and autosave.", @"アプリ・ゲームの言語、音声、オートセーブ"),
-                           L(@"Share logs, run a benchmark or compare shader settings.", @"ログの共有、ベンチマーク、シェーダー設定の比較")];
-        NSArray *icons=@[@"shippingbox", @"display", @"gamecontroller", @"globe", @"waveform.path.ecg"];
-        cell.textLabel.text=settingsTitle(destination);
-        cell.accessibilityIdentifier=@[@"settings-mods",@"settings-display",@"settings-input",@"settings-language",@"settings-diagnostics"][p.row];
-        cell.detailTextLabel.text=details[p.row];
-        cell.textLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-        cell.detailTextLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-        cell.detailTextLabel.textColor=UIColor.secondaryLabelColor;
-        cell.textLabel.adjustsFontForContentSizeCategory=YES;
-        cell.detailTextLabel.adjustsFontForContentSizeCategory=YES;
-        cell.textLabel.numberOfLines=0; cell.detailTextLabel.numberOfLines=0;
-        cell.imageView.image=[UIImage systemImageNamed:icons[p.row]];
-        cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
     p=[self actionAtPath:p];
-    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-    cell.textLabel.numberOfLines=2; cell.detailTextLabel.font=[UIFont systemFontOfSize:14];
-    NSDictionary *r=[self row:p];
-    if (p.section==9) {
-        cell.textLabel.text=L(@"Run benchmark", @"ベンチマークを実行");
-        cell.imageView.image=[UIImage systemImageNamed:@"speedometer"];
-        cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
-    if (p.section==7 && p.row==1) {
-        cell.textLabel.text=L(@"Sample water rendering", @"水中描画を計測");
-        cell.imageView.image=[UIImage systemImageNamed:@"drop"];
-        cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
-    if (p.section==7 && p.row==2) {
-        cell.textLabel.text=L(@"Share diagnostic report", @"診断ファイルを共有");
-        cell.imageView.image=[UIImage systemImageNamed:@"square.and.arrow.up"];
-        if (self.preparingDiagnosticShare)
-            cell.detailTextLabel.text=L(@"Preparing diagnostics…", @"診断ログを準備しています…");
-        return cell;
-    }
-    if (p.section==7) {
-        cell.textLabel.text=L(@"Send diagnostics to PC", @"診断ログをPCへ送信");
-        cell.imageView.image=[UIImage systemImageNamed:@"arrow.up.doc"];
+    NSDictionary *option=[self row:p];
+    BOOL hasSwitch=liveSwitchAction(p);
+    NSString *reuse=hasSwitch ? @"settings-toggle" : @"settings-detail";
+    UITableViewCell *cell=[table dequeueReusableCellWithIdentifier:reuse];
+    if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:reuse];
+    UIListContentConfiguration *content=settingsRowContent(table,option!=nil || p.section==2);
+    content.text=option[@"title"] ?: settingsActionTitle(p);
+    cell.accessoryView=nil;
+    cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+    cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+    cell.accessibilityTraits=UIAccessibilityTraitButton;
+    NSString *symbol=nil;
+    if (option) {
+        NSString *key=option[@"key"];
+        cell.accessibilityIdentifier=[@"settings-option-" stringByAppendingString:key];
+        if (hasSwitch) {
+            UISwitch *control=[UISwitch new];
+            control.on=[(settings[key] ?: settingDefault(option,p)) boolValue];
+            control.accessibilityLabel=content.text;
+            control.accessibilityLanguage=SKUILanguageCode(SKCurrentUILanguage());
+            control.accessibilityIdentifier=[@"settings-switch-" stringByAppendingString:key];
+            __weak SKSettings *weakSettings=self;
+            [control addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+                UISwitch *sender=action.sender;
+                [weakSettings setLivePreference:key enabled:sender.on];
+            }] forControlEvents:UIControlEventValueChanged];
+            cell.accessoryType=UITableViewCellAccessoryNone;
+            cell.accessoryView=control;
+            cell.isAccessibilityElement=NO;
+            cell.accessibilityElements=@[control];
+        } else {
+            content.secondaryText=settingValueSummary(option,p);
+        }
+    } else if (p.section==10) {
+        BOOL graphics=p.row==SKSettingsAdvancedGraphics;
+        cell.accessibilityIdentifier=graphics ? @"settings-advanced-graphics" : @"settings-advanced-diagnostics";
+        symbol=graphics ? @"slider.horizontal.3" : @"wrench.and.screwdriver";
+        content.secondaryText=graphics ? L(@"Textures, shadows and rendering trials", @"テクスチャ・影・描画の試験機能")
+            : L(@"Recording and shader trials", @"ログの記録とシェーダーの比較");
+    } else if (p.section==7 && p.row!=1) {
+        BOOL share=p.row==2;
+        cell.accessibilityIdentifier=share ? @"settings-share-report" : @"settings-send-report";
+        symbol=share ? @"square.and.arrow.up" : @"desktopcomputer";
         cell.accessoryType=UITableViewCellAccessoryNone;
-        if (self.sendingDiagnostics) cell.detailTextLabel.text=L(@"Sending…", @"送信中…");
-        else if (self.diagnosticsReceived) cell.detailTextLabel.text=self.diagnosticsReceived.boolValue
-            ? L(@"Received", @"受信済み") : L(@"Not received", @"未受信");
-        else cell.detailTextLabel.text=skyrim_diagnostics_available() ? nil : L(@"Not paired", @"未接続");
-        return cell;
-    } else if (p.section==2 && p.row == (NSInteger)graphicsRows().count+5) {
-        cell.textLabel.text=L(@"Custom resolution", @"解像度を入力");
-    } else if (p.section==2 && p.row == (NSInteger)graphicsRows().count+4) {
-        unsigned width, height;
-        skyrim_benchmark_get_render_size(&width, &height);
-        cell.textLabel.text=L(@"Current render size", @"現在の描画解像度");
-        cell.detailTextLabel.text=width && height ? [NSString stringWithFormat:@"%u×%u", width, height] : @"—";
-        cell.selectionStyle=UITableViewCellSelectionStyleNone;
-        return cell;
-    } else if (p.section==2 && p.row == (NSInteger)graphicsRows().count+3) {
-        cell.textLabel.text=L(@"Try 720p once after restart", @"次の起動だけ720pを試す");
-        if ([NSFileManager.defaultManager fileExistsAtPath:renderTrialRequestPath()])
-            cell.detailTextLabel.text=L(@"Scheduled", @"予約済み");
-    } else if (r) {
-        cell.textLabel.text=r[@"title"];
-        NSNumber *choice=settings[r[@"key"]] ?: r[@"default"] ?: (p.section==2 ? [r[@"values"] firstObject] : @0);
-        cell.detailTextLabel.text=p.section==5 && p.row==1 && choice.unsignedIntValue==SKYRIM_GAME_ARABIC &&
-            ![r[@"values"] containsObject:choice] ? L(@"Arabic MOD unavailable", @"アラビア語MODなし") : choiceLabel(r,choice);
-        if ([r[@"key"] isEqualToString:@"resolution"]) {
-            int width = 0, height = 0, startupWidth = 0, startupHeight = 0;
-            const BOOL custom = customRenderSize(settings, &width, &height);
-            const BOOL startupCustom = customRenderSize(startup, &startupWidth, &startupHeight);
-            if (custom) cell.detailTextLabel.text = [NSString stringWithFormat:@"%d × %d", width, height];
-            if (custom != startupCustom || width != startupWidth || height != startupHeight ||
-                choice.intValue != [startup[@"resolution"] intValue]) {
-                cell.detailTextLabel.numberOfLines = 2;
-                cell.detailTextLabel.text = [NSString stringWithFormat:L(@"%@ · Restart to apply", @"%@・再起動で反映"),
-                                             cell.detailTextLabel.text];
+        if (share)
+            content.secondaryText=self.preparingDiagnosticShare ? L(@"Preparing diagnostics…", @"診断ログを準備しています…") :
+                self.shareDiagnosticResult ?: L(@"Save to Files or choose an app.", @"「ファイル」に保存するか、共有先のアプリを選べます。");
+        else
+            content.secondaryText=self.sendingDiagnostics ? L(@"Sending…", @"送信中…") : self.sendDiagnosticResult ?:
+                (skyrim_diagnostics_available() ? L(@"Keep your PC awake and connected to Tailscale.", @"PCを起動したまま、Tailscaleに接続してください。") : L(@"Not paired", @"未接続"));
+        if (self.sendingDiagnostics || self.preparingDiagnosticShare) {
+            cell.accessibilityTraits|=UIAccessibilityTraitNotEnabled;
+            cell.selectionStyle=UITableViewCellSelectionStyleNone;
+            if ((share && self.preparingDiagnosticShare) || (!share && self.sendingDiagnostics)) {
+                UIActivityIndicatorView *spinner=[[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+                [spinner startAnimating];
+                cell.accessoryView=spinner;
             }
         }
-    } else if(p.section==2) {cell.textLabel.text=L(@"Graphics preset", @"画質プリセット");cell.detailTextLabel.text=L(@"Choose", @"選択");}
-    else cell.textLabel.text=p.row ? L(@"Reset control layout", @"配置を初期状態に戻す") : L(@"Edit control layout", @"ボタンをドラッグして配置");
-    cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+    } else if (p.section==9 || p.section==7) {
+        BOOL benchmark=p.section==9;
+        cell.accessibilityIdentifier=benchmark ? @"settings-run-benchmark" : @"settings-water-probe";
+        symbol=benchmark ? @"speedometer" : @"drop";
+    } else if (p.section==3) {
+        cell.accessibilityIdentifier=p.row ? @"settings-reset-layout" : @"settings-edit-layout";
+        cell.accessoryType=UITableViewCellAccessoryNone;
+        content.textProperties.color=p.row ? UIColor.systemRedColor : cell.tintColor;
+        if (!p.row) symbol=@"hand.draw";
+    } else if (p.row==0) {
+        cell.accessibilityIdentifier=@"settings-graphics-preset";
+    } else {
+        NSInteger n=graphicsRows().count;
+        if (p.row==n+4) {
+            unsigned width=0, height=0;
+            skyrim_benchmark_get_render_size(&width,&height);
+            cell.accessibilityIdentifier=@"settings-render-size";
+            content.secondaryText=width && height ? [NSString stringWithFormat:@"%u×%u",width,height] : @"—";
+            cell.accessoryType=UITableViewCellAccessoryNone;
+            cell.selectionStyle=UITableViewCellSelectionStyleNone;
+            cell.accessibilityTraits=UIAccessibilityTraitStaticText;
+        } else if (p.row==n+5) {
+            cell.accessibilityIdentifier=@"settings-custom-resolution";
+        } else {
+            cell.accessibilityIdentifier=@"settings-render-trial";
+            cell.accessoryType=UITableViewCellAccessoryNone;
+            content.textProperties.color=cell.tintColor;
+            if ([NSFileManager.defaultManager fileExistsAtPath:renderTrialRequestPath()])
+                content.secondaryText=L(@"Scheduled", @"予約済み");
+        }
+    }
+    if (symbol) content.image=[UIImage systemImageNamed:symbol];
+    cell.contentConfiguration=content;
     return cell;
 }
 - (void)applyPreset:(NSUInteger)p {
@@ -1642,26 +1860,31 @@ static int customDimensionText(NSString *text) {
     }]];
     [self presentViewController:dialog animated:YES completion:nil];
 }
+- (BOOL)canPresentDiagnosticResult {
+    return self.viewIfLoaded.window && self.navigationController.topViewController==self &&
+        !self.isMovingFromParentViewController && !self.isBeingDismissed && !self.navigationController.isBeingDismissed &&
+        !self.presentedViewController && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
+}
 - (void)shareDiagnosticReportFromRow:(NSIndexPath *)row {
     if (self.sendingDiagnostics || self.preparingDiagnosticShare || self.presentedViewController) return;
+    NSUInteger request=++self.shareRequest;
     self.preparingDiagnosticShare=YES;
-    [self.tableView reloadRowsAtIndexPaths:@[row] withRowAnimation:UITableViewRowAnimationNone];
+    self.shareDiagnosticResult=nil;
+    [self.tableView reloadData];
     logDiagnosticSettings();
     skyrim_light_log_summary();
     __weak SKSettings *weakSettings=self;
     skyrim_diagnostics_prepare_share(^(NSItemProvider *item) {
         SKSettings *controller=weakSettings;
-        if (!controller) return;
+        if (!controller || request!=controller.shareRequest) return;
         controller.preparingDiagnosticShare=NO;
-        [controller.tableView reloadData];
-        if (!controller.viewIfLoaded.window || controller.navigationController.topViewController != controller ||
-            controller.navigationController.isBeingDismissed || controller.presentedViewController ||
-            UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
         if (!item) {
-            [overlay message:L(@"Could not prepare the report. The original logs are still on this iPhone.",
-                               @"診断ログを準備できませんでした。元のログはiPhoneに残っています。")];
-            return;
+            controller.shareDiagnosticResult=L(@"Could not prepare the report. The original logs are still on this iPhone.",
+                                               @"診断ログを準備できませんでした。元のログはiPhoneに残っています。");
         }
+        [controller.tableView reloadData];
+        if (![controller canPresentDiagnosticResult]) return;
+        if (!item) { UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,controller.shareDiagnosticResult); return; }
         UIActivityItemsConfiguration *items=[[UIActivityItemsConfiguration alloc] initWithItemProviders:@[item]];
         UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItemsConfiguration:items];
         UIView *source=[controller.tableView cellForRowAtIndexPath:row] ?: controller.view;
@@ -1695,19 +1918,23 @@ static int customDimensionText(NSString *text) {
 }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)p {
     [table deselectRowAtIndexPath:p animated:YES];
-    if (self.page==SKSettingsHome) {
-        SKSettingsPage destination=(SKSettingsPage)(p.row+1);
-        if (destination==SKSettingsMods) {
-            [self.navigationController pushViewController:skyrim_mods_hub_controller() animated:YES];
-        } else {
-            SKSettings *child=[[SKSettings alloc] initWithStyle:UITableViewStyleInsetGrouped];
-            child.page=destination;
-            [self.navigationController pushViewController:child animated:YES];
-        }
-        return;
-    }
     NSIndexPath *visiblePath=p;
     p=[self actionAtPath:p];
+    if (p.section==10) {
+        SKSettings *child=[[SKSettings alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        child.page=(SKSettingsPage)p.row;
+        [self.navigationController pushViewController:child animated:YES];
+        return;
+    }
+    if (liveSwitchAction(p)) {
+        NSDictionary *option=[self row:p];
+        NSString *key=option[@"key"];
+        BOOL enabled=![(settings[key] ?: settingDefault(option,p)) boolValue];
+        [self setLivePreference:key enabled:enabled];
+        UISwitch *control=(UISwitch *)[table cellForRowAtIndexPath:visiblePath].accessoryView;
+        [control setOn:enabled animated:YES];
+        return;
+    }
     if (p.section==9) {
         [self.navigationController pushViewController:[[SKBenchmark alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
         return;
@@ -1722,18 +1949,21 @@ static int customDimensionText(NSString *text) {
     }
     if (p.section==7) {
         if (self.sendingDiagnostics || self.preparingDiagnosticShare) return;
-        self.sendingDiagnostics=YES; [table reloadRowsAtIndexPaths:@[visiblePath] withRowAnimation:UITableViewRowAnimationNone];
+        self.sendingDiagnostics=YES;
+        self.sendDiagnosticResult=nil;
+        [table reloadData];
         logDiagnosticSettings();
         skyrim_light_log_summary();
-        [overlay message:L(@"Preparing diagnostics…", @"診断ログを準備しています…")];
         __weak SKSettings *weakSettings=self;
         skyrim_diagnostics_send(^(SkyrimDiagnosticStatus status, NSString *receipt) {
+            SKSettings *controller=weakSettings;
+            if (!controller) return;
             NSString *message;
             switch (status) {
             case SkyrimDiagnosticSent:
-                message=[NSString stringWithFormat:L(@"Received by PC (%@). Let us know in the chat.", @"PCで受信しました（%@）。チャットで知らせてください。"), [receipt substringToIndex:8]]; break;
+                message=[NSString stringWithFormat:L(@"Received by PC (%@). Let us know in the chat.", @"PCで受信しました（%@）。チャットで知らせてください。"), [receipt substringToIndex:MIN((NSUInteger)8,receipt.length)]]; break;
             case SkyrimDiagnosticNotConfigured:
-                message=L(@"This app is not paired with your PC yet.", @"このアプリにはPCの送信先がまだ登録されていません。"); break;
+                message=L(@"No PC is paired. Use Share diagnostic report to send the file.", @"送信先のPCは登録されていません。「診断ファイルを共有」からファイルを送れます。"); break;
             case SkyrimDiagnosticBusy:
                 message=L(@"Diagnostics are already being sent.", @"診断ログを送信中です。"); break;
             case SkyrimDiagnosticCaptureFailed:
@@ -1743,11 +1973,10 @@ static int customDimensionText(NSString *text) {
             default:
                 message=L(@"The PC did not confirm this report. Tell us in the chat; the logs are still on this iPhone.", @"PCから正しい受信確認が届きませんでした。ログはiPhoneに残っています。チャットで知らせてください。"); break;
             }
-            SKSettings *controller=weakSettings;
             controller.sendingDiagnostics=NO;
-            controller.diagnosticsReceived=@(status == SkyrimDiagnosticSent);
+            controller.sendDiagnosticResult=message;
             [controller.tableView reloadData];
-            [overlay message:message];
+            if ([controller canPresentDiagnosticResult]) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,message);
         });
         return;
     }
@@ -1774,7 +2003,19 @@ static int customDimensionText(NSString *text) {
             L(@"Save your game and fully close the app. 720p applies to the next launch.", @"ゲーム内で保存してアプリを完全終了してください。次の起動だけ720pになります")];
         return;
     }
-    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:p.section==3 ? L(@"Reset control layout?", @"ボタン配置を戻しますか？") : (p.section==2 && !p.row ? L(@"Graphics preset", @"画質プリセット") : [self row:p][@"title"]) message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    NSDictionary *option=[self row:p];
+    NSString *explanation=nil;
+    if ([option[@"key"] isEqualToString:@"grids"])
+        explanation=[self tableView:table titleForFooterInSection:visiblePath.section];
+    else if (option) {
+        NSString *choice=settingValueSummary(option,p);
+        explanation=[NSString stringWithFormat:L(@"Current selection · %@", @"現在の設定・%@"),choice];
+    } else if (p.section==3)
+        explanation=L(@"This restores the original button positions.", @"ボタンが最初の位置に戻ります。");
+    else if (p.section==2)
+        explanation=L(@"A preset replaces the saved resolution and quality settings. Ultra can lower the frame rate.", @"プリセットで保存済みの解像度と画質をまとめて変更します。最高画質ではフレームレートが下がることがあります。");
+    NSString *title=p.section==3 ? L(@"Reset control layout?", @"ボタン配置を戻しますか？") : option[@"title"] ?: settingsActionTitle(p);
+    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:title message:explanation preferredStyle:UIAlertControllerStyleActionSheet];
     if (p.section==3) {
         [sheet addAction:[UIAlertAction actionWithTitle:L(@"Reset layout", @"配置をリセット") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
             [overlay.positions removeAllObjects]; [NSUserDefaults.standardUserDefaults removeObjectForKey:@"mobile-layout-v1"]; [overlay setNeedsLayout];
@@ -1782,7 +2023,7 @@ static int customDimensionText(NSString *text) {
     } else if (p.section==2 && !p.row) {
         for (NSUInteger i=0;i<presets().count;++i) [sheet addAction:[UIAlertAction actionWithTitle:presets()[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){[self applyPreset:i];}]];
     } else {
-        NSDictionary *row=[self row:p];
+        NSDictionary *row=option;
         const BOOL resolution = [row[@"key"] isEqualToString:@"resolution"];
         for (NSNumber *choice in row[@"values"]) [sheet addAction:[UIAlertAction actionWithTitle:choiceLabel(row,choice) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
             settings[row[@"key"]]=choice;
@@ -1791,11 +2032,12 @@ static int customDimensionText(NSString *text) {
             if (p.section == 5 && p.row == 0) {
                 SKRefreshUILanguage();
                 SKApplyMenuLanguage(self.navigationController);
+                self.navigationController.viewControllers.firstObject.title=settingsTitle(SKSettingsHome);
                 for (UIViewController *screen in self.navigationController.viewControllers) {
                     if ([screen isKindOfClass:SKSettings.class]) {
                         SKSettings *settingsPage=(SKSettings *)screen;
                         settingsPage.title=settingsTitle(settingsPage.page);
-                        settingsPage.navigationItem.rightBarButtonItem.title=L(@"Done", @"完了");
+                        settingsPage.navigationItem.rightBarButtonItem.title=L(@"Resume game", @"ゲームに戻る");
                     }
                 }
             }
@@ -1826,11 +2068,118 @@ static int customDimensionText(NSString *text) {
         }]];
     }
     [sheet addAction:[UIAlertAction actionWithTitle:L(@"Cancel", @"キャンセル") style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView=[table cellForRowAtIndexPath:visiblePath];
-    sheet.popoverPresentationController.sourceRect=[table cellForRowAtIndexPath:visiblePath].bounds;
+    UIView *source=[table cellForRowAtIndexPath:visiblePath] ?: table;
+    sheet.popoverPresentationController.sourceView=source;
+    sheet.popoverPresentationController.sourceRect=source.bounds;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 @end
+
+static SKSettingsLink *settingsLink(SKSettingsPage page, NSString *key, NSString *title,
+                                    NSString *subtitle, NSString *symbol) {
+    SKSettingsLink *link=[SKSettingsLink new];
+    link.page=page; link.key=key; link.title=title; link.subtitle=subtitle; link.symbol=symbol;
+    return link;
+}
+
+NSArray<SKSettingsLink *> *SKSettingsCategories(void) {
+    return @[
+        settingsLink(SKSettingsMods, @"mods", settingsTitle(SKSettingsMods),
+            modNoticeText() ?: L(@"Files, profiles and plugin order", @"ファイルの追加・プロファイル・読み込み順"), @"shippingbox"),
+        settingsLink(SKSettingsDisplay, @"display", settingsTitle(SKSettingsDisplay),
+            L(@"Resolution, quality and temperature", @"解像度・画質・発熱対策"), @"display"),
+        settingsLink(SKSettingsInput, @"input", settingsTitle(SKSettingsInput),
+            L(@"Touch sensitivity and button layout", @"視点感度・タッチ操作・ボタン配置"), @"gamecontroller"),
+        settingsLink(SKSettingsLanguageSaves, @"language", settingsTitle(SKSettingsLanguageSaves),
+            L(@"Menu language, game text and autosave", @"アプリの言語・ゲーム内の字幕と音声・自動保存"), @"globe"),
+        settingsLink(SKSettingsDiagnostics, @"diagnostics", settingsTitle(SKSettingsDiagnostics),
+            L(@"Share logs and measure performance", @"ログの送信・性能の計測"), @"waveform.path.ecg")
+    ];
+}
+
+NSArray<SKSettingsLink *> *SKSettingsShortcuts(void) {
+    SKSettings *model=[SKSettings new];
+    NSArray<NSIndexPath *> *actions=@[[NSIndexPath indexPathForRow:0 inSection:0],
+        [NSIndexPath indexPathForRow:1 inSection:2],
+        [NSIndexPath indexPathForRow:(NSInteger)graphicsRows().count+1 inSection:2]];
+    NSArray *symbols=@[@"speedometer", @"rectangle.inset.filled", @"leaf"];
+    NSMutableArray *links=[NSMutableArray array];
+    for (NSIndexPath *action in actions) {
+        NSDictionary *row=[model row:action];
+        NSString *selection=settingValueSummary(row,action);
+        if ([row[@"key"] isEqualToString:@"fps"] && value(@"fps",0)>0)
+            selection=[selection stringByAppendingString:@" FPS"];
+        SKSettingsLink *link=settingsLink(SKSettingsDisplay, row[@"key"], row[@"title"], selection, symbols[links.count]);
+        link.action=action;
+        [links addObject:link];
+    }
+    return links;
+}
+
+NSArray<SKSettingsLink *> *SKSettingsSearchLinks(NSArray<SKSettingsLink *> *categories) {
+    NSMutableArray<SKSettingsLink *> *links=[categories mutableCopy];
+    SKSettings *model=[SKSettings new];
+    for (NSNumber *number in @[@(SKSettingsDisplay), @(SKSettingsInput), @(SKSettingsLanguageSaves),
+                               @(SKSettingsDiagnostics), @(SKSettingsAdvancedGraphics), @(SKSettingsAdvancedDiagnostics)]) {
+        SKSettingsPage page=number.integerValue;
+        NSString *symbol=page==SKSettingsAdvancedGraphics ? @"display" : page==SKSettingsAdvancedDiagnostics ? @"waveform.path.ecg" : categories[page-1].symbol;
+        for (NSNumber *section in settingsSections(page)) {
+            for (NSIndexPath *action in settingsActions(section.integerValue)) {
+                if (action.section==10) continue; // The advanced screen's own controls are indexed below.
+                NSString *key=nil, *title=settingsActionTitle(action);
+                if (action.section==5 && action.row==1) {
+                    // Its live list of available languages consults installed MODs.
+                    // Searching only needs the title and must not access game files.
+                    key=@"game_text"; title=L(@"Game text — after restart", @"ゲームのテキスト — 次回起動");
+                } else if (!title) {
+                    NSDictionary *row=[model row:action];
+                    key=row[@"key"]; title=row[@"title"];
+                }
+                if (!title.length) continue;
+                if (!key) key=[NSString stringWithFormat:@"action-%ld-%ld", (long)action.section, (long)action.row];
+                SKSettingsLink *link=settingsLink(page, key, title, settingsTitle(page), symbol);
+                link.action=action;
+                [links addObject:link];
+            }
+        }
+    }
+    // These open and reveal a real hub row without switching profiles or importing anything.
+    NSArray *modRows=@[
+        @[@"profile", @"mod-hub-profile", L(@"Profile for next launch", @"次回起動のプロファイル")],
+        @[@"imports", @"mod-hub-import-archive", L(@"Add an archive or character preset", @"アーカイブ・キャラクタープリセットを追加")],
+        @[@"folder", @"mod-hub-import-folder", L(@"Add a folder", @"フォルダを追加")],
+        @[@"packages", @"mod-hub-packages", L(@"Installed MODs", @"導入済みMOD")],
+        @[@"order", @"mod-hub-plugin-order", L(@"Plugin order", @"プラグインの並び")],
+        @[@"conflicts", @"mod-hub-conflicts", L(@"Conflicts", @"競合")],
+        @[@"save-check", @"mod-hub-saves", L(@"Save check", @"セーブの確認")],
+        @[@"meshes", @"mod-mesh-optimize", L(@"Optimize meshes", @"メッシュの最適化")],
+        @[@"textures", @"mod-optimization-options", L(@"Texture & mesh optimization", @"テクスチャとメッシュの最適化")],
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+        @[@"mod-hooks", @"mod-hub-features", L(@"MOD features", @"MODの機能")],
+#endif
+#ifdef SKYRIM_IOS_SKSE_DLL_PROBE
+        @[@"dll", @"mod-hub-dll", L(@"DLL Compatibility", @"DLL互換性診断")],
+#endif
+    ];
+    for (NSArray<NSString *> *entry in modRows) {
+        SKSettingsLink *link=settingsLink(SKSettingsMods, entry[0], entry[2], settingsTitle(SKSettingsMods), @"shippingbox");
+        link.modRow=entry[1];
+        [links addObject:link];
+    }
+    return links;
+}
+
+void SKSettingsHomeVisibility(BOOL visible) { shaderSettingsPermission(visible); }
+void SKSettingsClearInput(void) { [overlay clearInput]; }
+
+UIViewController *SKSettingsDestination(SKSettingsLink *link) {
+    if (link.page==SKSettingsMods)
+        return link.modRow ? skyrim_mods_hub_controller_focusing(link.modRow) : skyrim_mods_hub_controller();
+    SKSettings *page=[[SKSettings alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    page.page=(SKSettingsPage)link.page;
+    if (link.action) [page revealSettingsAction:link.action];
+    return page;
+}
 
 @implementation SKOverlay
 - (UIButton *)utility:(NSString *)symbol label:(NSString *)label action:(SEL)action {
@@ -2538,9 +2887,11 @@ static int customDimensionText(NSString *text) {
     if(self.editing) {[self endLayout];return;}
     UIViewController *root=self.window.rootViewController;
     if(!root || root.presentedViewController) return;
-    SKSettings *controller=[[SKSettings alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    SKSettingsHomeController *controller=[SKSettingsHomeController new];
     SKSettingsNavigation *nav=[[SKSettingsNavigation alloc] initWithRootViewController:controller];
-    nav.modalPresentationStyle=UIModalPresentationFormSheet; nav.modalInPresentation=YES;
+    nav.modalPresentationStyle=(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone)
+        ? UIModalPresentationFullScreen : UIModalPresentationFormSheet;
+    nav.modalInPresentation=YES;
     skyrim_mobile_menu_pause(SKYRIM_MENU_PAUSE_SETTINGS, 1);
     [root presentViewController:nav animated:YES completion:nil];
 }

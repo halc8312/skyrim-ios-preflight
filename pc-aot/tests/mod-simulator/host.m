@@ -11,6 +11,7 @@
 #include "benchmark.h"
 #include "mobile_core.h"
 #include "mobile_ui.h"
+#import "settings_home.h"
 #include "mod_loading_menu_host.h"
 #include "mod_manager.h"
 #ifdef SKYRIM_IOS_ENB
@@ -106,7 +107,7 @@ SkyrimTouchMenu skyrim_loading_menu_touch_state(void) {
 
 // The shipping selector must enter Swift and return a main-thread result. Apple supports
 // downloading models and translating on physical devices, so the simulator returns nil.
-static void checkTranslationBridge(UITableViewController *settings) {
+static void checkTranslationBridge(SKSettingsHomeController *settings) {
     Class translator = NSClassFromString(@"SKTranslator");
     SEL selector = NSSelectorFromString(@"translate:to:in:completion:");
     if (![translator respondsToSelector:selector])
@@ -704,12 +705,17 @@ static UIViewController *sculptEditorFixture(void) {
              name:UIApplicationDidBecomeActiveNotification object:nil];
         [game.view addSubview:pad];
         [self.window makeKeyAndVisible];
+        if ([NSProcessInfo.processInfo.arguments containsObject:@"-UIPreferredContentSizeCategoryName"]) {
+            NSString *expected = [NSUserDefaults.standardUserDefaults stringForKey:@"UIPreferredContentSizeCategoryName"];
+            NSString *actual = self.window.traitCollection.preferredContentSizeCategory;
+            if (![expected isEqualToString:actual])
+                [NSException raise:NSInternalInconsistencyException format:@"Requested Dynamic Type %@, window received %@", expected, actual];
+        }
         return;
     }
     // A HUD and a guest render loop are outside this target. Start directly
-    // on the shipping Settings table, whose real selection opens the MOD hub.
-    UITableViewController *settings = [[NSClassFromString(@"SKSettings") alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    if (!settings) [NSException raise:NSInternalInconsistencyException format:@"Missing production Settings class"];
+    // on the shipping Settings home, whose real selection opens the MOD hub.
+    SKSettingsHomeController *settings = [SKSettingsHomeController new];
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:settings];
     [self.window makeKeyAndVisible];
@@ -760,8 +766,8 @@ static UIViewController *sculptEditorFixture(void) {
     UIViewController *root=self.window.rootViewController;
     if (![root isKindOfClass:UINavigationController.class]) return;
     UIViewController *first=((UINavigationController *)root).viewControllers.firstObject;
-    if (![first isKindOfClass:NSClassFromString(@"SKSettings")]) return;
-    UITableViewController *settings=(UITableViewController *)first;
+    if (![first isKindOfClass:SKSettingsHomeController.class]) return;
+    SKSettingsHomeController *settings=(SKSettingsHomeController *)first;
     if (settings.viewIfLoaded.window && ![settings.tableView.accessibilityIdentifier isEqual:@"mod-translation-bridge-checked"]) {
         checkTranslationBridge(settings);
     }

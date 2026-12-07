@@ -36,7 +36,7 @@ on:
         type: boolean
         default: false
       native_menu_screens:
-        description: Run only the compact native controls case without rebuilding the device app
+        description: Check iPhone settings, search, accessibility layouts and compact controls in the simulator
         type: boolean
         default: false
       racemenu_screens:
@@ -386,7 +386,7 @@ jobs:
         working-directory: pc-aot
         env:
           SKYRIM_TEST_ECE_TRIAL_UI: ${{ inputs.ece_screens && '1' || '0' }}
-          SIMULATOR_SCOPE: ${{ inputs.mod_screens && 'screens' || inputs.ece_screens && 'ece-presets' || 'native-menu' }}
+          SIMULATOR_SCOPE: ${{ inputs.mod_screens && 'screens' || inputs.ece_screens && 'ece-presets' || 'settings-ux' }}
         run: |
           bash scripts/check-mod-simulator.sh "$RUNNER_TEMP/mod-simulator" "$RUNNER_TEMP/skyrim-sdl-headers" \
             "$RUNNER_TEMP/skyrim-mod-dependencies/mod-archive/iphonesimulator/prefix" "$SIMULATOR_SCOPE"

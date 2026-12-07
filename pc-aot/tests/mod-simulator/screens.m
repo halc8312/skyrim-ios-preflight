@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #import <XCTest/XCTest.h>
 #import <CoreGraphics/CoreGraphics.h>
+@import UIKit;
 #include <math.h>
 
 // A virtualized cell can still exist in the tree with {{inf,inf},{0,0}}
@@ -545,6 +546,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     self.app.launchArguments = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US", @"-StartAtDisplayGrade"];
     [self.app launch];
     [[self findRow:@"Graphics & frame rate"] tap];
+    [[self findRow:@"Advanced graphics"] tap];
     XCUIElement *grade = [self findRow:@"Display colors"];
     XCTAssertTrue(grade.staticTexts[@"Original"].exists);
     [grade tap];
@@ -553,6 +555,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-ExpectWarmDisplay"];
     [self.app launch];
     [[self findRow:@"Graphics & frame rate"] tap];
+    [[self findRow:@"Advanced graphics"] tap];
     grade = [self findRow:@"Display colors"];
     XCTAssertTrue(grade.staticTexts[@"Warm tones"].exists);
     [self capture:@"warm-display-after-restart"];
@@ -1260,7 +1263,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 
 - (void)testNativeMenuControls {
     NSArray *previous = self.app.launchArguments;
-    self.app.launchArguments = [previous arrayByAddingObject:@"-TestNativeMenuOverlay"];
+    self.app.launchArguments = [previous arrayByAddingObjectsFromArray:
+        @[@"-TestNativeMenuOverlay", @"-mobile-settings-v1", @"{language = 0;}"]];
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeRight;
     [self.app launch];
     XCUIElement *toggle = self.app.buttons[@"skyrim-pad-layout"];
@@ -1324,6 +1328,188 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertTrue(canHit(toggle));
     [self.app terminate];
     self.app.launchArguments = previous;
+}
+
+- (XCUIElement *)settingsSearch {
+    return [self.app descendantsMatchingType:XCUIElementTypeAny][@"settings-search"];
+}
+- (void)launchSettingsInLanguage:(NSString *)language locale:(NSString *)locale textSize:(UIContentSizeCategory)size {
+    self.app.launchArguments = @[@"-AppleLanguages", [NSString stringWithFormat:@"(%@)", language],
+        @"-AppleLocale", locale, @"-UIPreferredContentSizeCategoryName", size, @"-TestSettingsLifecycle"];
+    [self.app launch];
+    XCUIElement *gear = self.app.buttons[@"skyrim-pad-settings"];
+    XCTAssertTrue([gear waitForExistenceWithTimeout:12]);
+    [gear tap];
+    XCTAssertTrue([self.settingsSearch waitForExistenceWithTimeout:8]);
+    XCTAssertGreaterThan(CGRectGetWidth(self.app.frame), CGRectGetHeight(self.app.frame));
+}
+- (void)submitSettingsSearch:(NSString *)query {
+    XCUIElement *field = self.settingsSearch;
+    XCTAssertTrue(canHit(field));
+    [field tap];
+    [field typeKey:@"a" modifierFlags:XCUIKeyModifierCommand];
+    if (query.length) {
+        // Paste through the focused field so Japanese and Arabic do not depend
+        // on a particular software keyboard or IME being installed on the runner.
+        UIPasteboard.generalPasteboard.string = query;
+        [field typeKey:@"v" modifierFlags:XCUIKeyModifierCommand];
+        XCTAssertEqualObjects(field.value, query);
+    } else {
+        [field typeText:XCUIKeyboardKeyDelete];
+        // An empty search can disable the software keyboard's Search key.
+        // The shipping results table dismisses the keyboard on a drag.
+        if (self.app.keyboards.firstMatch.exists) [self.app.tables[@"settings-sections"] swipeUp];
+        return;
+    }
+    [field typeText:@"\n"];
+}
+- (CGFloat)checkWideSettingsColumnsWithModsTitle:(NSString *)title {
+    XCUIElement *mods = [self findRow:title];
+    XCTAssertEqualObjects(mods.identifier, @"settings-mods");
+    XCUIElement *quick = self.app.buttons[@"settings-quick-resolution"];
+    XCTAssertTrue(canHit(quick));
+    CGRect shortcut = elementFrame(quick), category = elementFrame(mods);
+    XCTAssertGreaterThanOrEqual(CGRectGetHeight(shortcut), 44);
+    XCTAssertGreaterThanOrEqual(CGRectGetHeight(category), 44);
+    XCTAssertTrue(CGRectGetMaxX(shortcut) <= CGRectGetMinX(category) ||
+                  CGRectGetMaxX(category) <= CGRectGetMinX(shortcut));
+    return CGRectGetMidX(shortcut) - CGRectGetMidX(category);
+}
+- (void)resumeFromSettings {
+    XCUIElement *done = self.app.buttons[@"settings-done"];
+    XCTAssertTrue(canHit(done));
+    [done tap];
+    XCTAssertTrue([done waitForNonExistenceWithTimeout:8]);
+    XCTAssertTrue(canHit(self.app.buttons[@"skyrim-pad-settings"]));
+}
+- (void)testSettingsSearchAndAdaptiveLayout {
+    XCUIDevice *device = XCUIDevice.sharedDevice;
+    XCUIDeviceAppearance original = device.appearance;
+    [self addTeardownBlock:^{ device.appearance = original; }];
+    device.orientation = UIDeviceOrientationLandscapeRight;
+    device.appearance = XCUIDeviceAppearanceLight;
+    [self launchSettingsInLanguage:@"ja" locale:@"ja_JP" textSize:UIContentSizeCategoryLarge];
+
+    CGFloat japaneseColumns = [self checkWideSettingsColumnsWithModsTitle:@"MODの管理"];
+    XCTAssertEqualObjects(self.app.buttons[@"settings-quick-resolution"].value, @"維持");
+    [self capture:@"settings-home-japanese-light"];
+    for (NSArray<NSString *> *section in @[@[@"MODの管理", @"MOD", @"settings-mods"],
+            @[@"操作とボタン配置", @"操作とボタン配置", @"settings-input"],
+            @[@"診断とベンチマーク", @"診断とベンチマーク", @"settings-diagnostics"]]) {
+        XCUIElement *category = [self findRow:section[0]];
+        XCTAssertEqualObjects(category.identifier, section[2]);
+        [category tap];
+        XCTAssertTrue([self.app.navigationBars[section[1]] waitForExistenceWithTimeout:8]);
+        if ([section[2] isEqualToString:@"settings-mods"]) {
+            XCTAssertTrue(canHit(self.app.cells[@"mod-hub-profile"]));
+            [self capture:@"settings-mods-japanese"];
+            [device pressButton:XCUIDeviceButtonHome];
+            [self.app activate];
+            XCTAssertTrue(canHit(self.app.cells[@"mod-hub-profile"]));
+        }
+        [self goBackFrom:section[1]];
+    }
+    [self.app.buttons[@"settings-quick-resolution"] tap];
+    XCUIElement *resolution = self.app.cells[@"settings-option-resolution"];
+    XCTAssertTrue([resolution waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(canHit(resolution));
+    XCTAssertTrue(resolution.staticTexts[@"維持"].exists);
+    [self goBackFrom:@"画質とフレームレート"];
+    [self submitSettingsSearch:@"解像度"];
+    XCUIElement *result = self.app.cells[@"settings-result-resolution"];
+    XCTAssertTrue([result waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(result.staticTexts[@"描画解像度"].exists);
+    [self capture:@"settings-search-japanese"];
+    [result tap];
+    XCTAssertTrue(canHit(resolution));
+    XCTAssertTrue(resolution.staticTexts[@"維持"].exists);
+    XCTAssertFalse(self.app.sheets.firstMatch.exists);
+    XCTAssertFalse(self.app.alerts.firstMatch.exists);
+    [resolution tap];
+    [self.app.buttons[@"576p"] tap];
+    XCTAssertTrue([resolution.staticTexts[@"576p・再起動で反映"] waitForExistenceWithTimeout:6]);
+    [self capture:@"settings-display-japanese"];
+    [self goBackFrom:@"画質とフレームレート"];
+    XCTAssertEqualObjects(self.settingsSearch.value, @"解像度");
+    XCTAssertTrue(canHit(result));
+    XCTAssertEqualObjects(self.app.buttons[@"settings-quick-resolution"].value, @"576p・再起動で反映");
+    [self submitSettingsSearch:@"FXAA"];
+    [self.app.cells[@"settings-result-fxaa"] tap];
+    XCTAssertTrue([self.app.navigationBars[@"画質の詳細設定"] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(canHit(self.app.cells[@"settings-option-fxaa"]));
+    [self goBackFrom:@"画質の詳細設定"];
+    XCTAssertEqualObjects(self.settingsSearch.value, @"FXAA");
+    [self submitSettingsSearch:@"視点の上下反転"];
+    [self.app.cells[@"settings-result-invert"] tap];
+    XCUIElement *invert = self.app.switches[@"settings-switch-invert"];
+    XCTAssertTrue(canHit(invert));
+    XCTAssertEqualObjects(invert.value, @"0");
+    [invert tap];
+    XCTAssertEqualObjects(invert.value, @"1");
+    [invert tap];
+    XCTAssertEqualObjects(invert.value, @"0");
+    [self goBackFrom:@"操作とボタン配置"];
+    [self submitSettingsSearch:@""];
+    XCUIElement *language = [self findRow:@"言語とセーブ"];
+    XCTAssertEqualObjects(language.identifier, @"settings-language");
+    [language tap];
+    [[self findRow:@"アプリの言語"] tap];
+    [self.app.buttons[@"العربية"] tap];
+    self.usesRTL = YES;
+    [self goBackFrom:@"اللغة والحفظ"];
+
+    device.appearance = XCUIDeviceAppearanceDark;
+    CGFloat arabicColumns = [self checkWideSettingsColumnsWithModsTitle:@"إدارة التعديلات"];
+    XCTAssertLessThan(japaneseColumns * arabicColumns, 0, @"The two columns must mirror in Arabic.");
+    [self capture:@"settings-home-arabic-dark"];
+    [[self findRow:@"إدارة التعديلات"] tap];
+    XCTAssertTrue([self.app.navigationBars[@"التعديلات"] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(canHit(self.app.cells[@"mod-hub-profile"]));
+    [self capture:@"settings-mods-arabic"];
+    [self goBackFrom:@"التعديلات"];
+    NSString *graphics = @"الرسومات ومعدل الإطارات";
+    XCUIElement *category = [self findRow:graphics];
+    XCTAssertEqualObjects(category.identifier, @"settings-display");
+    CGFloat regularLabelHeight = CGRectGetHeight(elementFrame(category.staticTexts[graphics]));
+    XCTAssertGreaterThan(regularLabelHeight, 0);
+    [category tap];
+    XCTAssertTrue([resolution.staticTexts[@"576p · أعد التشغيل للتطبيق"] waitForExistenceWithTimeout:8]);
+    [self goBackFrom:graphics];
+    [self resumeFromSettings];
+    [self.app terminate];
+
+    [self launchSettingsInLanguage:@"ar" locale:@"ar_SA" textSize:UIContentSizeCategoryAccessibilityLarge];
+    [self capture:@"settings-home-arabic-large"];
+    category = [self findRow:graphics];
+    CGRect largeRow = elementFrame(category), largeLabel = elementFrame(category.staticTexts[graphics]);
+    XCTAssertGreaterThan(CGRectGetHeight(largeLabel), regularLabelHeight);
+    XCTAssertTrue(CGRectContainsRect(CGRectInset(largeRow, -1, -1), largeLabel));
+    XCTAssertGreaterThan(CGRectGetWidth(largeRow), CGRectGetWidth(self.app.frame) * .60);
+    XCUIElement *compactQuick = self.app.cells[@"settings-quick-resolution"];
+    XCUIElement *sections = self.app.tables[@"settings-sections"];
+    for (NSUInteger scroll = 0; scroll < 8 && !canHit(compactQuick); ++scroll) [sections swipeUp];
+    XCTAssertTrue(canHit(compactQuick));
+    XCTAssertTrue(compactQuick.staticTexts[@"576p"].exists);
+    [compactQuick tap];
+    XCTAssertTrue(canHit(resolution));
+    [self goBackFrom:graphics];
+    [self submitSettingsSearch:@"zxq987654"];
+    XCUIElement *empty = self.app.staticTexts[@"settings-search-empty"];
+    XCTAssertTrue([empty waitForExistenceWithTimeout:6]);
+    XCTAssertNotEqual([empty.label rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0x0600, 0x100)]].location, NSNotFound);
+    NSPredicate *resultID = [NSPredicate predicateWithFormat:@"identifier BEGINSWITH %@", @"settings-result-"];
+    XCTAssertEqual([self.app.cells matchingPredicate:resultID].count, 0u);
+    [self capture:@"settings-empty-arabic"];
+    [self submitSettingsSearch:@"وُضوح"];
+    XCTAssertTrue([result waitForExistenceWithTimeout:6], @"Search should match the Arabic alias without its diacritic.");
+    [self submitSettingsSearch:@"دقة"];
+    XCTAssertTrue([result waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(result.staticTexts[@"دقة العرض"].exists);
+    [result tap];
+    XCTAssertTrue(canHit(resolution));
+    XCTAssertTrue(resolution.staticTexts[@"576p"].exists);
+    [self capture:@"settings-display-arabic-large"];
+    [self resumeFromSettings];
 }
 
 - (void)testActualSettingsModScreens {
@@ -1396,8 +1582,10 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertFalse(self.app.buttons[@"Maximum + experimental (may break the picture)"].exists);
     [self.app.buttons[@"Off"] tap];
     XCTAssertTrue([self findRow:@"Lightweight mode"].staticTexts[@"Off"].exists);
-    XCTAssertTrue([self findRow:@"Load fewer cells (experimental)"].staticTexts[@"Off"].exists);
     [self capture:@"settings-lightweight"];
+    [[self findRow:@"Advanced graphics"] tap];
+    XCTAssertTrue([self findRow:@"Load fewer cells (experimental)"].staticTexts[@"Off"].exists);
+    [self goBackFrom:@"Advanced graphics"];
     [self goBackFrom:@"Graphics & frame rate"];
     [[self findRow:@"Diagnostics & benchmarks"] tap];
     [[self findRow:@"Sample water rendering"] tap];
@@ -1445,6 +1633,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertEqualObjects([merge.value description], @"0");
     [self capture:@"settings-mesh-optimization"];
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+    [[self findRow:@"Compatibility trials"] tap];
     [self findRow:@"SkyUI 5.1 trial"];
     XCUIElement *trialToggle = self.app.switches[@"mod-skyui-trial"];
     XCTAssertTrue([trialToggle waitForExistenceWithTimeout:5]);
@@ -1453,6 +1642,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertEqualObjects([trialToggle.value description], @"1");
     [self goBackFrom:@"MOD"];
     [self openHub];
+    [[self findRow:@"Compatibility trials"] tap];
     [self findRow:@"SkyUI 5.1 trial"];
     XCTAssertEqualObjects([trialToggle.value description], @"1");
     [trialToggle tap];

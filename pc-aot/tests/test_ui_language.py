@@ -37,7 +37,7 @@ def read_table(path):
 
 class AppLanguageTests(unittest.TestCase):
     def test_translation_coverage_and_format_arguments(self):
-        files = [PORT / f for f in ("mobile_ui.m", "mod_manager.m", "mod_browser.m", "mod_fomod.m", "mod_dll_trial.m",
+        files = [PORT / f for f in ("mobile_ui.m", "settings_home.m", "mod_manager.m", "mod_browser.m", "mod_fomod.m", "mod_dll_trial.m",
                                     "mod_ece_editor.m", "mod_ece_preview.m", "mod_ece_named_editor.m")]
         files.append(ROOT / "experiments/skse-plugin-vm/mod_dll_probe.m")
         inline = re.compile(rf"\b(?:[LT]\(\s*|Text\(\s*[\w.]+\s*,\s*)@({QUOTED})\s*,\s*@")

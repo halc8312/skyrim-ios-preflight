@@ -3536,18 +3536,19 @@ static NSString *CompanionResult(SkseInspectStatus status, const SkseInspectInfo
 @end
 
 /* ---- UI ---------------------------------------------------------------- */
-/* Subtitle cell from the table's reuse pool, reset to a neutral state. */
-static UITableViewCell *ReusableCell(UITableView *t) {
-    UITableViewCell *c = [t dequeueReusableCellWithIdentifier:@"SKModCell"];
-    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"SKModCell"];
-    c.textLabel.text = nil; c.detailTextLabel.text = nil; c.imageView.image = nil;
-    c.accessibilityIdentifier = nil;
-    c.accessibilityValue = nil;
-    c.textLabel.numberOfLines = 1; c.detailTextLabel.numberOfLines = 1; c.textLabel.enabled = YES;
-    c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-    c.accessoryView = nil; c.accessoryType = UITableViewCellAccessoryNone;
-    c.selectionStyle = UITableViewCellSelectionStyleDefault;
-    return c;
+static UIListContentConfiguration *ModListContent(void) {
+    UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
+    content.textProperties.numberOfLines = 0;
+    content.secondaryTextProperties.numberOfLines = 0;
+    content.secondaryTextProperties.color = UIColor.secondaryLabelColor;
+    content.prefersSideBySideTextAndSecondaryText = NO;
+    return content;
+}
+
+static NSString *EnabledModCount(NSDictionary *profile) {
+    NSUInteger enabled = 0;
+    for (NSDictionary *row in profile[@"packages"]) if ([row[@"on"] boolValue]) ++enabled;
+    return [NSString stringWithFormat:T(@"Enabled MODs · %lu", @"有効なMOD · %lu個"), (unsigned long)enabled];
 }
 @interface SKListController : UITableViewController
 @property(nonatomic, copy) NSString *footer;
@@ -3900,22 +3901,29 @@ static NSString *PapyrusCallStatusText(SkyrimPapyrusCallStatus status) {
 @implementation SKProfiles
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = T(@"Profiles", @"プロファイル");
+    self.tableView.semanticContentAttribute = SKCurrentUILanguage() == SKUIArabic ?
+        UISemanticContentAttributeForceRightToLeft : UISemanticContentAttributeForceLeftToRight;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(add)];
 }
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { (void)t; (void)s; return (NSInteger)Profiles().count; }
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s {
+    (void)t; (void)s;
+    return T(@"Profile for next launch", @"次回起動のプロファイル");
+}
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
     (void)t; (void)s;
     return T(@"The checked profile is used from the next launch. Each profile has its own MODs, plugin order, settings files and saves. Swipe to rename or delete.",
              @"チェックしたプロファイルが次回起動から使われます。プロファイルごとにMOD・プラグインの並び・設定ファイル・セーブが別々です。左にスワイプで名前変更・削除。");
 }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p {
-    (void)t;
     NSDictionary *profile = Profiles()[p.row];
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    c.textLabel.text = ProfileName(profile);
-    NSUInteger on = 0; for (NSDictionary *r in profile[@"packages"]) on += [r[@"on"] boolValue];
-    NSString *running = [profile[@"id"] isEqual:activeProfile] ? T(@" · running now", @" · 現在使用中") : @"";
-    c.detailTextLabel.text = [NSString stringWithFormat:T(@"%lu MODs on%@", @"MOD %lu個オン%@"), (unsigned long)on, running];
+    UITableViewCell *c = [t dequeueReusableCellWithIdentifier:@"profile"];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"profile"];
+    UIListContentConfiguration *content = ModListContent();
+    content.text = ProfileName(profile);
+    content.secondaryText = [EnabledModCount(profile) stringByAppendingString:
+        [profile[@"id"] isEqual:activeProfile] ? T(@" · running now", @" · 現在使用中") : @""];
+    c.contentConfiguration = content;
     c.accessoryType = [profile[@"id"] isEqual:SelectedProfile()[@"id"]] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     return c;
 }
@@ -4147,9 +4155,14 @@ static NSArray<NSString *> *ReportLines(NSDictionary *package, NSDictionary *r) 
     return bad;
 }
 
-static NSString *PackageSummary(NSDictionary *package) {
+static NSString *PackageSummary(NSDictionary *package, BOOL inGameFiles) {
     NSString *size = [NSByteCountFormatter stringFromByteCount:[package[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile];
     NSString *count = [NSString stringWithFormat:T(@"%@ · %@ files", @"%@ · %@ファイル"), size, package[@"files"] ?: @0];
+    if (!IsEnbPresetPackage(package)) {
+        NSString *status = inGameFiles ? T(@"Files included at startup", @"起動時にファイルを配置済み")
+                                      : T(@"Inactive this launch", @"今回は未使用");
+        count = [NSString stringWithFormat:@"%@ · %@", status, count];
+    }
     NSString *finding = ReportLines(package, CurrentFileReport(package)).firstObject;
     return finding ? [NSString stringWithFormat:@"%@\n%@", count, finding] : count;
 }
@@ -4645,8 +4658,8 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
 @implementation SKFeatures
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = T(@"MOD features", @"MODの機能");
-    if (SKCurrentUILanguage() == SKUIArabic)
-        self.tableView.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
+    self.tableView.semanticContentAttribute = SKCurrentUILanguage() == SKUIArabic ?
+        UISemanticContentAttributeForceRightToLeft : UISemanticContentAttributeForceLeftToRight;
     [self reload];
 }
 - (void)reload {
@@ -4716,6 +4729,8 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { (void)t; (void)s; return self.found.count ? (NSInteger)self.found.count : 1; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
     (void)t; (void)s;
+    if (!self.found.count) return T(@"Enable a supported MOD in this profile, then reopen MOD features.",
+        @"このプロファイルで対応するMODを有効にしてから、もう一度「MODの機能」を開いてください。");
     if (self.found.count == 1 && self.found[0].unsignedIntValue == SKYRIM_FEATURE_ECE) return nil;
     return T(@"Detected by file name. File versions appear when available. Switches start off and apply at the next full restart. Enable the MOD's own plugin and files in this profile first.",
              @"ファイル名で検出し、確認できたファイルバージョンを表示します。スイッチは初期状態ではオフで、次回の完全な再起動から反映します。先にこのプロファイルでMODのプラグインとファイルを有効にしてください。");
@@ -4723,6 +4738,10 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p {
     (void)t;
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    c.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    c.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    c.textLabel.adjustsFontForContentSizeCategory = YES;
+    c.detailTextLabel.adjustsFontForContentSizeCategory = YES;
     c.textLabel.numberOfLines = 0; c.detailTextLabel.numberOfLines = 0; c.selectionStyle = UITableViewCellSelectionStyleNone;
     if (!self.found.count) {
         c.textLabel.text = T(@"No supported MOD features found in this profile", @"このプロファイルに対応する機能のMODは見つかりません");
@@ -5266,6 +5285,8 @@ static BOOL ModInboxArchive(NSURL *url) {
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *summaries;
 @property(nonatomic) BOOL pickingGenerated;
 @property(nonatomic) BOOL showsOptimization;
+@property(nonatomic) BOOL showsTrials;
+@property(nonatomic, copy) NSIndexPath *initialFocus;
 @property(nonatomic) BOOL openEceSetupOnAppearance;
 @end
 /* ---- mesh optimization (an app-generated package built from the player's own game files) ---------- */
@@ -5923,12 +5944,26 @@ static NSString *MeshPrepareLaunch(NSMutableArray<NSString *> *ids) {
     return notice;
 }
 
-enum { HubProfile, HubAdd, HubMods, HubTools, HubCompatibility, HubFileOptions,
+enum { HubProfile, HubMods, HubTools, HubCompatibility, HubAdd, HubTrialOptions, HubTrials, HubFileOptions,
        HubOptimize, HubMesh, HubSafety, HubShare, HubCount };
+enum { HubSelectProfile, HubArchive, HubFolder };
+enum { HubOrderRow, HubConflictRow, HubSavesRow };
+enum { HubInbox, HubNexus, HubGenerated };
 enum {
-    HubOrderRow, HubConflictRow, HubSavesRow,
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
-    HubSkyUITrialRow, HubFeaturesRow,
+    HubFeaturesRow,
+#endif
+#ifdef SKYRIM_IOS_SKSE_DLL_PROBE
+    HubDllProbeRow,
+#endif
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    HubEceSetupRow,
+#endif
+    HubCompatibilityCount
+};
+enum {
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+    HubSkyUITrialRow,
 #endif
 #ifdef SKYRIM_IOS_SKYUI_DENSITY
     HubSkyUIDensityRow,
@@ -5936,14 +5971,57 @@ enum {
 #ifdef SKYRIM_IOS_MOD_HOOKS
     HubInventoryFitRow,
 #endif
-#ifdef SKYRIM_IOS_SKSE_DLL_PROBE
-    HubDllProbeRow,
-#endif
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
     HubDllTrialRow,
 #endif
-    HubToolCount
+    HubTrialCount
 };
+
+/* Search and accessibility address the same rows, including optional build features. */
+static NSArray<NSString *> *HubIdentifiers(NSInteger section) {
+    static NSDictionary<NSNumber *, NSArray<NSString *> *> *sections;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sections = @{
+            @(HubProfile): @[@"mod-hub-profile", @"mod-hub-import-archive", @"mod-hub-import-folder"],
+            @(HubMods): @[@"mod-hub-packages"],
+            @(HubTools): @[@"mod-hub-plugin-order", @"mod-hub-conflicts", @"mod-hub-saves"],
+            @(HubCompatibility): @[
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+                @"mod-hub-features",
+#endif
+#ifdef SKYRIM_IOS_SKSE_DLL_PROBE
+                @"mod-hub-dll",
+#endif
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+                @"mod-ece-setup",
+#endif
+            ],
+            @(HubAdd): @[@"mod-hub-inbox", @"mod-hub-nexus", @"mod-hub-generated"],
+            @(HubTrialOptions): HubTrialCount ? @[@"mod-compatibility-trials"] : @[],
+            @(HubTrials): @[
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+                @"mod-hub-skyui-trial",
+#endif
+#ifdef SKYRIM_IOS_SKYUI_DENSITY
+                @"mod-hub-skyui-layout",
+#endif
+#ifdef SKYRIM_IOS_MOD_HOOKS
+                @"mod-hub-menu-fit",
+#endif
+#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+                @"mod-hub-le-dll-trial",
+#endif
+            ],
+            @(HubFileOptions): @[@"mod-optimization-options"],
+            @(HubOptimize): @[@"mod-hub-optimize-imports", @"mod-hub-texture-limit"],
+            @(HubMesh): @[@"mod-mesh-optimize", @"mod-hub-mesh-merge"],
+            @(HubSafety): @[@"mod-hub-safe-launch"],
+            @(HubShare): @[@"mod-hub-export-list", @"mod-hub-import-list"]
+        };
+    });
+    return sections[@(section)];
+}
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 static BOOL PackageProvidesEce(NSDictionary *package) {
     for (NSString *plugin in package[@"plugins"])
@@ -5954,14 +6032,23 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 }
 #endif
 @implementation SKModHub
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    if (self.initialFocus) {
+        NSIndexPath *path = self.initialFocus;
+        self.initialFocus = nil;
+        [self.tableView scrollToRowAtIndexPath:path atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+        if (UIAccessibilityIsVoiceOverRunning())
+            UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, [self.tableView cellForRowAtIndexPath:path]);
+    }
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
     if (self.openEceSetupOnAppearance) {
         self.openEceSetupOnAppearance=NO;
         [self openEceSetup];
     }
+#endif
 }
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 - (BOOL)hasEceSetupSource {
     NSDictionary *source=ProfileById(activeProfile), *selected=SelectedProfile();
     if (!(pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) ||
@@ -5994,9 +6081,9 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
                 message=[NSString stringWithFormat:T(@"Enable “%@” in the MOD list, then tap Set up Enhanced Character Edit again.",
                     @"MOD一覧で「%@」を有効にして、もう一度「Enhanced Character Editの初期設定」を開いてください。"),self.packages[self.rows[index][@"id"]][@"name"]];
             } else {
-                location=[NSIndexPath indexPathForRow:0 inSection:HubAdd];
-                message=T(@"Under Add, import Enhanced Character Edit 1.59 for Skyrim LE. Enable its package under MODs, then tap Set up Enhanced Character Edit again.",
-                    @"「追加」からSkyrim LE用のEnhanced Character Edit 1.59を取り込み、「MOD」で有効にして、もう一度「Enhanced Character Editの初期設定」を開いてください。");
+                location=[NSIndexPath indexPathForRow:HubArchive inSection:HubProfile];
+                message=T(@"Import Enhanced Character Edit 1.59 for Skyrim LE, enable its package, then tap Set up Enhanced Character Edit again.",
+                    @"Skyrim LE用のEnhanced Character Edit 1.59を取り込んで有効にし、もう一度「Enhanced Character Editの初期設定」を開いてください。");
             }
         } else if (skyrim_mod_ece_shortcut_available())
             message=T(@"Load your copied save and open the journal with START. Tap Edit appearance. The same button opens the editor during character creation.",
@@ -6046,12 +6133,10 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
     self.tableView.accessibilityIdentifier = @"mod-hub";
     (void)ModInboxURL();
     self.tableView.estimatedRowHeight = 60; self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:T(@"Reorder", @"並べ替え") style:UIBarButtonItemStylePlain target:self action:@selector(toggleReorder)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(modsChanged:) name:@"SKModsChanged" object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fileReportUpdated:) name:FileReportUpdated object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(importNoticeChanged:) name:ImportNoticeChanged object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(meshChanged) name:@"SKMeshOptChanged" object:nil];
-    [self reload];
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (void)modsChanged:(NSNotification *)notification {
@@ -6062,11 +6147,9 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
     NSString *pid = notification.object;
     NSDictionary *package = self.packages[pid];
     if (!package) return;
-    self.summaries[pid] = PackageSummary(package);
+    self.summaries[pid] = PackageSummary(package, [launchPackageIds containsObject:pid]);
     for (NSIndexPath *path in self.tableView.indexPathsForVisibleRows) {
         if (path.section == HubMods && path.row < self.rows.count && [self.rows[path.row][@"id"] isEqual:pid]) {
-            UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:path];
-            cell.detailTextLabel.text = self.summaries[pid];
             if (!self.tableView.hasUncommittedUpdates)
                 [self.tableView reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
             break;
@@ -6076,7 +6159,7 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 - (void)importNoticeChanged:(NSNotification *)notification {
     (void)notification;
     if (self.tableView.window && !self.tableView.hasUncommittedUpdates)
-        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:0 inSection:HubAdd]]
+        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:HubArchive inSection:HubProfile]]
                              withRowAnimation:UITableViewRowAnimationNone];
 }
 - (void)reload {
@@ -6084,9 +6167,10 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
     self.rows = [SelectedProfile()[@"packages"] mutableCopy];
     NSMutableDictionary *byId = [NSMutableDictionary dictionary];
     NSMutableDictionary *summaries = [NSMutableDictionary dictionary];
+    NSSet *inGameFiles = [NSSet setWithArray:launchPackageIds ?: @[]];
     for (NSDictionary *p in InstalledPackages()) {
         byId[p[@"id"]] = p;
-        summaries[p[@"id"]] = PackageSummary(p);
+        summaries[p[@"id"]] = PackageSummary(p, [inGameFiles containsObject:p[@"id"]]);
     }
     self.packages = byId; self.summaries = summaries;
     /* Available packages are displayed off before the user chooses them. */
@@ -6098,12 +6182,14 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         BOOL first = IsMeshPackage(byId[a[@"id"]]), second = IsMeshPackage(byId[b[@"id"]]);
         return first == second ? NSOrderedSame : first ? NSOrderedAscending : NSOrderedDescending;
     }];
+    [self updateReorderTitle];
     [self.tableView reloadData];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     SKRefreshUILanguage();
-    [self updateReorderTitle];
+    self.tableView.semanticContentAttribute = SKCurrentUILanguage() == SKUIArabic ?
+        UISemanticContentAttributeForceRightToLeft : UISemanticContentAttributeForceLeftToRight;
     [self reload];
 }
 - (void)toggleReorder {
@@ -6111,6 +6197,16 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
     [self updateReorderTitle];
 }
 - (void)updateReorderTitle {
+    NSUInteger movable = 0;
+    for (NSDictionary *row in self.rows)
+        if (!IsMeshPackage(self.packages[row[@"id"]]) && ++movable == 2) break;
+    if (movable < 2) {
+        if (self.editing) [self setEditing:NO animated:NO];
+        self.navigationItem.rightBarButtonItem = nil;
+        return;
+    }
+    if (!self.navigationItem.rightBarButtonItem)
+        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:nil style:UIBarButtonItemStylePlain target:self action:@selector(toggleReorder)];
     self.navigationItem.rightBarButtonItem.title = self.editing ? T(@"Done", @"完了") : T(@"Reorder", @"並べ替え");
 }
 - (void)changed:(NSString *)message { SaveState(); skyrim_mobile_show_notice(message ?: T(@"Saved. Save your game, then fully close and reopen the app.", @"保存しました。ゲーム内で保存し、アプリを完全終了して開き直すと反映します。")); }
@@ -6118,114 +6214,172 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s {
     (void)t;
     switch (s) {
-    case HubProfile:
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-        return 2;
-#else
-        return 1;
-#endif
-    case HubMods: return self.rows.count ? (NSInteger)self.rows.count : 1;
-    case HubAdd: return 5;
-    case HubTools: return HubSavesRow + 1;
-    case HubCompatibility: return HubToolCount - (HubSavesRow + 1);
+    case HubMods: return MAX((NSInteger)self.rows.count, 1);
+    case HubTrials: return self.showsTrials ? HubTrialCount : 0;
     case HubOptimize: case HubMesh: return self.showsOptimization ? 2 : 0;
-    case HubShare: return 2;
-    default: return 1;
+    default: return (NSInteger)HubIdentifiers(s).count;
     }
 }
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s {
-    (void)t;
-    if ((s==HubOptimize || s==HubMesh) && !self.showsOptimization) return nil;
-    if (s==HubCompatibility && HubToolCount==HubSavesRow+1) return nil;
-    return @[T(@"Profile", @"プロファイル"), T(@"Add", @"追加"), T(@"MODs — lower ones win", @"MOD — 下にあるほど優先"),
-             T(@"Load order & saves", @"読み込み順とセーブ"), T(@"Compatibility & trials", @"互換性と試験機能"), @"",
-             T(@"Automatic optimization", @"自動最適化"), T(@"Mesh optimization (same picture)", @"メッシュの最適化（画質はそのまま）"),
-             T(@"Safety", @"安全"), T(@"Share", @"共有")][s];
+    if (![self tableView:t numberOfRowsInSection:s]) return nil;
+    switch (s) {
+    case HubProfile: return T(@"Profile for next launch", @"次回起動のプロファイル");
+    case HubMods: return T(@"Installed MODs", @"導入済みのMOD");
+    case HubTools: return T(@"Load order & saves", @"読み込み順とセーブ");
+    case HubCompatibility: return T(@"Features & diagnostics", @"MODの機能と診断");
+    case HubAdd: return T(@"More import sources", @"ほかの取り込み方法");
+    case HubTrialOptions: return T(@"Advanced", @"詳細設定");
+    case HubFileOptions: return HubTrialCount ? nil : T(@"Advanced", @"詳細設定");
+    case HubOptimize: return T(@"Automatic optimization", @"自動最適化");
+    case HubMesh: return T(@"Mesh optimization (same picture)", @"メッシュの最適化（画質はそのまま）");
+    case HubSafety: return T(@"Safety", @"安全");
+    case HubShare: return T(@"Share", @"共有");
+    default: return nil;
+    }
 }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
     (void)t;
-    if ((s==HubOptimize || s==HubMesh) && !self.showsOptimization) return nil;
-    if (s == HubProfile && ![SelectedProfile()[@"id"] isEqual:activeProfile])
-        return T(@"This profile is used from the next launch. The plugin order is shown for the running profile.", @"このプロファイルは次回起動から使われます。プラグインの並びは現在使用中のプロファイルのものです。");
-    if (s == HubMods) return T(@"Changes apply after a full restart. MOD files are kept inside the app; the original game files are not changed. Only MODs for Skyrim 2011 / Legendary Edition work.",
-        @"変更はアプリの完全終了・再起動後に反映します。MODはアプリ内に保存され、元のゲームファイルは変更しません。Skyrim 2011年版／Legendary Edition用のMODだけが動きます。");
-    if (s == HubAdd) return T(@"Tap one archive to add it. If file selection fails, copy the archive to MOD Inbox in the Files app and add it from there.",
-                             @"追加するファイルを1つタップしてください。選べない場合は、「ファイル」アプリで圧縮ファイルをMOD Inboxにコピーし、ここから追加してください。");
-    if (s == HubOptimize) return T(@"Applied to each MOD when it is added: oversized textures are reduced, Special Edition textures and archives are converted for the 2011 engine, and missing mipmaps are rebuilt. Your original download is not changed. Applies to MODs added from now on.",
-        @"MODを追加するときに自動で行います：大きすぎるテクスチャの縮小、SE用テクスチャとBSAの2011年版向け変換、縮小版（ミップマップ）の作成。元のダウンロードファイルは変更しません。これから追加するMODに適用されます。");
-    if (s == HubMesh) return T(@"Makes an optimized copy of the game's meshes from your own game files, inside the app: only the order of triangles and vertices changes (and, for All, unused colour data and duplicate vertices go), so the picture is the same with less GPU work. Standard takes a few minutes and about 1.3 GB; All about 2.6 GB. Keep the app open while it runs. The original files stay intact. Each profile chooses whether to use the copy. Every file is checked, and any file that does not pass is left as it was. Merging shapes (experimental, All only) also reduces draw calls but changes how the files are laid out.",
-        @"お使いのゲームのファイルから、アプリの中で最適化したメッシュを作ります。三角形と頂点の並び順だけを変える（「すべて」では使われない色の情報と重複した頂点も除く）ので、見た目は同じまま、GPUの負担が減ります。「標準」は数分・約1.3GB、「すべて」は約2.6GBです。作っている間はアプリを開いたままにしてください。元のファイルはそのままです。コピーを使うかどうかはプロファイルごとに選べます。すべてのファイルを検査し、通らなかったものは元のまま使います。「形をまとめる」（試験、すべてのときだけ）は描画の命令も減らしますが、ファイルの作りが変わります。");
+    if (s == HubMods && self.rows.count)
+        return T(@"Switches apply after a full restart. If two MODs supply the same file, the lower one takes priority.",
+            @"スイッチの変更はアプリを完全終了して開き直すと反映されます。同じファイルがあるときは、一覧で下にあるMODが優先されます。");
+    if (s == HubOptimize && self.showsOptimization)
+        return T(@"New imports only. Reduces oversized textures, converts SE textures and archives, and rebuilds missing mipmaps.",
+            @"これから追加するMODが対象です。大きなテクスチャを縮小し、SE用のテクスチャとアーカイブを変換し、不足するミップマップを作成します。");
+    if (s == HubMesh && self.showsOptimization)
+        return T(@"Keep the app open while it builds and checks a mesh copy. Allow about 1.3 GB for Standard or 2.6 GB for All.",
+            @"メッシュのコピーを作成・検査する間は、アプリを開いたままにしてください。空き容量の目安は「標準」で1.3 GB、「すべて」で2.6 GBです。");
     if (s == HubSafety) return T(@"If a launch with MODs ends unexpectedly, the app asks what to do at the next launch.", @"MODありの起動が途中で終了した場合、次回起動時に対応を選べます。");
     if (s == HubShare) return T(@"The MOD list file contains names and checksums only, not MOD files or saves.", @"構成ファイルにはMODの名前と識別情報だけが入り、MOD本体やセーブは含まれません。");
     return nil;
 }
+- (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
+    return [self tableView:table numberOfRowsInSection:section] ? UITableViewAutomaticDimension : CGFLOAT_MIN;
+}
+- (CGFloat)tableView:(UITableView *)table heightForFooterInSection:(NSInteger)section {
+    return [self tableView:table numberOfRowsInSection:section] ? UITableViewAutomaticDimension : CGFLOAT_MIN;
+}
+- (NSString *)profileSummary {
+    NSString *next = EnabledModCount(SelectedProfile());
+    if ([state[@"safeNext"] boolValue])
+        next = [NSString stringWithFormat:T(@"%@ · Next launch skips MODs", @"%@ · 次回はMODなしで起動"), next];
+    NSDictionary *running = ProfileById(activeProfile);
+    if (!running) return next;
+    NSString *current = launchWithoutMods ? [NSString stringWithFormat:T(@"Running now · %@ (MODs off)", @"現在使用中 · %@（MODなし）"), ProfileName(running)]
+        : [NSString stringWithFormat:T(@"Running now · %@", @"現在使用中 · %@"), ProfileName(running)];
+    return [NSString stringWithFormat:@"%@\n%@", next, current];
+}
+- (void)refreshProfileSummary {
+    NSIndexPath *path = [NSIndexPath indexPathForRow:HubSelectProfile inSection:HubProfile];
+    if (![self.tableView cellForRowAtIndexPath:path] || self.tableView.hasUncommittedUpdates) return;
+    [self.tableView reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
+}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p {
-    UITableViewCell *c = ReusableCell(t);
-    c.textLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    c.detailTextLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    c.textLabel.adjustsFontForContentSizeCategory=YES; c.detailTextLabel.adjustsFontForContentSizeCategory=YES;
-    c.textLabel.numberOfLines = 0; c.detailTextLabel.numberOfLines = 0;
+    UITableViewCell *c = [t dequeueReusableCellWithIdentifier:@"mod-hub-row"];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"mod-hub-row"];
+    NSArray<NSString *> *identifiers = HubIdentifiers(p.section);
+    c.accessibilityIdentifier = p.row < (NSInteger)identifiers.count ? identifiers[p.row] : nil;
+    c.accessibilityValue = nil;
+    c.accessoryView = nil;
+    c.accessoryType = UITableViewCellAccessoryNone;
+    c.selectionStyle = UITableViewCellSelectionStyleDefault;
+    UIListContentConfiguration *content = ModListContent();
     switch (p.section) {
-    case HubFileOptions:
-        c.textLabel.text=T(@"Texture & mesh optimization", @"テクスチャとメッシュの最適化");
-        c.detailTextLabel.text=T(@"Choose how new textures are imported and build optimized meshes for this profile.", @"追加時のテクスチャ設定と、このプロファイルで使う最適化メッシュの作成");
-        c.accessibilityIdentifier=@"mod-optimization-options";
-        c.accessibilityValue=self.showsOptimization ? T(@"Expanded", @"展開中") : T(@"Collapsed", @"折りたたみ");
-        c.imageView.image=[UIImage systemImageNamed:self.showsOptimization ? @"chevron.up" : @"chevron.down"];
+    case HubProfile:
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (p.row == HubSelectProfile) {
+            content.text = ProfileName(SelectedProfile());
+            content.secondaryText = [self profileSummary];
+            content.image = [UIImage systemImageNamed:@"person.crop.square"];
+        } else if (p.row == HubArchive) {
+            content.text = T(@"Add an archive or character preset", @"圧縮ファイル・キャラクタープリセットを追加");
+            content.secondaryText = lastImportNotice ?: T(@"Skyrim 2011 / LE · ZIP, 7z, RAR, .jslot, .slot",
+                @"Skyrim 2011年版／LE用 · ZIP、7z、RAR、.jslot、.slot");
+            content.image = [UIImage systemImageNamed:@"doc.zipper"];
+        } else {
+            content.text = T(@"Add a folder", @"フォルダを選んで追加");
+            content.image = [UIImage systemImageNamed:@"folder"];
+        }
         break;
-    case HubProfile: {
-        if (p.row==1) {
-            c.textLabel.text=T(@"Set up Enhanced Character Edit", @"Enhanced Character Editの初期設定");
-            c.imageView.image=[UIImage systemImageNamed:@"person.crop.circle.badge.plus"];
-            c.accessibilityIdentifier=@"mod-ece-setup";
-            c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+    case HubMods: {
+        if (!self.rows.count) {
+            content.text = T(@"No MODs yet", @"MODはまだありません");
+            content.textProperties.color = UIColor.secondaryLabelColor;
+            content.image = [UIImage systemImageNamed:@"shippingbox"];
+            content.imageProperties.tintColor = UIColor.secondaryLabelColor;
+            c.selectionStyle = UITableViewCellSelectionStyleNone;
             break;
         }
-        NSDictionary *pr = SelectedProfile();
-        c.textLabel.text = [pr[@"id"] isEqual:@"default"] ? T(@"Default", @"標準") : pr[@"name"];
-        c.imageView.image = [UIImage systemImageNamed:@"person.crop.square"];
-        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        break;
-    }
-    case HubMods: {
-        if (!self.rows.count) { c.textLabel.text = T(@"No MODs yet", @"MODはまだありません"); c.selectionStyle = UITableViewCellSelectionStyleNone; break; }
-        NSMutableDictionary *row = self.rows[p.row];
-        NSDictionary *pkg = self.packages[row[@"id"]];
-        c.textLabel.text = pkg[@"name"] ?: @"?";
-        c.detailTextLabel.text = self.summaries[row[@"id"]];
-        c.detailTextLabel.numberOfLines = 0;
-        UISwitch *toggle = [UISwitch new]; toggle.on = [row[@"on"] boolValue]; toggle.tag = p.row;
+        NSDictionary *row = self.rows[p.row];
+        content.text = self.packages[row[@"id"]][@"name"] ?: @"?";
+        content.secondaryText = self.summaries[row[@"id"]];
+        UISwitch *toggle = [UISwitch new];
+        toggle.on = [row[@"on"] boolValue];
+        toggle.tag = p.row;
+        toggle.accessibilityLabel = content.text;
+        toggle.accessibilityHint = T(@"Changes this MOD for the next launch.", @"次回起動用のMOD設定を切り替えます。");
         [toggle addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged];
         c.accessoryView = toggle;
         break;
     }
-    case HubAdd: {
-        NSArray *titles = @[T(@"Add an archive or character preset", @"圧縮ファイル・キャラクタープリセットを追加"), T(@"Add a folder", @"フォルダを選んで追加"), T(@"Find on Nexus Mods", @"Nexus ModsでMODを探す"),
-            T(@"Add BodySlide or FNIS output folder", @"BodySlide・FNISの出力フォルダを追加"), T(@"Add from MOD Inbox", @"MOD Inboxから追加")];
-        NSArray *icons = @[@"doc.zipper", @"folder", @"safari", @"folder.badge.plus", @"tray.and.arrow.down"];
-        c.textLabel.text = titles[p.row]; c.imageView.image = [UIImage systemImageNamed:icons[p.row]];
-        if (p.row == 0) {
-            c.detailTextLabel.numberOfLines = 0;
-            c.detailTextLabel.text = lastImportNotice;
-        }
-        break;
-    }
-    case HubCompatibility:
-        p=[NSIndexPath indexPathForRow:p.row+HubSavesRow+1 inSection:HubTools];
-        /* fall through */
     case HubTools:
-#ifdef SKYRIM_IOS_SKYUI_DENSITY
-        if (p.row == HubSkyUIDensityRow) {
-            c.textLabel.text = T(@"SkyUI list layout", @"SkyUIの一覧表示");
-            c.detailTextLabel.text = SkyUIDensityLabel(SkyUIDensityPreference(SelectedProfile()));
-            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            break;
+        content.text = @[T(@"Plugin order", @"プラグインの並び"), T(@"Conflicts", @"競合"), T(@"Save check", @"セーブの確認")][p.row];
+        content.secondaryText = @[T(@"Choose ESP/ESM files for next launch and see this session’s startup list.", @"次回用のESP・ESMを選び、今回の起動時一覧も確認できます。"),
+            T(@"See which MOD supplied each shared file at startup.", @"今回の起動で、重複するファイルがどのMODから読み込まれたかを確認します。"),
+            T(@"Compare a save’s plugin list with the running game.", @"セーブが使用するプラグインと今回の起動内容を比較")][p.row];
+        content.image = [UIImage systemImageNamed:@[@"list.number", @"arrow.triangle.merge", @"checkmark.shield"][p.row]];
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        break;
+    case HubCompatibility:
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+        if (p.row == HubFeaturesRow) {
+            content.text = T(@"MOD features", @"MODの機能");
+            content.secondaryText = T(@"Open ECE presets or configure features detected in enabled MODs.", @"有効なMODで使える機能を設定します。ECEのプリセットもここで開けます。");
+            content.image = [UIImage systemImageNamed:@"slider.horizontal.3"];
         }
 #endif
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
         if (p.row == HubDllProbeRow) {
-            c.textLabel.text = T(@"DLL Compatibility", @"DLL互換性診断");
-            c.imageView.image = [UIImage systemImageNamed:@"doc.text.magnifyingglass"];
+            content.text = T(@"DLL Compatibility", @"DLL互換性診断");
+            content.secondaryText = T(@"Choose a DLL or MOD folder to test LE SKSE initialization in isolation.", @"LE用SKSEのDLLかMODフォルダを選び、専用環境でDLLの起動を確認します。");
+            content.image = [UIImage systemImageNamed:@"doc.text.magnifyingglass"];
+        }
+#endif
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        if (p.row == HubEceSetupRow) {
+            content.text = T(@"Set up Enhanced Character Edit", @"Enhanced Character Editの初期設定");
+            content.secondaryText = T(@"Prepare an ECE profile and choose a save to copy.", @"ECE用のプロファイルを準備して、コピーするセーブを選びます。");
+            content.image = [UIImage systemImageNamed:@"person.crop.circle.badge.plus"];
+        }
+#endif
+        break;
+    case HubAdd:
+        content.text = @[T(@"Add from MOD Inbox", @"MOD Inboxから追加"), T(@"Find on Nexus Mods", @"Nexus ModsでMODを探す"),
+            T(@"Add BodySlide or FNIS output folder", @"BodySlide・FNISの出力フォルダを追加")][p.row];
+        content.image = [UIImage systemImageNamed:@[@"tray.and.arrow.down", @"safari", @"folder.badge.plus"][p.row]];
+        if (p.row == HubInbox) content.secondaryText = T(@"Copy an archive to the app’s MOD Inbox folder in Files.", @"「ファイル」アプリで圧縮ファイルをSkyrimIOSの「MOD Inbox」にコピーしてください。");
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        break;
+    case HubTrialOptions:
+    case HubFileOptions: {
+        BOOL trials = p.section == HubTrialOptions;
+        BOOL expanded = trials ? self.showsTrials : self.showsOptimization;
+        content.text = trials ? T(@"Compatibility trials", @"互換性の試験機能") : T(@"Texture & mesh optimization", @"テクスチャとメッシュの最適化");
+        content.secondaryText = trials ? T(@"SkyUI and optional runtime settings for this profile.", @"このプロファイルで使うSkyUIと試験機能を設定します。") :
+            T(@"Choose how new textures are imported and build optimized meshes for this profile.", @"追加時のテクスチャ設定と、このプロファイルで使う最適化メッシュの作成");
+        content.image = [UIImage systemImageNamed:trials ? @"switch.2" : @"square.3.layers.3d"];
+        UIImageView *disclosure = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:expanded ? @"chevron.up" : @"chevron.down"]];
+        disclosure.tintColor = UIColor.secondaryLabelColor;
+        disclosure.isAccessibilityElement = NO;
+        c.accessoryView = disclosure;
+        c.accessibilityValue = expanded ? T(@"Expanded", @"展開中") : T(@"Collapsed", @"折りたたみ");
+        break;
+    }
+    case HubTrials:
+#ifdef SKYRIM_IOS_SKYUI_DENSITY
+        if (p.row == HubSkyUIDensityRow) {
+            content.text = T(@"SkyUI list layout", @"SkyUIの一覧表示");
+            content.secondaryText = SkyUIDensityLabel(SkyUIDensityPreference(SelectedProfile()));
             c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             break;
         }
@@ -6233,26 +6387,25 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
         if (p.row == HubDllTrialRow) {
-            c.textLabel.text = T(@"LE DLL trial", @"LE用DLLの試験");
-            c.detailTextLabel.text = T(@"Tries simple Papyrus functions in enabled mods after restart. Tap for this session’s results.",
+            content.text = T(@"LE DLL trial", @"LE用DLLの試験");
+            content.secondaryText = T(@"Tries simple Papyrus functions in enabled mods after restart. Tap for this session’s results.",
                                        @"再起動後、有効なMODの単純なPapyrus関数を試します。タップすると今回の結果を確認できます。");
-            c.detailTextLabel.numberOfLines = 0;
             UISwitch *toggle = [UISwitch new];
             toggle.on = [SelectedProfile()[@"scalarDllTrial"] isEqual:@YES];
-            toggle.accessibilityLabel = c.textLabel.text;
+            toggle.accessibilityLabel = content.text;
             toggle.accessibilityIdentifier = @"mod-le-dll-trial";
             [toggle addTarget:self action:@selector(dllTrialToggled:) forControlEvents:UIControlEventValueChanged];
             c.accessoryView = toggle;
-            return c;
+            break;
         }
 #endif
         if (p.row == HubSkyUITrialRow) {
-            c.textLabel.text = T(@"SkyUI 5.1 trial", @"SkyUI 5.1 の試験");
-            c.detailTextLabel.text = T(@"Enable SkyUI.esp in this profile, then restart.", @"このプロファイルでSkyUI.espを有効にし、アプリを起動し直してください。");
-            NSString *missing = SkyUIRequirementText(SkyUIRequirementsFor(EnabledPackageIds(SelectedProfile())));
-            if (missing) c.detailTextLabel.text = missing;
-            UISwitch *toggle = [UISwitch new]; toggle.on = SkyUITrialSelected(SelectedProfile());
-            toggle.accessibilityLabel = c.textLabel.text;
+            content.text = T(@"SkyUI 5.1 trial", @"SkyUI 5.1 の試験");
+            content.secondaryText = SkyUIRequirementText(SkyUIRequirementsFor(EnabledPackageIds(SelectedProfile()))) ?:
+                T(@"Enable SkyUI.esp in this profile, then restart.", @"このプロファイルでSkyUI.espを有効にし、アプリを起動し直してください。");
+            UISwitch *toggle = [UISwitch new];
+            toggle.on = SkyUITrialSelected(SelectedProfile());
+            toggle.accessibilityLabel = content.text;
             toggle.accessibilityIdentifier = @"mod-skyui-trial";
             [toggle addTarget:self action:@selector(skyuiTrialToggled:) forControlEvents:UIControlEventValueChanged];
             c.accessoryView = toggle; c.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -6261,78 +6414,66 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 #endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
         if (p.row == HubInventoryFitRow) {
-            NSDictionary *profile = SelectedProfile();
-            c.textLabel.text = T(@"Fit menus to wide screens", @"横長画面にメニューを収める");
-            const BOOL supported = (pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_INVENTORY_FIT) != 0;
-            c.detailTextLabel.text = supported
-                ? T(@"Keeps the edges of inventory, magic and similar menus visible. Applies after restart.",
-                    @"持ち物や魔法などのメニューを上下が切れないように表示します。再起動後に反映します。")
+            content.text = T(@"Fit menus to wide screens", @"横長画面にメニューを収める");
+            BOOL supported = (pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_INVENTORY_FIT) != 0;
+            content.secondaryText = supported
+                ? T(@"Keeps the edges of inventory, magic and similar menus visible. Applies after restart.", @"持ち物や魔法などのメニューを上下が切れないように表示します。再起動後に反映します。")
                 : T(@"Requires a compatible guest build.", @"対応するゲーム実行部分が必要です。");
             UISwitch *toggle = [UISwitch new];
             toggle.enabled = supported;
-            toggle.on = ![profile[@"inventoryFit"] isEqual:@NO];
-            toggle.accessibilityLabel = c.textLabel.text;
+            toggle.on = ![SelectedProfile()[@"inventoryFit"] isEqual:@NO];
+            toggle.accessibilityLabel = content.text;
             toggle.accessibilityIdentifier = @"mod-skyui-inventory-fit";
             [toggle addTarget:self action:@selector(inventoryFitToggled:) forControlEvents:UIControlEventValueChanged];
             c.accessoryView = toggle; c.selectionStyle = UITableViewCellSelectionStyleNone;
-            break;
         }
 #endif
-#ifdef SKYRIM_IOS_CLASSIC_SKSE
-        if (p.row == HubFeaturesRow) {
-            c.accessibilityIdentifier = @"mod-hub-features";
-            c.textLabel.text = T(@"MOD features", @"MODの機能");
-            c.imageView.image = [UIImage systemImageNamed:@"slider.horizontal.3"];
-            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            break;
-        }
-#endif
-        c.textLabel.text = @[T(@"Plugin order", @"プラグインの並び"), T(@"Conflicts", @"競合"), T(@"Save check", @"セーブの確認")][p.row];
-        c.detailTextLabel.text = @[T(@"Enable ESP/ESM files and check for missing masters.", @"ESP・ESMの有効化と、不足している必須ファイルの確認"),
-            T(@"See which MOD supplies each conflicting file.", @"同じファイルがあるとき、どのMODが使われるかを確認"),
-            T(@"Compare a save’s plugin list with the running game.", @"セーブが使用するプラグインと今回の起動内容を比較")][p.row];
-        c.imageView.image = [UIImage systemImageNamed:@[@"list.number", @"arrow.triangle.merge", @"checkmark.shield"][p.row]];
-        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         break;
     case HubOptimize:
         if (p.row == 0) {
-            c.textLabel.text = T(@"Optimize new MODs", @"追加するMODを最適化");
-            UISwitch *toggle = [UISwitch new]; toggle.on = ![NSUserDefaults.standardUserDefaults boolForKey:@"mods-optimize-off"];
+            content.text = T(@"Optimize new MODs", @"追加するMODを最適化");
+            UISwitch *toggle = [UISwitch new];
+            toggle.on = ![NSUserDefaults.standardUserDefaults boolForKey:@"mods-optimize-off"];
+            toggle.accessibilityLabel = content.text;
             [toggle addTarget:self action:@selector(optimizeToggled:) forControlEvents:UIControlEventValueChanged];
             c.accessoryView = toggle; c.selectionStyle = UITableViewCellSelectionStyleNone;
         } else {
             unsigned limit = TextureLimit();
-            c.textLabel.text = T(@"Texture size limit", @"テクスチャの上限");
-            c.detailTextLabel.text = limit ? [NSString stringWithFormat:@"%u px", limit] : T(@"No limit", @"上限なし");
+            content.text = T(@"Texture size limit", @"テクスチャの上限");
+            content.secondaryText = limit ? [NSString stringWithFormat:@"%u px", limit] : T(@"No limit", @"上限なし");
             c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
         break;
     case HubMesh:
         if (p.row == 0) {
-            c.textLabel.text = T(@"Optimize meshes", @"メッシュの最適化");
-            c.detailTextLabel.text = MeshStatusText();
+            content.text = T(@"Optimize meshes", @"メッシュの最適化");
+            content.secondaryText = MeshStatusText();
             c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            c.accessibilityIdentifier = @"mod-mesh-optimize";
         } else {
-            c.textLabel.text = T(@"Merge same-material shapes (experimental)", @"同じ材質の形をまとめる（試験）");
-            c.detailTextLabel.text = T(@"Only with \"All\"", @"「すべて」のときだけ");
-            UISwitch *toggle = [UISwitch new]; toggle.on = MeshMergeForProfile(SelectedProfile());
+            content.text = T(@"Merge same-material shapes (experimental)", @"同じ材質の形をまとめる（試験）");
+            content.secondaryText = T(@"Only with \"All\"", @"「すべて」のときだけ");
+            UISwitch *toggle = [UISwitch new];
+            toggle.on = MeshMergeForProfile(SelectedProfile());
+            toggle.accessibilityLabel = content.text;
             [toggle addTarget:self action:@selector(meshMergeToggled:) forControlEvents:UIControlEventValueChanged];
             c.accessoryView = toggle; c.selectionStyle = UITableViewCellSelectionStyleNone;
         }
         break;
     case HubSafety: {
-        c.textLabel.text = T(@"Start without MODs next time", @"次回はMODなしで起動");
-        UISwitch *toggle = [UISwitch new]; toggle.on = [state[@"safeNext"] boolValue];
+        content.text = T(@"Start without MODs next time", @"次回はMODなしで起動");
+        UISwitch *toggle = [UISwitch new];
+        toggle.on = [state[@"safeNext"] boolValue];
+        toggle.accessibilityLabel = content.text;
         [toggle addTarget:self action:@selector(safeToggled:) forControlEvents:UIControlEventValueChanged];
         c.accessoryView = toggle; c.selectionStyle = UITableViewCellSelectionStyleNone;
         break;
     }
     case HubShare:
-        c.textLabel.text = p.row ? T(@"Load a MOD list", @"構成を読み込む") : T(@"Share this MOD list", @"この構成を書き出して共有");
-        c.imageView.image = [UIImage systemImageNamed:p.row ? @"square.and.arrow.down" : @"square.and.arrow.up"];
+        content.text = p.row ? T(@"Load a MOD list", @"構成を読み込む") : T(@"Share this MOD list", @"この構成を書き出して共有");
+        content.image = [UIImage systemImageNamed:p.row ? @"square.and.arrow.down" : @"square.and.arrow.up"];
         break;
     }
+    c.contentConfiguration = content;
     return c;
 }
 - (void)rememberPackageOrderIncluding:(NSDictionary *)choice {
@@ -6363,8 +6504,12 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         }
     }
     [self changed:nil];
+    [self refreshProfileSummary];
 }
-- (void)meshChanged { [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:HubMesh] withRowAnimation:UITableViewRowAnimationNone]; }
+- (void)meshChanged {
+    if (self.showsOptimization)
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:HubMesh] withRowAnimation:UITableViewRowAnimationNone];
+}
 - (void)meshMergeToggled:(UISwitch *)toggle {
     NSMutableDictionary *profile = SelectedProfile();
     id old = profile[@"meshoptMerge"];
@@ -6625,7 +6770,11 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
     sheet.popoverPresentationController.sourceView = [self.tableView cellForRowAtIndexPath:p];
     [self presentViewController:sheet animated:YES completion:nil];
 }
-- (void)safeToggled:(UISwitch *)toggle { state[@"safeNext"] = @(toggle.on); [self changed:nil]; }
+- (void)safeToggled:(UISwitch *)toggle {
+    state[@"safeNext"] = @(toggle.on);
+    [self changed:nil];
+    [self refreshProfileSummary];
+}
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
 - (void)dllTrialToggled:(UISwitch *)toggle {
@@ -6770,15 +6919,29 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p {
     [t deselectRowAtIndexPath:p animated:YES];
     switch (p.section) {
-    case HubFileOptions:
-        self.showsOptimization=!self.showsOptimization;
-        [t reloadData];
+    case HubTrialOptions:
+    case HubFileOptions: {
+        BOOL trials = p.section == HubTrialOptions;
+        if (trials) self.showsTrials = !self.showsTrials;
+        else self.showsOptimization = !self.showsOptimization;
+        NSRange sections = trials ? NSMakeRange(HubTrialOptions, HubTrials - HubTrialOptions + 1) :
+            NSMakeRange(HubFileOptions, HubMesh - HubFileOptions + 1);
+        [t reloadSections:[NSIndexSet indexSetWithIndexesInRange:sections] withRowAnimation:UITableViewRowAnimationNone];
+        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, [t cellForRowAtIndexPath:p]);
         break;
+    }
     case HubProfile:
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-        if (p.row==1) { [self openEceSetup]; break; }
-#endif
-        [self.navigationController pushViewController:[[SKProfiles alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
+        if (p.row == HubSelectProfile)
+            [self.navigationController pushViewController:[[SKProfiles alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
+        else if (p.row == HubFolder) [self pick:@[UTTypeFolder] generated:NO];
+        else {
+            NSMutableArray *types = [NSMutableArray arrayWithObject:UTTypeZIP];
+            for (NSString *ext in @[@"7z", @"rar", @"jslot", @"slot"]) {
+                UTType *type = [UTType typeWithFilenameExtension:ext];
+                if (type) [types addObject:type];
+            }
+            [self pick:types generated:NO];
+        }
         break;
     case HubMods: {
         if (!self.rows.count) break;
@@ -6872,51 +7035,41 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
         break;
     }
     case HubAdd:
-        if (p.row == 0) {
-            NSMutableArray *types = [NSMutableArray arrayWithObject:UTTypeZIP];
-            for (NSString *ext in @[@"7z", @"rar", @"jslot", @"slot"]) { UTType *u = [UTType typeWithFilenameExtension:ext]; if (u) [types addObject:u]; }
-            [self pick:types generated:NO];
-        } else if (p.row == 1) [self pick:@[UTTypeFolder] generated:NO];
-        else if (p.row == 2) [self.navigationController pushViewController:skyrim_mods_browser_controller() animated:YES];
-        else if (p.row == 3) [self pick:@[UTTypeFolder] generated:YES];
+        if (p.row == HubNexus) [self.navigationController pushViewController:skyrim_mods_browser_controller() animated:YES];
+        else if (p.row == HubGenerated) [self pick:@[UTTypeFolder] generated:YES];
         else if (ModInboxURL()) [self.navigationController pushViewController:[[SKModInbox alloc]
             initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
         else Notice(T(@"Could not create MOD Inbox.", @"MOD Inboxを作成できませんでした。"));
         break;
     case HubCompatibility:
-        p=[NSIndexPath indexPathForRow:p.row+HubSavesRow+1 inSection:HubTools];
-        /* fall through */
-    case HubTools:
-#ifdef SKYRIM_IOS_SKYUI_DENSITY
-        if (p.row == HubSkyUIDensityRow) { [self chooseSkyUIDensity]; break; }
+#ifdef SKYRIM_IOS_CLASSIC_SKSE
+        if (p.row == HubFeaturesRow)
+            [self.navigationController pushViewController:[[SKFeatures alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
 #endif
 #ifdef SKYRIM_IOS_SKSE_DLL_PROBE
-        if (p.row == HubDllProbeRow) {
+        if (p.row == HubDllProbeRow)
             [self.navigationController pushViewController:skyrim_mod_dll_probe_controller(SKCurrentUILanguage(), nil) animated:YES];
-            break;
-        }
 #endif
-#ifdef SKYRIM_IOS_MOD_HOOKS
-        if (p.row == HubInventoryFitRow) break;
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        if (p.row == HubEceSetupRow) [self openEceSetup];
 #endif
-#ifdef SKYRIM_IOS_CLASSIC_SKSE
-#ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
+        break;
+    case HubTrials:
+#ifdef SKYRIM_IOS_SKYUI_DENSITY
+        if (p.row == HubSkyUIDensityRow) [self chooseSkyUIDensity];
+#endif
+#if defined(SKYRIM_IOS_CLASSIC_SKSE) && defined(SKYRIM_IOS_CLASSIC_PAPYRUSUTIL)
         if (p.row == HubDllTrialRow) {
             SKListController *results = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
             results.title = T(@"LE DLL trial", @"LE用DLLの試験");
             results.lines = SKDllTrialResults();
             results.footer = [NSString stringWithFormat:T(@"Running profile · %@. Up to four DLLs with matching loose scripts can participate. Registration alone does not confirm that a mod works.",
-                @"起動中のプロファイル · %@。対応するスクリプトが同じMOD内に展開されたDLLを最大4個試します。関数の登録だけではMODの動作を確認できません。"), RunningProfile()[@"name"]];
+                @"起動中のプロファイル · %@。対応するスクリプトが同じMOD内に展開されたDLLを最大4個試します。関数の登録だけではMODの動作を確認できません。"), ProfileName(RunningProfile())];
             [self.navigationController pushViewController:results animated:YES];
-            break;
         }
 #endif
-        if (p.row == HubSkyUITrialRow) break;
-        if (p.row == HubFeaturesRow) {
-            [self.navigationController pushViewController:[[SKFeatures alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
-            break;
-        }
-#endif
+        break;
+    case HubTools:
         if (p.row == HubOrderRow) [self.navigationController pushViewController:skyrim_mobile_plugin_controller() animated:YES];
         else if (p.row == HubConflictRow) [self.navigationController pushViewController:[[SKConflicts alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
         else if (p.row == HubSavesRow) [self.navigationController pushViewController:[[SKSaves alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
@@ -6947,4 +7100,18 @@ UIViewController *skyrim_mod_ece_setup_controller(void) {
 UIViewController *skyrim_mods_hub_controller(void) {
     EnsureState();
     return [[SKModHub alloc] initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+UIViewController *skyrim_mods_hub_controller_focusing(NSString *rowIdentifier) {
+    SKModHub *hub = (SKModHub *)skyrim_mods_hub_controller();
+    if (!rowIdentifier.length) return hub;
+    for (NSInteger section = 0; section < HubCount; ++section) {
+        NSUInteger row = [HubIdentifiers(section) indexOfObject:rowIdentifier];
+        if (row == NSNotFound) continue;
+        hub.showsTrials = section == HubTrials;
+        hub.showsOptimization = section == HubOptimize || section == HubMesh;
+        hub.initialFocus = [NSIndexPath indexPathForRow:(NSInteger)row inSection:section];
+        break;
+    }
+    return hub;
 }

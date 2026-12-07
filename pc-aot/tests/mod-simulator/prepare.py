@@ -343,7 +343,7 @@ def project(work, sdl_prefix, archive_prefix):
         return obj(name+"Sources", "PBXSourcesBuildPhase", files=files,
                    buildActionMask=2147483647, runOnlyForDeploymentPostprocessing=0)
     app_sources = [
-        "mobile_ui.m", "mobile_core.c", "lightweight_core.c", "ui_language.m", "benchmark.c", "game_language.c", "diagnostic_upload.m",
+        "mobile_ui.m", "settings_home.m", "mobile_core.c", "lightweight_core.c", "ui_language.m", "benchmark.c", "game_language.c", "diagnostic_upload.m",
         "performance_metrics.c", "present_pacing_core.c", "lock_metrics.c", "mod_manager.m", "mod_fomod.m",
         "mod_browser.m", "mod_plugins.c", "mod_archive.c", "mod_deploy.c",
         "mod_analyze.c", "mod_save_transfer.c", "mod_optimize.c", "mesh_opt_core.c", "mesh_opt_verify.c", "bsa_classic.c", "mesh_pack.c",
@@ -507,6 +507,36 @@ def verify_original(container, assets, summary):
     return base
 
 
+def verify_settings(container, assets, summary):
+    verify_original(container, assets, summary)
+    if json.loads(summary.read_text())["passedTests"] != 2:
+        raise ValueError("Expected both the settings and compact native controls tests to pass")
+    prefs = plistlib.loads((container / "Library/Preferences" / (APP_ID + ".plist")).read_bytes())
+    settings = prefs["mobile-settings-v1"]
+    if (settings["resolution"], settings["language"]) != (576, 2):
+        raise ValueError("The chosen render resolution and Arabic language did not survive relaunch")
+
+    events = (container / "Documents/settings-menu-requests.txt").read_text().splitlines()
+    paused = False
+    opened = resumed = foregrounded_while_paused = 0
+    for offset in range(0, len(events), 2):
+        pair = events[offset:offset + 2]
+        if pair == ["metrics 0", "lifecycle 0"] and not paused:
+            paused = True
+            opened += 1
+        elif pair == ["lifecycle 0", "metrics 0"] and paused:
+            foregrounded_while_paused += 1
+        elif pair == ["lifecycle 1", "metrics 1"]:
+            # UIKit can also report activation before the first tap on each launch.
+            if paused:
+                resumed += 1
+            paused = False
+        else:
+            raise ValueError(f"Unexpected lifecycle at event {offset}: {events}")
+    if paused or opened != 2 or resumed != 2 or not foregrounded_while_paused:
+        raise ValueError(f"Expected two settings visits and one foreground return while paused: {events}")
+
+
 def verify(container, assets, summary):
     base = verify_original(container, assets, summary)
     state = json.loads((base/"mods-state.json").read_text())
@@ -659,7 +689,7 @@ if __name__ == "__main__":
     for arg in ("work","sdl","archive"):
         p.add_argument(arg,type=lambda s:Path(s).resolve())
     sub.add_parser("device")
-    for action in ("verify", "verify-dll", "verify-enb", "verify-ece"):
+    for action in ("verify", "verify-settings", "verify-dll", "verify-enb", "verify-ece"):
         v=sub.add_parser(action)
         for arg in ("container","assets","summary"):
             v.add_argument(arg,type=Path)
@@ -670,6 +700,8 @@ if __name__ == "__main__":
         print(choose_device())
     elif opts.action=="verify":
         verify(opts.container,opts.assets,opts.summary)
+    elif opts.action=="verify-settings":
+        verify_settings(opts.container,opts.assets,opts.summary)
     elif opts.action=="verify-dll":
         verify_dll(opts.container,opts.assets,opts.summary)
     elif opts.action=="verify-ece":

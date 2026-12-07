@@ -2,7 +2,7 @@
 # The simulator and this bundle contain only authored public fixtures.
 set -euo pipefail
 if [[ "$(uname -s)" != Darwin || $# -lt 3 || $# -gt 4 ]]; then
-    echo "Usage on a Mac with an iOS 18+ simulator: $0 OUTPUT SDL_PREFIX SIMULATOR_ARCHIVE_PREFIX [screens|native-menu|ece-presets|racemenu-presets|nexus-live|dll-probe|enb-preset]" >&2
+    echo "Usage on a Mac with an iOS 18+ simulator: $0 OUTPUT SDL_PREFIX SIMULATOR_ARCHIVE_PREFIX [screens|settings-ux|native-menu|ece-presets|racemenu-presets|nexus-live|dll-probe|enb-preset]" >&2
     exit 2
 fi
 mode="${4:-screens}"
@@ -16,6 +16,7 @@ case "$mode" in
         ;;
     nexus-live) method=testLiveNexusListing ;;
     native-menu) method=testNativeMenuControls ;;
+    settings-ux) method=testSettingsSearchAndAdaptiveLayout ;;
     racemenu-presets)
         method=testRaceMenuPackagedPresets
         # The six recipients share one profile. On the hosted simulator the
@@ -29,7 +30,7 @@ case "$mode" in
     *) echo "Unknown simulator test mode: $mode" >&2; exit 2 ;;
 esac
 tests=("-only-testing:ModScreensUITests/ModScreensTests/$method")
-if [[ "$mode" == screens ]]; then
+if [[ "$mode" == screens || "$mode" == settings-ux ]]; then
     tests+=("-only-testing:ModScreensUITests/ModScreensTests/testNativeMenuControls")
 fi
 if [[ "$mode" == ece-presets && "${SKYRIM_TEST_ECE_TRIAL_UI:-0}" == 1 ]]; then
@@ -120,6 +121,11 @@ elif sys.argv[4] == "dll-probe":
     required = {"installed-dll-diagnosis"}
 elif sys.argv[4] == "native-menu":
     required = {"native-menu-compact"}
+elif sys.argv[4] == "settings-ux":
+    required = {"native-menu-compact", "settings-home-japanese-light", "settings-mods-japanese",
+                "settings-search-japanese", "settings-display-japanese", "settings-home-arabic-dark",
+                "settings-mods-arabic", "settings-home-arabic-large", "settings-empty-arabic",
+                "settings-display-arabic-large"}
 elif sys.argv[4] == "racemenu-presets":
     required = {"racemenu-relative-presets", "racemenu-restart", "racemenu-18-stock-sliders", "racemenu-nord-male-stock-sliders"}
 elif sys.argv[4] == "ece-presets":
@@ -194,6 +200,12 @@ if [[ "$mode" == native-menu ]]; then
     exit 0
 fi
 container="$(xcrun simctl get_app_container "$UDID" org.skyrimios.tests.modscreens data)"
+if [[ "$mode" == settings-ux ]]; then
+    cp "$container/Documents/settings-menu-requests.txt" "$EVIDENCE/settings-menu-requests.txt"
+    python3 "$PREP" verify-settings "$container" "$RUN/work/Fixtures" "$EVIDENCE/summary.json"
+    echo "MOD_SIMULATOR: localized settings navigation, search, pause, resume and saved options passed."
+    exit 0
+fi
 if [[ "$mode" == racemenu-presets ]]; then
     echo "MOD_SIMULATOR: profile-scoped RaceMenu preset selection and fresh startup value checked."
     exit 0
