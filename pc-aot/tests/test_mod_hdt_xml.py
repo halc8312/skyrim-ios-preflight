@@ -39,6 +39,12 @@ def binding_xml():
     )
 
 
+def mass_center_field(vector):
+    return (b'<hkparam name="motion"><hkobject><hkparam name="motionState"><hkobject>'
+            b'<hkparam name="sweptTransform"><hkobject><hkparam name="centerOfMassLocal">' + vector +
+            b'</hkparam></hkobject></hkparam></hkobject></hkparam></hkobject></hkparam>')
+
+
 def skeleton(names, children):
     # Construct a classic file with one NiNode per name and an unreachable
     # "B" in the string table even if the node tree doesn't contain it.
@@ -184,6 +190,58 @@ class HdtXmlTests(unittest.TestCase):
         self.assertEqual(pairs, [[4, 0], [5, 1], [6, 2], [7, 3]])
         expected = ["body " + n + " 0 0" for n in names] + [f"pair {a} {b}" for a, b in pairs]
         self.assertEqual(self.bindings(self.base)[:-2], expected)
+
+        vectors = [(0, 0, 0)] * 4 + [(0, 2, 0)] * 2 + [(0, -2, 0)] * 2
+        for ref, vector in zip(refs, vectors, strict=True):
+            motion = entries[ref].find("hkparam[@name='motion']/hkobject")
+            state = motion.find("hkparam[@name='motionState']/hkobject")
+            swept = state.find("hkparam[@name='sweptTransform']/hkobject")
+            transform = state.find("hkparam[@name='transform']").text
+            self.assertEqual(tuple(map(float, transform.replace("(", " ").replace(")", " ").split())),
+                             (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0))
+            for field in ("centerOfMassLocal", "centerOfMass1"):
+                self.assertEqual(tuple(map(float, swept.find(f"hkparam[@name='{field}']").text.strip("()").split())),
+                                 (*vector, 0))
+        self.assertEqual([record[:3] for record in self.centers()], vectors)
+        positions = [(10, 20, 30), (-40, 50, 60)] * 2
+        positions += [(7, 20, 30), (-40, 50, 61.5), (13, 20, 30), (-40, 50, 58.5)]
+        self.check_positions(positions)
+
+    def centers(self):
+        lines = subprocess.check_output([self.binary, "--centers", self.base], text=True).splitlines()[1:]
+        if lines == ["centers 0"]:
+            return []
+        self.assertEqual(lines[0], "centers 1")
+        records = []
+        for i, line in enumerate(lines[1:]):
+            kind, index, *fields = line.split()
+            self.assertEqual((kind, index, len(fields)), ("center", str(i), 9))
+            records.append(tuple(map(float, fields)))
+        return records
+
+    def check_positions(self, positions):
+        for i, (record, expected) in enumerate(zip(self.centers(), positions, strict=True)):
+            origin = (10, 20, 30) if i % 2 == 0 else (-40, 50, 60)
+            for actual, reference in zip(record[3:], (*origin, *expected), strict=True):
+                self.assertAlmostEqual(actual, reference * 0.01425, places=6)
+
+    def test_authored_centers_preserve_axes_and_use_each_bone_scale(self):
+        template = binding_xml()
+        for label, vector in ((b"A", b"( -4.5 2 +3 0)"), (b"B", b"(3 -4 5 0.0 )")):
+            field = b'<hkparam name="name">' + label + b'</hkparam>'
+            template = template.replace(field, field + mass_center_field(vector))
+        self.write(self.base, template)
+        self.assertEqual([record[:3] for record in self.centers()], [(-4.5, 2, 3), (3, -4, 5)])
+        self.check_positions([(7, 13.25, 34.5), (-37.75, 46.25, 57)])
+        for bad in (b"(-4.5, 2 3 0)", b"(1 2 3 4)", b"(1 2 nan 0)", b"(1 2 3 0) (0 0 0 0)",
+                    b"(1 2 3)", b"(1 2 3-0)", b"(1 2 3 0.0000000001)", b"<hkobject/>"):
+            with self.subTest(vector=bad):
+                self.write(self.base, template.replace(b"( -4.5 2 +3 0)", bad))
+                self.assertEqual(self.centers(), [])
+                self.assertEqual(self.inspect(self.base), (1, 2, 2, 1, 1))
+        field = mass_center_field(b"( -4.5 2 +3 0)")
+        self.write(self.base, template.replace(field, field + field))
+        self.assertEqual(self.centers(), [])
 
     @unittest.skipUnless(os.environ.get("SKYRIM_TEST_OWNED_HDT_7Z") and os.environ.get("SKYRIM_TEST_SKYRIM_ESM"),
                          "owner HDT and classic original mesh archive unavailable")

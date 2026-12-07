@@ -4,6 +4,7 @@
 #include "mesh_opt_core.h"
 #include "mod_plugins.h"
 #include <fcntl.h>
+#include <math.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <libxml/hash.h>
@@ -117,7 +118,80 @@ static bool read_bindings(xmlHashTablePtr objects, xmlNodePtr *bodies, xmlNodePt
     return true;
 }
 
-static SkyrimHdtXmlStatus inspect(xmlNodePtr root, xmlHashTablePtr objects, SkyrimHdtSystem *out) {
+static xmlNodePtr object_parameter(xmlNodePtr object, const char *name) {
+    xmlNodePtr field = parameter(object, name), found = NULL;
+    if (!field) return NULL;
+    for (xmlNodePtr n = field->children; n; n = n->next) {
+        if (n->type == XML_COMMENT_NODE || (n->type == XML_TEXT_NODE && xmlIsBlankNode(n))) continue;
+        if (found || !element(n, "hkobject")) return NULL;
+        found = n;
+    }
+    return found;
+}
+
+static void skip_space(const xmlChar **text) {
+    while (xml_space(**text)) ++*text;
+}
+
+/* The reviewed pack uses decimal vectors. Accept a bounded integer and
+ * fractional part without relying on the process locale. */
+static bool read_number(const xmlChar **text, double *out) {
+    const xmlChar *s = *text;
+    bool negative = *s == '-';
+    if (*s == '+' || negative) ++s;
+    if (*s < '0' || *s > '9') return false;
+    unsigned digits = 0;
+    double value = 0;
+    while (*s >= '0' && *s <= '9') {
+        if (++digits > 9) return false;
+        value = value * 10 + (*s++ - '0');
+    }
+    if (*s == '.') {
+        ++s;
+        if (*s < '0' || *s > '9') return false;
+        double fraction = 0, divisor = 1;
+        digits = 0;
+        while (*s >= '0' && *s <= '9') {
+            if (++digits > 9) return false;
+            fraction = fraction * 10 + (*s++ - '0');
+            divisor *= 10;
+        }
+        value += fraction / divisor;
+    }
+    *text = s;
+    *out = negative ? -value : value;
+    return true;
+}
+
+static bool read_local_center(xmlNodePtr body, float out[3]) {
+    xmlNodePtr motion = object_parameter(body, "motion");
+    xmlNodePtr state = motion ? object_parameter(motion, "motionState") : NULL;
+    xmlNodePtr swept = state ? object_parameter(state, "sweptTransform") : NULL;
+    xmlNodePtr center = swept ? parameter(swept, "centerOfMassLocal") : NULL;
+    if (!plain(center)) return false;
+    xmlChar *content = xmlNodeGetContent(center);
+    if (!content) return false;
+    const xmlChar *s = content;
+    skip_space(&s);
+    double value[4];
+    bool ok = *s++ == '(';
+    for (unsigned i = 0; ok && i < 4; ++i) {
+        if (i && !xml_space(*s)) { ok = false; break; }
+        skip_space(&s);
+        ok = read_number(&s, &value[i]);
+    }
+    if (ok) {
+        skip_space(&s);
+        ok = *s++ == ')' && value[3] == 0;
+        if (ok) { skip_space(&s); ok = !*s; }
+    }
+    if (ok) for (unsigned i = 0; i < 3; ++i) out[i] = (float)value[i];
+    xmlFree(content);
+    return ok;
+}
+
+static SkyrimHdtXmlStatus inspect(xmlNodePtr root, xmlHashTablePtr objects, SkyrimHdtSystem *out,
+                                   SkyrimHdtMassCenters *centers) {
     if (!element(root, "hkpackfile") || !property_is(root, "classversion", "9") ||
         !property_is(root, "contentsversion", "hk_2013.1.0-r1")) return HDT_XML_UNRECOGNIZED;
     xmlNodePtr section = NULL;
@@ -154,11 +228,18 @@ static SkyrimHdtXmlStatus inspect(xmlNodePtr root, xmlHashTablePtr objects, Skyr
     }
     if (!bodies || !constraints) return HDT_XML_INVALID;
     info.bindings_known = read_bindings(objects, body_nodes, pair_nodes, &info);
+    if (centers && info.bindings_known) {
+        SkyrimHdtMassCenters extracted = {.known = true};
+        for (unsigned i = 0; i < info.bodies; ++i)
+            if (!read_local_center(body_nodes[i], extracted.local[i])) { extracted.known = false; break; }
+        if (extracted.known) *centers = extracted;
+    }
     *out = info;
     return HDT_XML_SYSTEM;
 }
 
-SkyrimHdtXmlStatus skyrim_hdt_xml_system(const unsigned char *data, size_t size, SkyrimHdtSystem *out) {
+static SkyrimHdtXmlStatus read_system(const unsigned char *data, size_t size, SkyrimHdtSystem *out,
+                                      SkyrimHdtMassCenters *centers) {
     if (!out) return HDT_XML_INVALID;
     *out = (SkyrimHdtSystem){0};
     if (!data || !size || size > SKYRIM_HDT_XML_LIMIT || memchr(data, 0, size)) return HDT_XML_INVALID;
@@ -171,10 +252,57 @@ SkyrimHdtXmlStatus skyrim_hdt_xml_system(const unsigned char *data, size_t size,
                                   XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING);
     if (!doc) return HDT_XML_INVALID;
     xmlHashTablePtr objects = xmlHashCreate(32);
-    SkyrimHdtXmlStatus status = objects ? inspect(xmlDocGetRootElement(doc), objects, out) : HDT_XML_INVALID;
+    SkyrimHdtXmlStatus status = objects ? inspect(xmlDocGetRootElement(doc), objects, out, centers) : HDT_XML_INVALID;
     if (objects) xmlHashFree(objects, NULL);
     xmlFreeDoc(doc);
     return status;
+}
+
+SkyrimHdtXmlStatus skyrim_hdt_xml_system(const unsigned char *data, size_t size, SkyrimHdtSystem *out) {
+    return read_system(data, size, out, NULL);
+}
+
+SkyrimHdtXmlStatus skyrim_hdt_xml_mass_centers(const unsigned char *data, size_t size,
+                                               SkyrimHdtSystem *out, SkyrimHdtMassCenters *centers) {
+    if (!centers) return HDT_XML_INVALID;
+    *centers = (SkyrimHdtMassCenters){0};
+    return read_system(data, size, out, centers);
+}
+
+static float dot3(const float a[3], const float b[3]) {
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+
+bool skyrim_hdt_place_mass_center(const SkyrimHdtBoneFrame *bone, const float local_center[3],
+                                   SkyrimHdtBodyStart *out) {
+    if (!bone || !local_center || !out || !isfinite(bone->scale) || bone->scale <= 0) return false;
+    const float (*r)[3] = bone->rotation;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!isfinite(local_center[i]) || !isfinite(bone->translation[i])) return false;
+        for (unsigned j = 0; j < 3; ++j)
+            if (!isfinite(r[i][j]) || fabsf(r[i][j]) > 1.002f) return false;
+    }
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j <= i; ++j)
+            if (fabsf(dot3(r[i], r[j]) - (float)(i == j)) > 0.002f) return false;
+    const float cross[3] = {r[0][1]*r[1][2] - r[0][2]*r[1][1], r[0][2]*r[1][0] - r[0][0]*r[1][2],
+                            r[0][0]*r[1][1] - r[0][1]*r[1][0]};
+    if (fabsf(dot3(cross, r[2]) - 1.0f) > 0.002f) return false;
+    /* hdt-pe: the node's scale affects body-local geometry; it does not
+     * multiply the already-world-space node translation. */
+    const float scale_to_havok = 0.01425f;
+    const float local_scale = bone->scale * scale_to_havok;
+    if (local_scale <= 0) return false;
+    float scaled[3];
+    for (unsigned i = 0; i < 3; ++i) scaled[i] = local_center[i] * local_scale;
+    SkyrimHdtBodyStart result;
+    for (unsigned i = 0; i < 3; ++i) {
+        result.origin[i] = bone->translation[i] * scale_to_havok;
+        result.center[i] = result.origin[i] + dot3(r[i], scaled);
+        if (!isfinite(result.center[i])) return false;
+    }
+    *out = result;
+    return true;
 }
 
 static SkyrimBsa *vanilla_archive(const char *data) {
