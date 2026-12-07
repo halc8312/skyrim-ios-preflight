@@ -818,14 +818,14 @@ static void try_face(const uint8_t digest[32]) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && (!strcmp(argv[1], "--copy-jslot") || !strcmp(argv[1], "--copy-male-jslot"))) {
+    if (argc == 3 && (!strcmp(argv[1], "--copy-jslot") || !strcmp(argv[1], "--copy-male-jslot"))) {
         char json[4096], copy[SKYRIM_ECE_NORD_SLOT_CAPACITY];
         size_t size = fread(json, 1, sizeof json, stdin), length;
         assert(feof(stdin) && size);
         SkyrimRaceMenuPreset selected;
         assert(skyrim_racemenu_preset_parse(json, size, &selected) == SKYRIM_RACEMENU_PRESET_OK);
         bool female = strcmp(argv[1], "--copy-male-jslot") != 0;
-        assert(skyrim_ece_nord_slot_from_stock(female, selected.morphs, SKYRIM_ECE_STOCK_FIELDS,
+        assert(skyrim_ece_slot_from_stock((uint32_t)strtoul(argv[2], NULL, 10), female, selected.morphs, SKYRIM_ECE_STOCK_FIELDS,
                                                copy, sizeof copy, &length) == SKYRIM_ECE_SLOT_OK);
         FILE *staged = fopen("fixture-stage", "wbx");
         assert(staged && fwrite(copy, 1, length, staged) == length && !fclose(staged));

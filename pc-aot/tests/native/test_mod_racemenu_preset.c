@@ -10,6 +10,8 @@
 /* argv[1] file; prints status unapplied presets... morph[1] */
 int main(int argc, char **argv) {
     if (argc != 2 && argc != 3) return 2;
+    const char *numeric = getenv("SKYRIM_TEST_DECIMAL_LOCALE");
+    if (numeric && !setlocale(LC_NUMERIC, numeric)) return 77;
     FILE *f = fopen(argv[1], "rb");
     if (!f) return 2;
     char *buf = malloc(SKYRIM_RACEMENU_PRESET_LIMIT + 64);
@@ -18,8 +20,6 @@ int main(int argc, char **argv) {
     SkyrimRaceMenuPreset sentinel, out;
     memset(&sentinel, 0x5a, sizeof sentinel);
     out = sentinel;
-    const char *numeric = getenv("SKYRIM_TEST_DECIMAL_LOCALE");
-    if (numeric && !setlocale(LC_NUMERIC, numeric)) return 77;
     int status = skyrim_racemenu_preset_parse(buf, n, &out);
     if (numeric) {
         assert(!strcmp(localeconv()->decimal_point, ","));
@@ -32,6 +32,12 @@ int main(int argc, char **argv) {
         memset(slot, 0x5a, sizeof slot);
         memcpy(original, slot, sizeof slot);
         size_t length = 777;
+        const uint32_t unverified[] = {0x13740, 0x13745, 0x88794, 0x04002894, 0x01013746, 0};
+        for (unsigned i = 0; i < sizeof unverified / sizeof *unverified; ++i) {
+            assert(skyrim_ece_slot_from_stock(unverified[i], true, out.morphs, 18, slot, sizeof slot,
+                                              &length) == SKYRIM_ECE_SLOT_BAD_EDIT);
+            assert(!memcmp(slot, original, sizeof slot));
+        }
         assert(skyrim_ece_nord_slot_from_stock(true, out.morphs, 19, slot, sizeof slot, &length) == SKYRIM_ECE_SLOT_BAD_EDIT);
         assert(length == 777 && !memcmp(slot, original, sizeof slot));
         SkyrimEceSlotStatus result = skyrim_ece_nord_slot_from_stock(true, out.morphs, 18, slot, 1, &length);

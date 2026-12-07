@@ -1089,25 +1089,35 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:12]);
     }
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-    for (NSNumber *trial in @[@1, @2]) {
+    NSArray<NSArray<NSString *> *> *recipientArguments = @[@[], @[@"-RaceMenuMale"], @[@"-RaceMenuBreton"],
+        @[@"-RaceMenuDarkElf", @"-RaceMenuMale"], @[@"-RaceMenuOrc"], @[@"-RaceMenuKhajiit"]];
+    for (NSUInteger i = 0; i < recipientArguments.count; ++i) {
+        NSString *slot = [@(i + 1) stringValue];
         [self closeRaceMenuFixtureNormally];
         NSArray *args = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US", @"-InspectBundledECE", @"-InspectRaceMenuStock"];
-        self.app.launchArguments = trial.intValue == 2 ? [args arrayByAddingObject:@"-RaceMenuMale"] : args;
+        self.app.launchArguments = [args arrayByAddingObjectsFromArray:recipientArguments[i]];
         [self.app launch];
         [self openHub];
-        [self openModDetails:@"Face 1"];
-        [self.app.cells[@"mod-racemenu-apply-Nord/Shared.jslot"] tap]; // shadowed by Face 2
-        XCTAssertFalse(self.app.alerts.firstMatch.exists);
-        [self goBackFrom:@"Face 1"];
+        if (i == 0) {
+            [self openModDetails:@"Face 1"];
+            [self.app.cells[@"mod-racemenu-apply-Nord/Shared.jslot"] tap];
+            XCTAssertFalse(self.app.alerts.firstMatch.exists);
+            [self goBackFrom:@"Face 1"];
+        }
         [self openModDetails:@"Face 2"];
         XCUIElement *copy = self.app.cells[@"mod-racemenu-apply-nord/Shared.jslot"];
         XCTAssertTrue([copy waitForExistenceWithTimeout:8]);
-        XCTAssertTrue([copy.label containsString:@"Copy 18 standard sliders for the current Nord"]);
+        XCTAssertTrue([copy.label containsString:@"Copy 18 standard sliders for the current character"]);
         [copy tap];
-        XCUIElement *confirm = self.app.alerts[[NSString stringWithFormat:@"Shared.jslot · #%@", trial]];
+        if (i == recipientArguments.count - 1) {
+            XCTAssertTrue([self.app.tables[@"race-stock-refused"] waitForExistenceWithTimeout:8]);
+            XCTAssertFalse(self.app.alerts.firstMatch.exists);
+            continue;
+        }
+        XCUIElement *confirm = self.app.alerts[[NSString stringWithFormat:@"Shared.jslot · #%@", slot]];
         XCTAssertTrue([confirm waitForExistenceWithTimeout:8]);
         XCTAssertTrue(confirm.buttons[@"Apply face settings"].exists);
-        [self capture:trial.intValue == 2 ? @"racemenu-nord-male-stock-sliders" : @"racemenu-18-stock-sliders"];
+        if (i < 2) [self capture:i ? @"racemenu-nord-male-stock-sliders" : @"racemenu-18-stock-sliders"];
         [confirm.buttons[@"Apply face settings"] tap];
         XCTAssertTrue([self.app.tables[@"race-stock-confirmed"] waitForExistenceWithTimeout:8]);
     }

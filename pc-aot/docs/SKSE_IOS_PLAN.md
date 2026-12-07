@@ -168,6 +168,17 @@ the CharGen morph handler. [LE version resource](https://github.com/expired6978/
 · [LE JSON writer](https://github.com/expired6978/SKSEPlugins/blob/ea858fd0716a60c45fd572b558edd67da97fd132/skse/chargen/MorphHandler.cpp#L2091-L2107)
 · [LE load route](https://github.com/expired6978/SKSEPlugins/blob/ea858fd0716a60c45fd572b558edd67da97fd132/skse/chargen/ScaleformFunctions.cpp#L95-L132)
 
+The ECE test profile can copy 18 standard values from the deployed preset to the character currently
+in character creation. The verified recipients are Breton, Dark Elf, High Elf, Imperial, Nord,
+Orc, Redguard and Wood Elf, for both sexes. The copy carries the recipient's race and sex. The
+game applies it only after confirming the active profile, menu generation, face and current character.
+The original LE master links these 16 combinations to eight pairs of head parts and two shared head
+meshes. Tests round-trip each sex and race through the fixed LE face setter and save reader/writer,
+starting with a non-neutral NPC face from that race in the original master. Those tests run on PC.
+The default Argonian and Khajiit meshes and morph tables are distinct. Beast races, vampire variants
+and custom races remain outside this RaceMenu copy action. On-device appearance after reloading
+is pending.
+
 Nose Height is the first candidate. CharGen associates `sRSMNoseHeight`
 with `FaceMorphList::kMorph_NoseDownUp`. The Classic SKSE 1.7.3 SDK's
 `GameData.h` puts it at index 1, and `GameObjects.h` defines 19 float options.

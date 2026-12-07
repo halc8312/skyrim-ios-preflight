@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "mod_ece_slot.h"
+#include "mod_ece_race.h"
 #include <limits.h>
 #include <math.h>
 #include <stdbool.h>
@@ -310,15 +311,16 @@ SkyrimEceSlotStatus skyrim_ece_slot_edit(const char *slot, size_t length, const 
     return SKYRIM_ECE_SLOT_OK;
 }
 
-SkyrimEceSlotStatus skyrim_ece_nord_slot_from_stock(bool female, const float *values, size_t count,
-                                                    char *output, size_t capacity, size_t *length) {
-    char slot[SKYRIM_ECE_NORD_SLOT_CAPACITY] =
+SkyrimEceSlotStatus skyrim_ece_slot_from_stock(uint32_t race, bool female, const float *values, size_t count,
+                                               char *output, size_t capacity, size_t *length) {
+    const char *editor_id = skyrim_racemenu_recipient_edid(race);
+    if (!editor_id) return SKYRIM_ECE_SLOT_BAD_EDIT;
+    char slot[SKYRIM_ECE_NORD_SLOT_CAPACITY];
+    int header = snprintf(slot, sizeof slot,
         "# CharacterMakingExtender face data\n# version: 2.0\n# 'uniqueID, value' pair\n"
-        "# SkyrimIOS race: NordRace\n";
-    size_t used = strlen(slot);
-    const char *sex = female ? "# SkyrimIOS sex: 1\n" : "# SkyrimIOS sex: 0\n";
-    memcpy(slot + used, sex, strlen(sex));
-    used += strlen(sex);
+        "# SkyrimIOS race: %s\n# SkyrimIOS sex: %u\n", editor_id, female ? 1u : 0u);
+    if (header < 0 || (size_t)header >= sizeof slot) return SKYRIM_ECE_SLOT_SHORT_BUFFER;
+    size_t used = (size_t)header;
     if (!values || count != SKYRIM_ECE_STOCK_FIELDS || !output || !length ||
         overlaps(values, count * sizeof *values, output, capacity) ||
         overlaps(values, count * sizeof *values, length, sizeof *length) ||
@@ -343,4 +345,9 @@ SkyrimEceSlotStatus skyrim_ece_nord_slot_from_stock(bool female, const float *va
     memcpy(output, slot, used);
     *length = used;
     return SKYRIM_ECE_SLOT_OK;
+}
+
+SkyrimEceSlotStatus skyrim_ece_nord_slot_from_stock(bool female, const float *values, size_t count,
+                                                    char *output, size_t capacity, size_t *length) {
+    return skyrim_ece_slot_from_stock(0x13746, female, values, count, output, capacity, length);
 }

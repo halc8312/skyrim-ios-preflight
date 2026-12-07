@@ -74,6 +74,8 @@ class EceLiveTests(unittest.TestCase):
     def run_cases(self, mode, cases):
         for case in cases.split():
             with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="ece-trial-") as tmp:
+                copy_for_race = case.endswith("_from_jslot")
+                case = case.removesuffix("_from_jslot")
                 root = Path(tmp)
                 imported = root / "profile/Documents/My Games/Skyrim/CME_save/_1_commonTriRaces.slot"
                 bundled = root / "Data/meshes/CharacterMakingExtender/Presets/Nordpreset1.slot"
@@ -182,17 +184,18 @@ class EceLiveTests(unittest.TestCase):
                         dest = root / "Data" / COMMON / source.name
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(source, dest)
-                if case in ("face_racemenu_copy", "face_racemenu_copy_male", "face_racemenu_mismatch_male"):
-                    if case.endswith("_male"):
+                if copy_for_race or case in ("face_racemenu_copy", "face_racemenu_copy_male", "face_racemenu_mismatch_male"):
+                    if not copy_for_race and case.endswith("_male"):
                         race_id, head_id = 0x13746, 0x5162f
-                    values = [(i + 1) / 32 for i in range(18)]
+                    values = [(-1 if i % 2 else 1) * (i + 1) / 32 for i in range(18)]
                     document = {"morphs": {"default": {"morphs": values + [0.875], "presets": [2, 1, 0, 3]},
                                            "custom": [{"unused": 99}]}, "headParts": [{"formId": 123}]}
                     source = (root / "Authored.jslot")
                     original = json.dumps(document).encode()
                     source.write_bytes(original)
-                    copy_command = "--copy-male-jslot" if case == "face_racemenu_copy_male" else "--copy-jslot"
-                    subprocess.run([self.driver, copy_command], input=source.read_bytes(), cwd=tmp,
+                    copy_command = "--copy-male-jslot" if case.endswith("_male") and case != "face_racemenu_mismatch_male" else "--copy-jslot"
+                    recipient = 0x13746 if case == "face_race_wrong_source" else race_id or 0x13746
+                    subprocess.run([self.driver, copy_command, str(recipient)], input=source.read_bytes(), cwd=tmp,
                                    check=True, timeout=10)
                     self.assertEqual(source.read_bytes(), original)
                     preset = imported.read_bytes()
@@ -239,6 +242,13 @@ class EceLiveTests(unittest.TestCase):
 
     def test_apply_existing_face_and_preserve_omitted_fields(self):
         self.run_cases("success", "face_all face_sparse face_draft face_racemenu_copy face_racemenu_copy_male")
+
+    @unittest.skipUnless(os.getenv("SKYRIM_TEST_ECE_DEFAULT_DATA"), "real ECE race slider tables required")
+    def test_copy_racemenu_standard_sliders_for_matching_base_race(self):
+        recipients = ("breton", "imperial", "redguard", "darkelf", "highelf", "woodelf", "orc")
+        self.run_cases("success", " ".join(f"face_race_{name}{sex}_from_jslot"
+                       for name in recipients for sex in ("", "_male")))
+        self.run_cases("before", "face_race_wrong_source_from_jslot face_race_wrong_head_from_jslot")
 
     def test_apply_only_the_matching_live_race_and_head(self):
         self.run_cases("success", "face_race_breton face_race_imperial face_race_redguard face_race_nordvampire "

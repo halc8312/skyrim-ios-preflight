@@ -240,7 +240,7 @@ class FaceDisplacementTests(unittest.TestCase):
         subprocess.run([cc, *flags, "-I", PORT, "-isystem", out, "-isystem", stock / "gen",
                         "-isystem", stock / "source/runtime", out / "stock.c", HERE / "test_ece_face_displacement.c",
                         HERE / "ece_nose_preview.c", "-DECE_TEST_MORPH_TRANSFER", HERE / "test_face_morph_save.c",
-                        PORT / "mod_ece_slot.c", "-lm", "-o", exe], check=True, timeout=90, cwd=out,
+                        PORT / "mod_ece_slot.c", PORT / "mod_racemenu_preset.c", "-lm", "-o", exe], check=True, timeout=90, cwd=out,
                        env={**os.environ, "TMPDIR": temp.name})
         return exe
 
@@ -346,6 +346,58 @@ class FaceDisplacementTests(unittest.TestCase):
                 subprocess.run([exe, "1", "--loaded-face", "--male"],
                                input=struct.pack("<I", mask) + prior + data,
                                check=True, stdout=subprocess.PIPE, cwd=exe.parent, timeout=30)
+
+    def test_original_npc_faces_of_shared_head_races_round_trip(self):
+        """Per-race real starting records through the fixed LE setters and save reader/writer."""
+        esm = os.getenv("SKYRIM_TEST_SKYRIM_ESM")
+        owned = os.getenv("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
+        male = os.getenv("SKYRIM_TEST_ECE_NORD_MALE_NIF")
+        if not (esm and owned and male):
+            self.skipTest("Requires original master, fixed generation and shared male head")
+        from test_ece_head_mesh import shape_source
+        from test_mod_ece_profile import EceProfileTests
+        root, pairs = self.inputs()
+        # The sex-specific NIF and chargen path for each eligible race are
+        # checked independently from this NPC bank in test_mod_ece_profile.
+        races = {0x13741, 0x13742, 0x13743, 0x13744, 0x13746, 0x13747, 0x13748, 0x13749}
+        starts = {}
+        records = EceProfileTests().race_parts(esm, (b"NPC_",))
+        for kind, rows in records.values():
+            row = dict(rows)
+            if kind != b"NPC_" or not all(k in row for k in (b"RNAM", b"ACBS", b"NAM9", b"NAMA")):
+                continue
+            race = int.from_bytes(row[b"RNAM"], "little")
+            key = race, row[b"ACBS"][0] & 1
+            words = row[b"NAM9"] + row[b"NAMA"]
+            if race not in races or key in starts or len(row[b"NAM9"]) != 76 or len(row[b"NAMA"]) != 16:
+                continue
+            values = struct.unpack_from("<18f", words)
+            if any(values) and all(-1 <= v <= 1 for v in values):
+                starts[key] = words
+        self.assertEqual(len(starts), 16)
+        head = Path(male).read_bytes()
+        self.assertEqual(hashlib.sha256(head).hexdigest(), "9e41ab7d699aa7bfe8cff273f5c9aa0264b2a626d7f7c77c424f77b1defa49da")
+        _, n, _, coords, _ = shape_source(head)
+        tri = pinned(root, ASSETS / "maleheadcustomizations.tri", 783120,
+                     "8b33d232b12268921eea35a4abd9a283e2c757e4f52ed02ba652a9ffd77774c1")
+        _, records = scan(tri, n, 134)
+        male_shape = (0, n, 134, struct.pack(f"<{len(coords)}f", *coords),
+                      [[lookup(records, k) for k in pair] for pair in pairs])
+        female_shape = next(self.parts(root, pairs))
+        keys = self.addresses(Path(owned), pairs)
+        exe = self.build(Path(owned))
+        for (race, sex), prior in sorted(starts.items()):
+            for polarity in (-1, 1):
+                with self.subTest(race=hex(race), female=sex, polarity=polarity):
+                    options = [polarity * (-1 if i % 2 else 1) * (i + 1) / 32 for i in range(18)]
+                    document = {"morphs": {"default": {"morphs": options + [0.8125], "presets": [4, 3, 2, 1]}}}
+                    slot = subprocess.check_output([exe, "--convert-racemenu", str(race), str(sex)],
+                                                   input=json.dumps(document).encode(), cwd=exe.parent, timeout=10)
+                    payload = self.stream(female_shape if sex else male_shape, slot, keys)
+                    result = subprocess.run([exe, "1", "--loaded-face"] + ([] if sex else ["--male"]),
+                        input=struct.pack("<I", 0x3ffff) + prior + payload, capture_output=True, cwd=exe.parent, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+                    self.assertGreater(int(result.stdout), 0)
 
     def test_owned_existing_face_full_and_sparse_round_trip(self):
         owned = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")

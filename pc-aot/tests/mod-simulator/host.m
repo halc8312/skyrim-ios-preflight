@@ -262,6 +262,13 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
     BOOL raceStock = eceStage(@"-InspectRaceMenuStock");
     BOOL face = eceStage(@"-ECETrialFace") || raceStock;
     BOOL female = !raceStock || !eceStage(@"-RaceMenuMale");
+    uint32_t race = 0x13746;
+    uint32_t expectedHead = female ? 0x51623 : 0x5162f;
+    unsigned expectedSlot = female ? 1 : 2;
+    if (eceStage(@"-RaceMenuBreton")) { race = 0x13741; expectedHead = 0x51621; expectedSlot = 3; }
+    if (eceStage(@"-RaceMenuDarkElf")) { race = 0x13742; expectedHead = 0x5162c; expectedSlot = 4; }
+    if (eceStage(@"-RaceMenuOrc")) { race = 0x13747; expectedHead = 0x5161b; expectedSlot = 5; }
+    if (eceStage(@"-RaceMenuKhajiit")) { race = 0x13745; expectedSlot = 6; }
     if (!eceStage(@"-ECETrialCopy") && !face) {
         if (!source || skyrim_ece_request_snapshot().enabled)
             [NSException raise:NSInternalInconsistencyException format:@"Expected the ordinary ECE fixture profile"];
@@ -285,9 +292,27 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
         [NSException raise:NSInternalInconsistencyException format:@"Cannot bind fixture profile"];
     SkyrimEceView current = skyrim_ece_request_snapshot();
     SkyrimEceOwner owner;
-    if (!eceStage(@"-TestECEJournalShortcut") && !skyrim_ece_request_open_race(&current.scope, (const struct CPU *)&token, 0x10000, 0x20000, 0x30000,
-                                                               face, 0x13746, female, &owner))
-        [NSException raise:NSInternalInconsistencyException format:@"Cannot open fixture menu"];
+    if (!eceStage(@"-TestECEJournalShortcut")) {
+        BOOL opened = skyrim_ece_request_open_race(&current.scope, (const struct CPU *)&token,
+                                                   0x10000, 0x20000, 0x30000, face, race, female, &owner);
+        if (opened == (race == 0x13745))
+            [NSException raise:NSInternalInconsistencyException format:@"Unexpected race acceptance"];
+    }
+    if (race == 0x13745) {
+        [NSNotificationCenter.defaultCenter addObserverForName:@"SKModImportNoticeChanged" object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                UIViewController *top = window.rootViewController;
+                while (top.presentedViewController || [top isKindOfClass:UINavigationController.class])
+                    top = top.presentedViewController ?: ((UINavigationController *)top).visibleViewController;
+                if (![top isKindOfClass:NSClassFromString(@"SKListController")]) return;
+                NSString *name = [NSString stringWithFormat:@"Documents/My Games/Skyrim/CME_save/_%u_commonTriRaces.slot", expectedSlot];
+                if ([NSFileManager.defaultManager fileExistsAtPath:[active stringByAppendingPathComponent:name]] ||
+                    skyrim_ece_request_snapshot().menu_open)
+                    [NSException raise:NSInternalInconsistencyException format:@"Unverified race created a stock copy"];
+                ((UITableViewController *)top).tableView.accessibilityIdentifier = @"race-stock-refused";
+            }];
+        return;
+    }
     __weak UIWindow *weakWindow = window;
     [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
         SkyrimEceView v = skyrim_ece_request_snapshot();
@@ -303,10 +328,10 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
             uint8_t digest[CC_SHA256_DIGEST_LENGTH];
             SkyrimEceStockFace stored = {0};
             if (!v.stock_face || v.player_female != female || v.choice.kind != SKYRIM_ECE_IMPORTED ||
-                v.choice.index != (female ? 1u : 2u) ||
+                v.player_race != race || v.choice.index != expectedSlot ||
                 !copy.length || copy.length > SKYRIM_ECE_NORD_SLOT_CAPACITY ||
                 !CC_SHA256(copy.bytes, (CC_LONG)copy.length, digest) || memcmp(digest,v.choice.digest,sizeof digest) ||
-                skyrim_ece_reference(copy.bytes, copy.length, 0).stock_head != (female ? 0x51623u : 0x5162fu) ||
+                skyrim_ece_reference(copy.bytes, copy.length, 0).stock_head != expectedHead ||
                 skyrim_ece_slot_face_preview(copy.bytes,copy.length,&stored) != SKYRIM_ECE_SLOT_OK ||
                 stored.present != 0x3ffff || memcmp(&stored, &v.choice.face, sizeof stored) ||
                 stored.value[0] != 0.25f || stored.value[1] != 0.75f || stored.value[17] != -0.5f)

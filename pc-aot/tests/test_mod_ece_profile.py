@@ -103,7 +103,7 @@ class EceProfileTests(unittest.TestCase):
                     subprocess.run([self.binary, data, "reference", sys.executable,
                                     f"# character race: {race}\n1, {sex}", str(vertices)], check=True)
 
-    def race_parts(self, path):
+    def race_parts(self, path, groups=(b"RACE", b"HDPT")):
         records = {}
         with open(path, "rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             p = 0
@@ -114,7 +114,7 @@ class EceProfileTests(unittest.TestCase):
                     continue
                 end = p + size
                 self.assertTrue(p + 24 <= end <= len(data))
-                if data[p+8:p+12] not in (b"RACE", b"HDPT"):
+                if data[p+8:p+12] not in groups:
                     p = end
                     continue
                 p += 24
@@ -169,6 +169,28 @@ class EceProfileTests(unittest.TestCase):
                 self.assertEqual(tri_paths, [prefix + tri.lower() + b"\0"])
                 verified += 1
         self.assertEqual(verified, 32)
+
+    @unittest.skipUnless(os.getenv("SKYRIM_TEST_SKYRIM_ESM"), "owner's original Skyrim.esm required")
+    def test_excluded_beasts_have_distinct_head_and_chargen_assets(self):
+        records = self.race_parts(os.environ["SKYRIM_TEST_SKYRIM_ESM"])
+        for race, label in ((0x13740, "argonian"), (0x13745, "khajiit")):
+            rows = records[race][1]
+            for sex, prefix in enumerate(("male", "female")):
+                active = None
+                head = []
+                for tag, value in rows:
+                    if tag in (b"MNAM", b"FNAM"):
+                        active = tag
+                    if tag == b"HEAD" and active == (b"MNAM", b"FNAM")[sex]:
+                        part = records[int.from_bytes(value, "little")][1]
+                        if dict(part).get(b"PNAM") == struct.pack("<I", 1):
+                            head.append(part)
+                self.assertEqual(len(head), 1)
+                stem = (prefix + "head" + label).encode()
+                self.assertTrue(dict(head[0])[b"MODL"].lower().endswith(stem + b".nif\0"))
+                self.assertEqual([head[0][i+1][1].lower().split(b"\\")[-1] for i, row in enumerate(head[0])
+                                  if row == (b"NAM0", struct.pack("<I", 2))], [stem + b"chargen.tri\0"])
+                self.assertEqual(int(subprocess.check_output([self.binary, "head", str(race), str(sex)])), 0)
 
     def test_owned_optional_ygnord_head_and_paths(self):
         source = os.getenv("SKYRIM_TEST_ECE_YGNORD_ESP")

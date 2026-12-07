@@ -3638,7 +3638,7 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
         c.textLabel.text = T(@"Apply Nose Height on next launch", @"次回起動時に鼻の高さを反映");
 #if defined(SKYRIM_IOS_ECE_PRESET_EDIT) && (defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI))
         if (self.raceMenuStockCopy)
-            c.textLabel.text = T(@"Copy 18 standard sliders for the current Nord", @"現在のノルド用に標準スライダー18項目をコピー");
+            c.textLabel.text = T(@"Copy 18 standard sliders for the current character", @"現在のキャラクター用に標準スライダー18項目をコピー");
 #endif
         NSString *file = self.raceMenuFiles[row - self.lines.count];
         c.textLabel.text = [c.textLabel.text stringByAppendingFormat:@"\n%@", file];
@@ -4087,9 +4087,9 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
     if (!identity || memcmp(uuid, seen.scope.profile, sizeof uuid) || ![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] || !EceTrialUsable(profile) ||
         !(pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) ||
         !seen.enabled || !seen.stock_face || !seen.menu_open || seen.quarantined || EceFaceAwaitingGame(&seen) ||
-        seen.player_race != 0x13746) {
-        Notice(T(@"Open character creation with a Nord in the running ECE test profile.",
-                 @"起動中のECE試験用プロファイルで、ノルドのキャラクター作成画面を開いてください。"));
+        !skyrim_racemenu_recipient_edid(seen.player_race)) {
+        Notice(T(@"Open character creation in the ECE test profile with a base-game human, elf or orc.",
+                 @"起動中のECE試験用プロファイルで、本編の人間・エルフ・オークのキャラクター作成画面を開いてください。"));
         return;
     }
     if (![RaceMenuWinningPreset(package, launchPackageIds, file, NULL) isEqual:data] ||
@@ -4100,7 +4100,7 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
     char bytes[SKYRIM_ECE_NORD_SLOT_CAPACITY];
     size_t size;
     _Static_assert(SKYRIM_ECE_STOCK_FIELDS + 1 == SKYRIM_RACEMENU_MORPHS, "stock face orders");
-    if (skyrim_ece_nord_slot_from_stock(seen.player_female, preset->morphs, SKYRIM_ECE_STOCK_FIELDS, bytes, sizeof bytes, &size)
+    if (skyrim_ece_slot_from_stock(seen.player_race, seen.player_female, preset->morphs, SKYRIM_ECE_STOCK_FIELDS, bytes, sizeof bytes, &size)
             != SKYRIM_ECE_SLOT_OK) {
         Notice(T(@"This preset's 18 standard sliders cannot all be copied exactly.", @"このプリセットの標準スライダー18項目をすべて正確にコピーできません。"));
         return;
@@ -4235,6 +4235,7 @@ static void EceConfirmChoice(UIViewController *screen, NSString *pid, NSString *
     [identity getUUIDBytes:uuid];
     if (v.scope.profile_generation != seen.scope.profile_generation || v.scope.menu_generation != seen.scope.menu_generation ||
         !v.enabled || memcmp(uuid,v.scope.profile,16) || !v.menu_open || EceFaceAwaitingGame(&v) ||
+        v.player_race != seen.player_race || v.player_female != seen.player_female ||
         v.stock_face != (choice.face.present != 0) || (choice.preview_vertices && !v.vertex_preview) ||
         !skyrim_ece_request_select(&v,SKYRIM_ECE_LIVE_MENU,&choice,&selected)) {
         if ([screen isKindOfClass:SKListController.class]) {

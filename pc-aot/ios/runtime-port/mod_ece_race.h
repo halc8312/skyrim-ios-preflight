@@ -6,15 +6,32 @@
 /* f_882290 selects one of two initialized race descriptor arrays. */
 static inline uint32_t skyrim_ece_race_rows(bool female) { return female ? 0xccu : 0xc0u; }
 
-/* Skyrim.esm LE RACE male and female HEAD references. Only these eight base-game
- * heads share the canonical NIF and authenticated TRI for each sex.
- * Vampire records point to the same head as their corresponding base race.
- * Third-party overrides must still pass the live part, path and TRI checks. */
+/* Base playable races sharing the authenticated LE head/chargen pair for each sex.
+ * Keep the ordinary race ID in a generated slot; a mod load index or variant
+ * cannot be inferred from the geometry alone. */
+static inline const char *skyrim_racemenu_recipient_edid(uint32_t race) {
+    switch (race) {
+    case 0x13741: return "BretonRace";
+    case 0x13742: return "DarkElfRace";
+    case 0x13743: return "HighElfRace";
+    case 0x13744: return "ImperialRace";
+    case 0x13746: return "NordRace";
+    case 0x13747: return "OrcRace";
+    case 0x13748: return "RedguardRace";
+    case 0x13749: return "WoodElfRace";
+    default: return 0;
+    }
+}
+
 static inline bool skyrim_ece_ygnord(uint32_t race) {
     return (race >> 24) && (race >> 24) < 255 &&
            ((race & 0xffffff) == 0x2894 || (race & 0xffffff) == 0x38bb);
 }
 
+/* Skyrim.esm LE RACE male and female HEAD references. Only these eight base-game
+ * heads share the canonical NIF and authenticated TRI for each sex.
+ * Vampire records point to the same head as their corresponding base race.
+ * Third-party overrides must still pass the live part, path and TRI checks. */
 static inline uint32_t skyrim_ece_race_head(uint32_t race, bool female) {
     /* The optional ECE records are local to the authenticated active ESP.
      * The retained host also verifies its winner and live TESFile index. */

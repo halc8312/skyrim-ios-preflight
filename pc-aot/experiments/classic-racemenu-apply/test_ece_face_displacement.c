@@ -7,6 +7,7 @@
 #include "test_ece_nose_vertices.c"
 #undef f_A511C0
 #undef main
+#include "mod_racemenu_preset.h"
 
 enum { FIELDS = 18, WORDS = 19 + 4, PAIRS = 0x12593A8, VECTORS = 0x100000,
        ROW_TABLE = 0x180000, STRIDE = 0x134 };
@@ -142,6 +143,21 @@ static unsigned moved(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "--convert-racemenu")) {
+        char json[2048], slot[SKYRIM_ECE_NORD_SLOT_CAPACITY];
+        size_t length = fread(json, 1, sizeof json, stdin), slot_size = 0;
+        SkyrimRaceMenuPreset parsed;
+        assert(length && feof(stdin));
+        assert(skyrim_racemenu_preset_parse(json, length, &parsed) == SKYRIM_RACEMENU_PRESET_OK);
+        uint32_t race = (uint32_t)strtoul(argv[2], NULL, 10);
+        assert(skyrim_ece_slot_from_stock(race, atoi(argv[3]) != 0, parsed.morphs, FIELDS,
+                                          slot, sizeof slot, &slot_size) == SKYRIM_ECE_SLOT_OK);
+#ifdef _WIN32
+        assert(_setmode(_fileno(stdout), _O_BINARY) != -1);
+#endif
+        assert(fwrite(slot, 1, slot_size, stdout) == slot_size);
+        return 0;
+    }
     bool male = argc > 2 && !strcmp(argv[argc - 1], "--male");
     if (male) --argc;
     const bool report_xyz = argc == 3 && !strcmp(argv[2], "--dense-xyz");
