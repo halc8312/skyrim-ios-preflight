@@ -1,11 +1,30 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "mod_racemenu_preset.h"
 
-#include <errno.h>
+#include <locale.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
+
+/* JSON uses a decimal point even when the user's locale uses a comma. */
+#ifdef _WIN32
+typedef _locale_t NumericLocale;
+#define new_numeric_locale() _create_locale(LC_NUMERIC, "C")
+#define free_numeric_locale _free_locale
+#define read_decimal _strtod_l
+#else
+typedef locale_t NumericLocale;
+#define new_numeric_locale() newlocale(LC_NUMERIC_MASK, "C", (locale_t)0)
+#define free_numeric_locale freelocale
+#define read_decimal strtod_l
+#endif
 
 enum { MAX_DEPTH = 24, MAX_NODES = 16384 };
 typedef enum { T_NULL, T_BOOL, T_NUMBER, T_STRING, T_ARRAY, T_OBJECT } Type;
@@ -24,6 +43,7 @@ typedef struct {
 typedef struct {
     const char *p, *end;
     Node *nodes;
+    NumericLocale numeric;
     unsigned used;
     int failed;
 } Parser;
@@ -92,8 +112,9 @@ static int parse_number(Parser *s) {
     token[n] = 0;
     int id = new_node(s, T_NUMBER);
     if (id < 0) return -1;
-    errno = 0;
-    s->nodes[id].number = strtod(token, NULL);
+    char *parsed_end;
+    s->nodes[id].number = read_decimal(token, &parsed_end, s->numeric);
+    if (parsed_end != token + n) return -1;
     s->p = q;
     return id;
 }
@@ -171,6 +192,11 @@ SkyrimRaceMenuPresetStatus skyrim_racemenu_preset_parse(const char *json, size_t
     Parser s = {.p = json, .end = json + length};
     s.nodes = malloc(sizeof(Node) * MAX_NODES);
     if (!s.nodes) return SKYRIM_RACEMENU_PRESET_NO_MEMORY;
+    s.numeric = new_numeric_locale();
+    if (!s.numeric) {
+        free(s.nodes);
+        return SKYRIM_RACEMENU_PRESET_NO_MEMORY;
+    }
     SkyrimRaceMenuPresetStatus status = SKYRIM_RACEMENU_PRESET_MALFORMED;
     int root = parse_value(&s, 0);
     skip(&s);
@@ -215,6 +241,7 @@ SkyrimRaceMenuPresetStatus skyrim_racemenu_preset_parse(const char *json, size_t
     *out = result;
     status = SKYRIM_RACEMENU_PRESET_OK;
 done:
+    free_numeric_locale(s.numeric);
     free(s.nodes);
     return status;
 }

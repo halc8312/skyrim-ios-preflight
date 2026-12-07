@@ -89,6 +89,16 @@ class PresetTests(unittest.TestCase):
         text = "﻿ \n" + json.dumps(preset(note="あ \"q\" \\ /", other=[1e2, -0.0, 3E-2]), indent=2) + "\n "
         self.assertEqual(self.status(text), OK)
 
+    def test_fractional_sliders_under_a_comma_decimal_locale(self):
+        self.file.write_text(json.dumps(preset()).replace("0.25", "2.5e-1"), encoding="ascii")
+        reference = subprocess.check_output([self.binary, self.file])
+        result = subprocess.run([self.binary, self.file], capture_output=True,
+                                env={**os.environ, "SKYRIM_TEST_DECIMAL_LOCALE": "fr_FR.UTF-8"})
+        if result.returncode == 77:
+            self.skipTest("French numeric locale unavailable")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, reference)
+
     def test_missing_or_wrong_face_morphs(self):
         for document in ({}, {"morphs": {}}, {"morphs": {"default": {}}}, {"morphs": []}):
             self.assertEqual(self.status(json.dumps(document)), NO_FACE, document)

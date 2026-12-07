@@ -2,6 +2,7 @@
 #include "mod_racemenu_preset.h"
 #include "mod_ece_slot.h"
 #include <assert.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,7 +18,13 @@ int main(int argc, char **argv) {
     SkyrimRaceMenuPreset sentinel, out;
     memset(&sentinel, 0x5a, sizeof sentinel);
     out = sentinel;
+    const char *numeric = getenv("SKYRIM_TEST_DECIMAL_LOCALE");
+    if (numeric && !setlocale(LC_NUMERIC, numeric)) return 77;
     int status = skyrim_racemenu_preset_parse(buf, n, &out);
+    if (numeric) {
+        assert(!strcmp(localeconv()->decimal_point, ","));
+        setlocale(LC_NUMERIC, "C"); /* Keep fixture output comparable. */
+    }
     if (status && memcmp(&out, &sentinel, sizeof out)) return 3; /* outputs untouched on failure */
     if (argc == 3) {
         if (strcmp(argv[2], "--stock-slot") || status) return 4;
