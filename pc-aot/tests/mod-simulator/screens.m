@@ -304,22 +304,27 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     if (fallback) [fallback tap]; else [item tap];
     XCUIElement *picker = self.app.navigationBars[@"FullDocumentManagerViewControllerNavigationBar"];
     XCUIElement *files = self.app.collectionViews[@"File View"];
-    // Files may dismiss itself after the first tap. When a native result is
-    // known, wait on that result; the remote picker can linger in the AX tree.
+    // The Files accessibility tree disappears briefly when navigating *into*
+    // a folder. Wait for the actual import or its enabled confirmation button.
+    NSArray *labels = folder ? @[@"Open", @"Choose"] : @[@"Open", @"Choose", @"Copy", @"Import"];
+    NSPredicate *action = [NSPredicate predicateWithFormat:@"label IN %@ AND enabled == YES", labels];
+    XCUIElement *confirm = [self.app.buttons matchingPredicate:action].firstMatch;
     NSPredicate *closed = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
         (void)obj; (void)bindings;
         if (destination && destination.exists) return YES;
         return !picker.exists && !files.exists;
     }];
-    if (!destination || ![destination waitForExistenceWithTimeout:4]) {
-        XCTNSPredicateExpectation *automatic = [[XCTNSPredicateExpectation alloc] initWithPredicate:closed object:self.app];
-        if ([XCTWaiter waitForExpectations:@[automatic] timeout:3] != XCTWaiterResultCompleted) {
-            NSArray *labels = folder ? @[@"Open", @"Choose"] : @[@"Open", @"Choose", @"Copy", @"Import"];
-            NSPredicate *action = [NSPredicate predicateWithFormat:@"label IN %@ AND enabled == YES", labels];
-            XCUIElement *confirm = [self.app.buttons matchingPredicate:action].firstMatch;
-            if ([confirm waitForExistenceWithTimeout:6] && confirm.hittable) [confirm tap];
-        }
-    }
+    NSPredicate *ready = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        (void)obj; (void)bindings;
+        if (destination && destination.exists) return YES;
+        if ((!folder || !item.exists) && confirm.exists && confirm.hittable) return YES;
+        return !folder && !destination && !picker.exists && !files.exists;
+    }];
+    XCTNSPredicateExpectation *next = [[XCTNSPredicateExpectation alloc] initWithPredicate:ready object:self.app];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[next] timeout:25], XCTWaiterResultCompleted,
+                   @"Files did not offer to import %@", name);
+    if (destination && destination.exists) return;
+    if (confirm.exists && confirm.hittable) [confirm tap];
     if (destination) {
         XCTAssertTrue([destination waitForExistenceWithTimeout:30], @"Missing app result after selecting %@", name);
         return;
