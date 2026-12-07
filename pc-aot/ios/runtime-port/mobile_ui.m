@@ -992,9 +992,6 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return modPlugins.count || modNotice.kind != SKModNoticeNone ? 2 : 1; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-#ifdef SKYRIM_IOS_ENB
-    if (section == 2) return graphicsRows().count+7;
-#endif
     return section == 0 ? (NSInteger)MAX(self.choices.count, 1) : (NSInteger)modPlugins.count;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
@@ -1237,6 +1234,9 @@ static NSString *benchmarkSummary(void) {
 - (void)viewWillDisappear:(BOOL)animated { shaderSettingsPermission(NO); [super viewWillDisappear:animated]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 10; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+#ifdef SKYRIM_IOS_ENB
+    if (section == 2) return graphicsRows().count+7;
+#endif
     return section==0 ? 4 : section==1 ? touchSettingRows + (focusAvailable() ? 1 : 0) : section==2 ? graphicsRows().count+6 : section==3 ? 2 : section==5 ? 3 : section==6 ? shaderRows().count : section==7 ? 3 : 1;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
