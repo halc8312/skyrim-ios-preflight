@@ -38,6 +38,7 @@
 #include "inspect.h"
 #include "mod_requirements.h"
 #include "mod_features.h"
+#include "mod_hdt_xml.h"
 #include "mod_ece_slot.h"
 #include "mod_ece_save_slot.h"
 #import "mod_ece_editor.h"
@@ -1689,7 +1690,15 @@ void skyrim_mods_report_mesh_launch(void) {
     fprintf(stderr, "IOS_MESHOPT final applied=%d\n", applied);
 }
 
-BOOL skyrim_mods_manages_plugins(void) { return !launchWithoutMods && AnyOn(launchPlugins); }
+BOOL skyrim_mods_manages_plugins(void) {
+    if (launchWithoutMods) return NO;
+    if (AnyOn(launchPlugins)) return YES;
+    /* A data-only MOD profile can also opt out of an inherited DLC. */
+    if (launchHasPackages)
+        for (NSDictionary *choice in launchPlugins)
+            if (skyrim_plugin_dlc_bit([choice[@"name"] UTF8String])) return YES;
+    return NO;
+}
 NSArray<NSDictionary *> *skyrim_mods_launch_plugin_choices(void) { return launchWithoutMods ? @[] : launchPlugins; }
 void skyrim_mods_plugin_list_failed(void) { launchPluginListFailed = YES; }
 void skyrim_mods_no_plugin_loaded(void) {
@@ -4241,6 +4250,14 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
     }
     unsigned f = self.found[p.row].unsignedIntValue;
     c.textLabel.text = FeatureName(f);
+    if (f == SKYRIM_FEATURE_HDT_PHYSICS) {
+        c.detailTextLabel.text=T(@"Inspect the default physics XML for this profile. HDT simulation is unavailable.",
+                                 @"このプロファイルで優先される標準物理XMLを確認できます。HDT物理演算は未対応です。");
+        c.selectionStyle=UITableViewCellSelectionStyleDefault;
+        c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+        c.accessibilityIdentifier=@"mod-hdt-physics-xml";
+        return c;
+    }
     if (f == SKYRIM_FEATURE_ECE) {
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         c.accessibilityIdentifier = @"mod-ece-preview";
@@ -4359,10 +4376,53 @@ static void EceCreateAlert(SKListController *screen,NSString *pid) {
 #endif
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p {
     [t deselectRowAtIndexPath:p animated:YES];
-    if ((NSUInteger)p.row >= self.found.count || self.found[p.row].unsignedIntValue != SKYRIM_FEATURE_ECE) return;
+    if ((NSUInteger)p.row >= self.found.count) return;
     NSString *pid = self.shownProfileID;
     if (![SelectedProfile()[@"id"] isEqual:pid]) { [self reload]; return; }
-    [self.navigationController pushViewController:[SKFeatures presetsForProfile:pid] animated:YES];
+    unsigned feature=self.found[p.row].unsignedIntValue;
+    if (feature==SKYRIM_FEATURE_HDT_PHYSICS) [self inspectHdtXml:pid];
+    else if (feature==SKYRIM_FEATURE_ECE)
+        [self.navigationController pushViewController:[SKFeatures presetsForProfile:pid] animated:YES];
+}
+- (void)inspectHdtXml:(NSString *)pid {
+    NSMutableArray<NSString *> *labels=[NSMutableArray array];
+    NSArray<NSString *> *roots=DataRootsFor(EnabledPackageIds(SelectedProfile()),labels,NULL);
+    SKListController *result=[[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    result.title=@"HDT Physics Extensions";
+    result.footer=@"SKSE/Plugins/hdtPhysicsExtensionsDefaultBBP.xml";
+    result.lines=@[T(@"Reading configuration…", @"設定ファイルを読み込み中…")];
+    [self.navigationController pushViewController:result animated:YES];
+    __weak SKListController *weak=result;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+        const char **paths=calloc(roots.count+1,sizeof *paths);
+        size_t provider=SIZE_MAX, size=0;
+        unsigned char *bytes=NULL;
+        int found=-1;
+        if (paths) {
+            for (NSUInteger i=0;i<roots.count;++i) paths[i]=roots[i].fileSystemRepresentation;
+            found=skyrim_hdt_default_xml_read(paths,roots.count,&provider,&bytes,&size);
+            free(paths);
+        }
+        SkyrimHdtSystem system={0};
+        SkyrimHdtXmlStatus status=found==1 ? skyrim_hdt_xml_system(bytes,size,&system) : HDT_XML_INVALID;
+        free(bytes);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SKListController *list=weak;
+            if (!list || ![list.navigationController.viewControllers containsObject:list] || ![SelectedProfile()[@"id"] isEqual:pid]) return;
+            NSMutableArray *lines=[NSMutableArray array];
+            if (provider<labels.count) [lines addObject:[NSString stringWithFormat:
+                T(@"Configuration source: %@", @"設定ファイルの提供元：%@"),labels[provider]]];
+            NSString *summary;
+            if (!found) summary=T(@"No default HDT physics XML was found in this profile.", @"このプロファイルにHDTの標準物理XMLがありません。");
+            else if (found<0) summary=T(@"Could not read the selected XML. Check conflicting names and the 1 MiB limit.", @"XMLを読み取れません。ファイル名の競合と1 MiBの上限を確認してください。");
+            else if (status==HDT_XML_SYSTEM) summary=[NSString stringWithFormat:T(@"Rigid bodies: %u · Constraints: %u", @"剛体：%u · 拘束：%u"),system.bodies,system.constraints];
+            else if (status==HDT_XML_UNRECOGNIZED) summary=T(@"This XML format is outside the HDT PE 14.28 default-system check.", @"このXML形式はHDT PE 14.28の標準物理設定の検査対象外です。");
+            else summary=T(@"The XML or its physics object references could not be verified.", @"XMLの構造または物理オブジェクトの参照を確認できません。");
+            [lines addObject:summary];
+            list.lines=lines;
+            [list.tableView reloadData];
+        });
+    });
 }
 + (SKListController *)presetsForProfile:(NSString *)pid {
     SKListController *preview = [[SKListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
@@ -4684,7 +4744,7 @@ static BOOL ModInboxArchive(NSURL *url) {
 @property(nonatomic, strong) NSDictionary<NSString *, NSDictionary *> *packages;
 @property(nonatomic, strong) NSDictionary<NSString *, NSString *> *summaries;   /* computed once per reload */
 @property(nonatomic) BOOL pickingGenerated;
-@property(nonatomic) BOOL showsEceSetup;
+@property(nonatomic) BOOL openEceSetupOnAppearance;
 @end
 /* ---- mesh optimization (an app-generated package built from the player's own game files) ---------- */
 /* The player's own BSA archives are read (never changed) and an optimized copy of the meshes is written as a MOD
@@ -5339,25 +5399,81 @@ enum {
 #endif
     HubToolCount
 };
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+static BOOL PackageProvidesEce(NSDictionary *package) {
+    for (NSString *plugin in package[@"plugins"])
+        if ([plugin isKindOfClass:NSString.class] &&
+            ([plugin caseInsensitiveCompare:@"EnhancedCharacterEdit.esp"]==NSOrderedSame ||
+             [plugin caseInsensitiveCompare:@"CharacterMakingExtender.esp"]==NSOrderedSame)) return YES;
+    return NO;
+}
+#endif
 @implementation SKModHub
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.openEceSetupOnAppearance) {
+        self.openEceSetupOnAppearance=NO;
+        [self openEceSetup];
+    }
+}
 - (BOOL)hasEceSetupSource {
     NSDictionary *source=ProfileById(activeProfile), *selected=SelectedProfile();
     if (!(pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) ||
         !source || EceTrialProfile(source) || IsBenchmarkProfile(activeProfile) ||
         (![selected[@"id"] isEqual:activeProfile] && !EceTrialFrom(selected,activeProfile))) return NO;
-    for (NSDictionary *row in source[@"packages"]) {
-        if (![row[@"on"] boolValue]) continue;
-        for (NSString *plugin in self.packages[row[@"id"]][@"plugins"])
-            if ([plugin isKindOfClass:NSString.class] &&
-                ([plugin caseInsensitiveCompare:@"EnhancedCharacterEdit.esp"] == NSOrderedSame ||
-                 [plugin caseInsensitiveCompare:@"CharacterMakingExtender.esp"] == NSOrderedSame)) return YES;
-    }
+    for (NSDictionary *row in source[@"packages"])
+        if ([row[@"on"] boolValue] && PackageProvidesEce(self.packages[row[@"id"]])) return YES;
     return NO;
 }
 - (void)openEceSetup {
-    if (self.presentedViewController || ![self hasEceSetupSource]) return;
+    if (self.presentedViewController) return;
     NSString *source=activeProfile;
+    if (![self hasEceSetupSource]) {
+        NSDictionary *profile=SelectedProfile();
+        NSString *message;
+        NSIndexPath *location=nil;
+        if (!(pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT))
+            message=T(@"This build cannot edit ECE characters. Install an ECE-enabled build.", @"このビルドではECEによる外見編集を使えません。ECE対応版に更新してください。");
+        else if (![profile[@"id"] isEqual:source])
+            message=T(@"Another profile is selected for the next launch. Restart to use it, or select the running profile to set up ECE there.",
+                @"次回起動用に別のプロファイルが選ばれています。再起動して切り替えるか、使用中のプロファイルを選んでからECEを設定してください。");
+        else if (IsBenchmarkProfile(source))
+            message=T(@"Select your gameplay profile and restart to set up ECE.", @"プレイ用のプロファイルを選んで再起動してから、ECEを設定してください。");
+        else if (!EceTrialProfile(profile)) {
+            NSUInteger index=[self.rows indexOfObjectPassingTest:^BOOL(NSDictionary *row, __unused NSUInteger idx, __unused BOOL *stop) {
+                return PackageProvidesEce(self.packages[row[@"id"]]);
+            }];
+            if (index!=NSNotFound) {
+                location=[NSIndexPath indexPathForRow:index inSection:HubMods];
+                message=[NSString stringWithFormat:T(@"Enable “%@” in the MOD list, then tap Set up Enhanced Character Edit again.",
+                    @"MOD一覧で「%@」を有効にして、もう一度「Enhanced Character Editの初期設定」を開いてください。"),self.packages[self.rows[index][@"id"]][@"name"]];
+            } else {
+                location=[NSIndexPath indexPathForRow:0 inSection:HubAdd];
+                message=T(@"Under Add, import Enhanced Character Edit 1.59 for Skyrim LE. Enable its package under MODs, then tap Set up Enhanced Character Edit again.",
+                    @"「追加」からSkyrim LE用のEnhanced Character Edit 1.59を取り込み、「MOD」で有効にして、もう一度「Enhanced Character Editの初期設定」を開いてください。");
+            }
+        } else if (skyrim_mod_ece_shortcut_available())
+            message=T(@"Load your copied save and open the journal with START. Tap Edit appearance. The same button opens the editor during character creation.",
+                @"コピーしたセーブをロードし、STARTでジャーナルを開いて「外見を編集」をタップしてください。キャラクター作成中も同じボタンで編集できます。");
+        else if (skyrim_ece_request_snapshot().quarantined || ece_nose_edit_must_discard())
+            message=EceStatusText(skyrim_ece_request_snapshot());
+        else if (launchWithoutMods)
+            message=T(@"Restart with MODs enabled to use ECE in this profile.", @"このプロファイルでECEを使うには、MODを有効にして再起動してください。");
+        else if (launchPluginListFailed)
+            message=T(@"The startup plugin list could not be verified.", @"起動時のプラグイン一覧を確認できませんでした。");
+        else
+            message=T(@"ECE could not start in this profile. Check that the LE 1.59 package and its plugins are enabled in MOD and Plugin order, then fully restart the app.",
+                @"このプロファイルでECEを起動できませんでした。「MOD」と「プラグインの並び」でLE版1.59のパッケージとプラグインを有効にして、アプリを完全終了してから起動してください。");
+        UIAlertController *info=[UIAlertController alertControllerWithTitle:T(@"Set up Enhanced Character Edit", @"Enhanced Character Editの初期設定")
+            message:message preferredStyle:UIAlertControllerStyleAlert];
+        [info addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            if (location && [self.tableView numberOfRowsInSection:location.section]>location.row)
+                [self.tableView scrollToRowAtIndexPath:location atScrollPosition:UITableViewScrollPositionMiddle animated:YES];
+        }]];
+        [self presentViewController:info animated:YES completion:nil];
+        return;
+    }
     NSDictionary *existing=ExistingEceTrial(source);
     NSString *message=existing ? [NSString stringWithFormat:
         T(@"Use your existing profile “%@” after restart. You can choose a save to copy there.",
@@ -5415,9 +5531,6 @@ enum {
         summaries[p[@"id"]] = [bits componentsJoinedByString:@"\n"];
     }
     self.packages = byId; self.summaries = summaries;
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-    self.showsEceSetup=[self hasEceSetupSource];
-#endif
     /* Available packages are displayed off before the user chooses them. */
     NSDictionary *profile = SelectedProfile();
     for (NSString *pid in byId)
@@ -5451,7 +5564,12 @@ enum {
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s {
     (void)t;
     switch (s) {
-    case HubProfile: return self.showsEceSetup ? 2 : 1;
+    case HubProfile:
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+        return 2;
+#else
+        return 1;
+#endif
     case HubMods: return self.rows.count ? (NSInteger)self.rows.count : 1;
     case HubAdd: return 5;
     case HubTools: return HubToolCount;
@@ -5669,13 +5787,6 @@ enum {
         }
     }
     [self changed:nil];
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
-    BOOL show=[self hasEceSetupSource];
-    if (self.showsEceSetup!=show) {
-        self.showsEceSetup=show;
-        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:HubProfile] withRowAnimation:UITableViewRowAnimationNone];
-    }
-#endif
 }
 - (void)meshChanged { [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:HubMesh] withRowAnimation:UITableViewRowAnimationNone]; }
 - (void)meshMergeToggled:(UISwitch *)toggle {
@@ -6156,6 +6267,15 @@ enum {
     }
 }
 @end
+
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+UIViewController *skyrim_mod_ece_setup_controller(void) {
+    EnsureState();
+    SKModHub *hub=[[SKModHub alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    hub.openEceSetupOnAppearance=YES;
+    return hub;
+}
+#endif
 
 UIViewController *skyrim_mods_hub_controller(void) {
     EnsureState();

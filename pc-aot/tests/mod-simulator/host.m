@@ -6,6 +6,8 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <errno.h>
+#include <stdlib.h>
+#include <string.h>
 #include "benchmark.h"
 #include "mobile_core.h"
 #include "mobile_ui.h"
@@ -26,7 +28,6 @@
 #include "mod_ece_trial.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
-#include <string.h>
 #include <unistd.h>
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
@@ -512,6 +513,15 @@ static UIViewController *sculptEditorFixture(void) {
     NSString *active = skyrim_mods_select_profile(profile.path);
     if (!active) [NSException raise:NSInternalInconsistencyException format:@"Simulator profile selection failed"];
     skyrim_mobile_initialize(active.fileSystemRepresentation);
+#ifdef SKYRIM_IOS_ENB
+    NSArray<NSString *> *gradeArgs = NSProcessInfo.processInfo.arguments;
+    if ([gradeArgs containsObject:@"-StartAtDisplayGrade"]) {
+        const char *grade = getenv("SKYRIM_TRIAL_PRESENT_GRADE");
+        const char *expected = [gradeArgs containsObject:@"-ExpectWarmDisplay"] ? "1" : "0";
+        if (!grade || strcmp(grade, expected))
+            [NSException raise:NSInternalInconsistencyException format:@"Display grade startup selection mismatch"];
+    }
+#endif
     NSString *view = skyrim_mods_prepare_game(game.path, NO);
     if (!view || !skyrim_mobile_prepare_mods(view.fileSystemRepresentation)) {
         [NSException raise:NSInternalInconsistencyException format:@"Simulator MOD startup failed"];
@@ -560,7 +570,7 @@ static UIViewController *sculptEditorFixture(void) {
             headDestination=[destination URLByAppendingPathComponent:@"Authored Head.nif"];
         }
 #endif
-        BOOL journal=eceStage(@"-TestECEJournalShortcut");
+        BOOL journal=eceStage(@"-TestECEJournalShortcut") || eceStage(@"-TestECEJournalSetup");
         if (eceStage(@"-ECETrialFace") || journal) {
             /* Authored observation in place of the game; exercise the actual overlay entry. */
             unsigned menu=journal ? CLASSIC_MENU_JOURNAL : CLASSIC_MENU_CHARGEN;
@@ -571,7 +581,7 @@ static UIViewController *sculptEditorFixture(void) {
             [NSNotificationCenter.defaultCenter removeObserver:pad];
             [root addSubview:pad];
             [pad updateAppearanceEntry];
-            if(journal) {
+            if(eceStage(@"-TestECEJournalShortcut")) {
                 __weak SKOverlay *weakPad=pad;
                 __block unsigned menuState=CLASSIC_MENU_JOURNAL;
                 [NSTimer scheduledTimerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer){
@@ -606,6 +616,7 @@ static UIViewController *sculptEditorFixture(void) {
         NSString *prefix = [arguments containsObject:@"-InspectBundledECE"] ? @"Language /" : nil;
 #ifdef SKYRIM_IOS_ENB
         if ([arguments containsObject:@"-StartAtEnbModSection"]) prefix = @"MOD ";
+        if ([arguments containsObject:@"-StartAtDisplayGrade"]) prefix = @"Graphics ";
 #endif
         if (prefix) {
             UITableView *table = settings.tableView;
@@ -613,7 +624,8 @@ static UIViewController *sculptEditorFixture(void) {
             for (NSInteger section = 0; section < table.numberOfSections; ++section) {
                 if ([[settings tableView:table titleForHeaderInSection:section] hasPrefix:prefix] &&
                     [table numberOfRowsInSection:section] > 0) {
-                    [table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:section]
+                    NSInteger row = [arguments containsObject:@"-StartAtDisplayGrade"] ? [table numberOfRowsInSection:section] - 1 : 0;
+                    [table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:section]
                                  atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
                     break;
                 }

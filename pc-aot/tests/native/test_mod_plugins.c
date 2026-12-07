@@ -156,6 +156,18 @@ static void ordering(void) {
     add("patch.ESP", 1, 0, base);
     n = run(); EXPECT_ORDER(n, "patch.ESP,Child.esp");
 
+    /* A patch waits at successive masters across several picks. Preserve
+     * user order among newly ready plugins, including repeated MAST names. */
+    reset();
+    const char *waits[] = {"Skyrim.esm", "Bundle.esm", "First.ESP", "last.esp", "First.esp", NULL};
+    const char *first[] = {"First.esp", NULL};
+    add("Depends.esp", 1, 0, waits);
+    add("Last.esp", 1, 0, first);
+    add("First.esp", 1, 0, base);
+    add("Unrelated.esp", 1, 0, base);
+    add("Bundle.esm", 1, 1, base);
+    n = run(); EXPECT_ORDER(n, "Bundle.esm,First.esp,Last.esp,Depends.esp,Unrelated.esp");
+
     /* Disabled or absent master blocks the dependent and its dependents. */
     reset();
     add("Master.esm", 0, 1, base);
@@ -420,10 +432,28 @@ static void profile_dlc_inheritance(const char *root) {
     assert(state[0] == SKYRIM_PLUGIN_MISSING_MASTER && problem[0] == 3 && state[2] == SKYRIM_PLUGIN_OFF);
     size_t length = 0;
     char *managed = skyrim_plugin_list_text(entries, order, loaded, &length);
-    assert(managed && !skyrim_plugin_apply_list(profile, managed, length));
+    assert(managed && !skyrim_plugin_publish_order(profile, entries, entry_count, order, loaded, bits));
     assert_bytes(list, managed, length);
+    free(managed);
     assert(!skyrim_plugin_read_profile_dlc(other, &bits) && !bits);
     assert(!skyrim_plugin_read_profile_dlc(profile, &bits) && bits == all_dlc);
+
+    /* Every DLC is switched off; the selected USLEEP-style patch is blocked.
+     * Restoring the original bytes here would silently load all three DLC. */
+    entries[1].enabled = entries[3].enabled = 0;
+    loaded = run();
+    assert(!loaded && state[0] == SKYRIM_PLUGIN_MISSING_MASTER);
+    managed = skyrim_plugin_list_text(entries, order, loaded, &length);
+    assert(managed && !strstr(managed, "Dawnguard.esm"));
+    assert(!skyrim_plugin_publish_order(profile, entries, entry_count, order, loaded, bits));
+    assert_bytes(list, managed, length);
+    /* A data-only MOD profile honors the same choices on its next launch. */
+    entries[0].enabled = 0;
+    assert(!run() && !skyrim_plugin_read_profile_dlc(profile, &bits) && bits == all_dlc);
+    assert(!skyrim_plugin_publish_order(profile, entries, entry_count, order, 0, bits));
+    assert_bytes(list, managed, length);
+    assert(!skyrim_plugin_read_profile_dlc(other, &bits) && !bits);
+    /* Leaving the managed profile still restores the exact original bytes. */
     assert(!skyrim_plugin_apply_list(profile, NULL, 0));
     assert_bytes(list, original, sizeof original - 1);
     free(managed);

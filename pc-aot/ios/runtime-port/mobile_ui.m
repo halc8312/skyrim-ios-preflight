@@ -318,6 +318,10 @@ void skyrim_mobile_initialize(const char *profile) {
     if (![@[@0,@1] containsObject:@(value(@"game_voices",0))]) [settings removeObjectForKey:@"game_voices"];
     if (![@[@-1,@0,@1] containsObject:@(value(@"autosave",-1))]) [settings removeObjectForKey:@"autosave"];
     persist(); startup = [settings copy];
+#ifdef SKYRIM_IOS_ENB
+    // The swapchain reads this once while creating its presentation shaders.
+    setenv("SKYRIM_TRIAL_PRESENT_GRADE", [startup[@"displayGrade"] isEqual:@1] ? "1" : "0", 1);
+#endif
     skyrim_mods_mesh_startup_settings(&startupMeshLevel, &startupMeshMerge);
     logDiagnosticSettings();
     iniCount = 0;
@@ -595,22 +599,18 @@ static int scanModPlugins(BOOL publish, BOOL *skyuiListed) {
         }
         loaded = skyrim_plugin_order(entries, rows.count, order, state, problem);
         if (publish) {
-            if (loaded) {
-                size_t bytes = 0;
-                char *text = skyrim_plugin_list_text(entries, order, loaded, &bytes);
-                published = text && skyrim_plugin_apply_list(profilePath.fileSystemRepresentation, text, bytes) == 0;
-                free(text);
-                if (published && skyuiListed) {
-                    for (size_t i = 0; i < loaded; ++i) {
-                        if (strcasecmp(entries[order[i]].name, "SkyUI.esp") == 0) {
-                            *skyuiListed = YES;
-                            break;
-                        }
+            published = skyrim_plugin_publish_order(profilePath.fileSystemRepresentation, entries, rows.count,
+                                                    order, loaded, inheritedDlc) == 0;
+            if (published && skyuiListed) {
+                for (size_t i = 0; i < loaded; ++i) {
+                    if (strcasecmp(entries[order[i]].name, "SkyUI.esp") == 0) {
+                        *skyuiListed = YES;
+                        break;
                     }
                 }
-            } else {
-                restored = skyrim_plugin_apply_list(profilePath.fileSystemRepresentation, NULL, 0) == 0;
-                published = restored;
+            }
+            if (!loaded) {
+                restored = published;
                 skyrim_mods_no_plugin_loaded();
             }
         }
@@ -807,6 +807,7 @@ static SkyrimTouchMenu touchMenuState(void) { return (SkyrimTouchMenu){0}; }
 @property(nonatomic,weak) UINavigationController *appearanceNavigation;
 @property(nonatomic) uint64_t appearanceReviewGeneration;
 @property(nonatomic) enum SkyrimEceEntry appearanceEntry;
+@property(nonatomic) BOOL appearanceSetup;
 #ifdef SKYRIM_ECE_CAMERA_UI
 @property(nonatomic) SkyrimEceView cameraMenuOwner;
 #endif
@@ -991,6 +992,9 @@ static NSString *choiceLabel(NSDictionary *row, NSNumber *choice) {
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return modPlugins.count || modNotice.kind != SKModNoticeNone ? 2 : 1; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+#ifdef SKYRIM_IOS_ENB
+    if (section == 2) return graphicsRows().count+7;
+#endif
     return section == 0 ? (NSInteger)MAX(self.choices.count, 1) : (NSInteger)modPlugins.count;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
@@ -1322,6 +1326,11 @@ static NSString *unevenCadenceNote(void) {
     if (p.section==2 && p.row > 0 && p.row <= (NSInteger)graphicsRows().count) return graphicsRows()[p.row-1];
     if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+1) return lightweightRow();
     if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+2) return gridsRow();
+#ifdef SKYRIM_IOS_ENB
+    if (p.section==2 && (NSUInteger)p.row == graphicsRows().count+6)
+        return @{@"key":@"displayGrade", @"title":L(@"Display colors", @"画面の色調"), @"default":@0,
+                 @"values":@[@0,@1], @"labels":@[L(@"Original", @"元の色"), L(@"Warm tones", @"暖色")]};
+#endif
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)p {
@@ -1603,6 +1612,8 @@ static int customDimensionText(NSString *text) {
                 [overlay message:L(@"Autosave setting saved. Applies after restart.", @"自動保存の設定を保存しました。次回起動から反映します")];
             if ([row[@"key"] isEqualToString:@"lightweight"])
                 [overlay message:L(@"Lightweight mode saved. Applies after restart.", @"軽量モードを保存しました。次回起動から反映します")];
+            if ([row[@"key"] isEqualToString:@"displayGrade"])
+                [overlay message:L(@"Saved. Applies after restart.", @"保存しました。次回起動から反映します")];
             if ([row[@"key"] isEqualToString:@"grids"])
                 [overlay message:choice.intValue ? L(@"Saved. Applies after restart. Back up your saves first: far-away events may not run, and going back to Off can misplace things in a save made with fewer cells.",
                                                      @"保存しました。次回起動から反映します。先にセーブのバックアップを作ってください。遠くの出来事が動かないことがあり、狭いまま作ったセーブをオフに戻すと物の位置がずれることがあります。")
@@ -1943,7 +1954,27 @@ static int customDimensionText(NSString *text) {
     if (bodyResult<0) [self message:L(@"Could not confirm the change on this character.",@"現在のキャラクターへの反映を確認できませんでした。")];
 #endif
     enum SkyrimEceEntry entry = self.editing || skyrim_benchmark_active() ? SKYRIM_ECE_ENTRY_NONE : skyrim_ece_shortcut_entry();
-    if (entry && !skyrim_mod_ece_shortcut_available()) entry=SKYRIM_ECE_ENTRY_NONE;
+    BOOL setup=NO;
+    if (entry && !skyrim_mod_ece_shortcut_available()) {
+        setup=entry==SKYRIM_ECE_ENTRY_JOURNAL || entry==SKYRIM_ECE_ENTRY_FACE;
+        if (!setup) entry=SKYRIM_ECE_ENTRY_NONE;
+    }
+    if (setup) {
+        self.appearanceReviewGeneration=0;
+        self.appearanceButton.hidden=NO;
+        self.appearanceOptions.hidden=YES;
+        if (self.appearanceSetup && self.appearanceEntry==entry) return;
+        self.appearanceSetup=YES;
+        self.appearanceEntry=entry;
+        self.appearanceOptions.menu=nil;
+        NSString *title=L(@"Set up ECE", @"ECEの設定");
+        self.appearanceButton.accessibilityLabel=title;
+        [self.appearanceButton setTitle:self.appearanceButton.currentImage ? nil : title forState:UIControlStateNormal];
+        [self setNeedsLayout];
+        return;
+    }
+    if (self.appearanceSetup) self.appearanceEntry=SKYRIM_ECE_ENTRY_NONE;
+    self.appearanceSetup=NO;
     self.appearanceButton.hidden = entry==SKYRIM_ECE_ENTRY_NONE;
     if(!entry) self.appearanceOptions.hidden=YES;
     BOOL offerReview=NO;
@@ -2253,13 +2284,20 @@ static int customDimensionText(NSString *text) {
     UIViewController *root=self.window.rootViewController;
     enum SkyrimEceEntry entry=self.appearanceEntry;
     if (!root || root.presentedViewController || entry!=skyrim_ece_shortcut_entry() ||
-        !skyrim_mod_ece_shortcut_available() || self.editing || skyrim_benchmark_active()) return;
+        entry==SKYRIM_ECE_ENTRY_NONE || self.editing || skyrim_benchmark_active()) return;
+    BOOL setup=self.appearanceSetup;
+    if (!setup && !skyrim_mod_ece_shortcut_available()) { [self updateAppearanceEntry]; return; }
     [self clearInput];
-    if (entry==SKYRIM_ECE_ENTRY_FACE) {
+    if (setup || entry==SKYRIM_ECE_ENTRY_FACE) {
         __weak typeof(self) weak = self;
         void (^finish)(void)=^{ [weak closeAppearance]; };
-        (void)skyrim_ece_shortcut_take_editor(skyrim_ece_request_snapshot().scope.profile_generation);
-        UIViewController *editor=skyrim_mod_ece_current_editor(finish) ?: skyrim_mod_ece_presets_controller(finish);
+        UIViewController *editor;
+        if (setup) {
+            editor=skyrim_mod_ece_setup_controller();
+        } else {
+            (void)skyrim_ece_shortcut_take_editor(skyrim_ece_request_snapshot().scope.profile_generation);
+            editor=skyrim_mod_ece_current_editor(finish) ?: skyrim_mod_ece_presets_controller(finish);
+        }
         if (!editor) return;
         UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:editor];
         self.appearanceNavigation=nav;

@@ -176,6 +176,7 @@ def fixtures(directory):
         state = json.loads((directory / "initial-mod-state.json").read_text(encoding="utf-8"))
         pid = "ECED0001-0000-4000-8000-000000000001"
         packages = []
+        plugins = []
         for i, value in enumerate((b"0.25", b"-0.75"), 1):
             mid = f"ECED0002-0000-4000-8000-{i:012d}"
             package = directory / "EceMods" / mid
@@ -187,10 +188,23 @@ def fixtures(directory):
                 plugin = package / "Data/EnhancedCharacterEdit.esp"
                 plugin.write_bytes(plugin_header + plugin_body)
                 metadata.update(plugins=[plugin.name], files=2, bytes=metadata["bytes"] + plugin.stat().st_size)
+                skse = package / "Data/SKSE/Plugins"
+                skse.mkdir(parents=True)
+                # Only the filename is used by the feature inventory. No executable is loaded.
+                (skse / "hdtPhysicsExtensions.dll").write_bytes(b"fixture")
+                xml = (b'<hkpackfile classversion="9" contentsversion="hk_2013.1.0-r1" toplevelobject="#s">'
+                       b'<hksection name="__data__"><hkobject name="#s" class="hkpPhysicsSystem">'
+                       b'<hkparam name="rigidBodies" numelements="1">#body</hkparam>'
+                       b'<hkparam name="constraints" numelements="0"/></hkobject>'
+                       b'<hkobject name="#body" class="hkpRigidBody"/></hksection></hkpackfile>')
+                (skse / "hdtPhysicsExtensionsDefaultBBP.xml").write_bytes(xml)
+                metadata["files"] += 2
+                metadata["bytes"] += len(xml) + len(b"fixture")
+                plugins.append({"name": plugin.name, "on": True})
             (package / "package.json").write_text(json.dumps(metadata), encoding="utf-8")
             packages.append({"id": mid, "on": True})
         state["profiles"].append({"id": pid, "name": "ECE Test", "dir": f"Profiles/{pid}",
-                                  "packages": packages, "plugins": []})
+                                  "packages": packages, "plugins": plugins})
         state["next"] = pid
         (directory / "ece-mod-state.json").write_text(json.dumps(state), encoding="utf-8")
 
@@ -301,7 +315,7 @@ def project(work, sdl_prefix, archive_prefix):
         app_sources.append("mod_hook_catalog.c")
     classic_enabled = os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1"
     if classic_enabled:
-        app_sources.extend(("mod_requirements.c", "mod_features.c", "mod_ece_slot.c", "mod_ece_profile.c", "mod_ece_save_slot.c",
+        app_sources.extend(("mod_requirements.c", "mod_features.c", "mod_hdt_xml.c", "mod_ece_slot.c", "mod_ece_profile.c", "mod_ece_save_slot.c",
                             "mod_ece_editor.m", "mod_ece_preview.m"))
         app_sources.extend(ECE_SOURCE / name for name in ("ece_stock_part_preview.c", "ece_tri_file.c", "ece_slot_vertices.c", "ece_sculpt.c"))
     # UIKit-only capability. The app uses the real menu request and
@@ -370,10 +384,11 @@ def project(work, sdl_prefix, archive_prefix):
                                *([str(opaque),
                                   str(ROOT/"experiments"/"classic-loading-menu"),
                                   str(ROOT/"experiments"/"fuz-voice")] if ece_enabled else [])],
-        "SYSTEM_HEADER_SEARCH_PATHS":[str(ROOT/"vendor/bcdec"),str(ROOT/"vendor/stb")],
+        "SYSTEM_HEADER_SEARCH_PATHS":[str(ROOT/"vendor/bcdec"),str(ROOT/"vendor/stb"),
+                                      *(["$(SDKROOT)/usr/include/libxml2"] if classic_enabled else [])],
         "GCC_PREPROCESSOR_DEFINITIONS":["$(inherited)", "SKYRIM_HAVE_LIBARCHIVE=1", "SKYRIM_IOS_TOUCH_MENU_FIXTURE=1",
                                         *classic_defines, *dll_defines, *enb_defines],
-        "OTHER_LDFLAGS":["$(inherited)",*map(str,static_libs),"-lz","-liconv",
+        "OTHER_LDFLAGS":["$(inherited)",*map(str,static_libs),"-lz","-liconv",*(["-lxml2"] if classic_enabled else []),
                          *[arg for name in frameworks for arg in ("-framework", name)]]})
     test_configs = configs(TEST, {
         "PRODUCT_NAME":TEST, "PRODUCT_BUNDLE_IDENTIFIER":APP_ID+".uitests", "GENERATE_INFOPLIST_FILE":"YES",

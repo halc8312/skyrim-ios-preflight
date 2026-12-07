@@ -36,7 +36,7 @@ ctest --test-dir /path/to/new-build --output-on-failure
 
 For a direct comparison with the original compiled DXVK library, set `GRADE_BUILD_STAGED_HOST=OFF` and supply `GRADE_DXVK_LIBRARY=/path/to/libdxvk_d3d9.so`. The source tests use `GRADE_GLSLANG` and `GRADE_SPIRV_DIS` when those tools live outside PATH. The generator accepts `--glslang` and `--spirv-val`.
 
-To use a private iOS test target, prepare the shader directory from its DXVK source stage, include `staged_host.cmake` after creating the existing `dxvk_d3d9` target, then call `skyrim_trial_present_grade(dxvk_d3d9 "${_dxvk}" "/path/to/new-shaders")`. This replaces one source in that target. The iPhone dependency build normally consumes prebuilt shader headers. The staged host selects the new headers when `SKYRIM_TRIAL_PRESENT_GRADE=1` is present at swapchain blitter creation. Unset, `0`, or other values use the original checked-in SPIR-V. A change requires recreating the blitter, for example by relaunching the test app. [iPhoneOS dependency target](../../ios/dependencies/CMakeLists.txt).
+The iPhone dependency target stages the generated headers, verifies them, and replaces the presenter source in `dxvk_d3d9` when `SKYRIM_IOS_ENB=ON`. The normal app starts with the original color. Under Settings → Graphics → Display colors, select Warm tones and fully relaunch the app. The startup setting selects the matching shader when the swapchain blitter is created. [iPhoneOS dependency target](../../ios/dependencies/CMakeLists.txt).
 
 The offline Apple shader check uses the project's fixed SPIRV-Cross and Apple's Metal developer tools. On Windows or in WSL, keep the result on a filesystem visible to the Windows executables.
 

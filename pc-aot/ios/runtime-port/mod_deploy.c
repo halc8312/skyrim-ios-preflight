@@ -657,15 +657,6 @@ typedef struct {
     char *err; size_t err_cap;
     Exclude exclude;
 } Deploy;
-static int index_fn(void *ctx, const char *relative, const char *name, int is_dir, const struct stat *st) {
-    (void)name; (void)st;
-    Deploy *d = ctx;
-    Slot *s = map_find(&d->map, relative, 1);
-    if (!s) return ENOMEM;
-    if (s->actual && strcmp(s->actual, relative)) return EEXIST;
-    if (!s->actual) { s->actual = strdup(relative); s->owner = -1; s->dir = (unsigned char)is_dir; }
-    return s->actual ? 0 : ENOMEM;
-}
 static int protected_original(const Slot *s) {
     const char *dot = strrchr(s->key, '.');
     if (!dot) return 0;
@@ -723,14 +714,30 @@ static int overlay_fn(void *ctx, const char *relative, const char *name, int is_
     if (e) snprintf(d->err, d->err_cap, "cannot place %s (%d)", relative, e);
     return e;
 }
+typedef struct { const char *source, *destination; Map *index; } CloneTree;
 static int clone_tree_fn(void *ctx, const char *relative, const char *name, int is_dir, const struct stat *st) {
     (void)name; (void)st;
-    const char *const *roots = ctx;
+    CloneTree *tree = ctx;
     char src[8192], dst[8192];
-    snprintf(src, sizeof src, "%s/%s", roots[0], relative);
-    snprintf(dst, sizeof dst, "%s/%s", roots[1], relative);
-    if (is_dir) return mkdir(dst, 0755) ? errno : 0;
-    return clone_regular(src, dst, 1);
+    snprintf(src, sizeof src, "%s/%s", tree->source, relative);
+    snprintf(dst, sizeof dst, "%s/%s", tree->destination, relative);
+    if (is_dir) {
+        if (mkdir(dst, 0755)) return errno;
+    } else {
+        int e = clone_regular(src, dst, 1);
+        if (e) return e;
+    }
+    if (strncasecmp(relative, "Data/", 5)) return 0;
+
+    /* Index the name we just created, preserving original casing for overlays. */
+    const char *data_path = relative + 5;
+    Slot *s = map_find(tree->index, data_path, 1);
+    if (!s) return ENOMEM;
+    if (s->actual) return EEXIST;
+    s->actual = strdup(data_path);
+    s->owner = -1;
+    s->dir = (unsigned char)is_dir;
+    return s->actual ? 0 : ENOMEM;
 }
 #define CONFLICT_KEY_PREFIX "# SkyrimIOS deployment "
 
@@ -785,30 +792,28 @@ int skyrim_deploy_build(const char *game_dir, const char *const *package_roots, 
     }
     if (e) { snprintf(err, err_cap, "cannot clear previous build (%d)", e); return e; }
     if (mkdir(building, 0755)) { e = errno; snprintf(err, err_cap, "cannot create view (%d)", e); return e; }
-    {
-        const char *roots[2] = {game_dir, building};
-        char rel[4096] = "";
-        e = walk(game_dir, rel, 0, sizeof rel, 0, clone_tree_fn, (void *)roots);
-        if (e) { snprintf(err, err_cap, "cannot copy the game folder (%d)", e); skyrim_remove_tree(building); return e; }
-    }
-    if (skyrim_plugin_lookup_child_path(building, "Data", data, sizeof data) < 0) {
-        e = errno;
-        skyrim_remove_tree(building);
-        snprintf(err, err_cap, "cannot locate Data folder (%d)", e);
-        return e;
-    }
-    if (mkdir(data, 0755) && errno != EEXIST) { e = errno; skyrim_remove_tree(building); return e; }
     Deploy d = {0};
     d.data_dir = data; d.err = err; d.err_cap = err_cap;
-    if (conflicts_path) {
+    CloneTree tree = {game_dir, building, &d.map};
+    char rel[4096] = "";
+    e = walk(game_dir, rel, 0, sizeof rel, 0, clone_tree_fn, &tree);
+    if (e) snprintf(err, err_cap, "cannot copy the game folder (%d)", e);
+    else {
+        int found = skyrim_plugin_lookup_child_path(building, "Data", data, sizeof data);
+        struct stat st;
+        if (found < 0) e = errno;
+        else if (!found) e = mkdir(data, 0755) ? errno : 0;
+        else if (lstat(data, &st)) e = errno;
+        else if (!S_ISDIR(st.st_mode)) e = ENOTDIR;
+        if (e) snprintf(err, err_cap, "cannot locate Data folder (%d)", e);
+    }
+    if (!e && conflicts_path) {
         snprintf(pending_conflicts, sizeof pending_conflicts, "%s.conflicts.XXXXXX", view_dir);
         int fd = mkstemp(pending_conflicts);
         if (fd < 0) e = errno;
         else if (!(d.conflicts = fdopen(fd, "w"))) { e = errno; close(fd); }
         else if (fprintf(d.conflicts, CONFLICT_KEY_PREFIX "%s\n", key ? key : "") < 0) e = EIO;
     }
-    char rel[4096] = "";
-    if (!e) e = walk(data, rel, 0, sizeof rel, 0, index_fn, &d);
     for (size_t i = 0; !e && i < count; ++i) {
         d.package = package_roots[i]; d.owner = (int)i;
         e = exclude_load(package_roots[i], &d.exclude);

@@ -146,6 +146,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install bison make cmake
+          if [[ "$SKYRIM_IOS_ENB" == 1 ]]; then brew install glslang spirv-tools; fi
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
       - name: Build the standard iPhone app
@@ -166,9 +167,11 @@ jobs:
           runs=(local/title-host/run-*)
           test "${#runs[@]}" -eq 1
           xcrun ar -t "${runs[0]}/build/libskyrim_ios_runtime.a" > "$RUNNER_TEMP/enb-host-objects.txt"
-          for unit in enb_exec enb_runtime enb_shader_compile; do
+          for unit in enb_exec enb_image enb_runtime enb_shader_compile; do
             grep -Fxq "$unit.cpp.o" "$RUNNER_TEMP/enb-host-objects.txt"
           done
+          xcrun ar -t "${runs[0]}/build/dependencies/libdxvk_d3d9.a" > "$RUNNER_TEMP/display-grade-objects.txt"
+          grep -Fxq 'grade_host_blitter.cpp.o' "$RUNNER_TEMP/display-grade-objects.txt"
           python3 - "${runs[0]}/artifacts/result.json" <<'PY'
           import json
           from pathlib import Path
@@ -288,7 +291,7 @@ jobs:
     if: ${{ inputs.mod_screens || inputs.native_menu_screens || inputs.ece_screens || inputs.ece_sdk }}
     runs-on: macos-26
     # Allow for the full screen test's 55 minutes plus boot, compilation and export.
-    timeout-minutes: ${{ inputs.mod_screens && 70 || 45 }}
+    timeout-minutes: ${{ inputs.mod_screens && 70 || (inputs.ece_screens && inputs.enb_preset_trial && inputs.title_host_link_only) && 65 || 45 }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       SKYRIM_IOS_CLASSIC_SKSE: '1'
@@ -375,5 +378,19 @@ jobs:
         with:
           name: classic-mod-simulator-evidence
           path: ${{ runner.temp }}/mod-simulator/evidence
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Check display color selection and preset imports
+        if: ${{ inputs.ece_screens && inputs.enb_preset_trial && inputs.title_host_link_only }}
+        working-directory: pc-aot
+        run: |
+          bash scripts/check-mod-simulator.sh "$RUNNER_TEMP/enb-simulator" "$RUNNER_TEMP/skyrim-sdl-headers" \
+            "$RUNNER_TEMP/skyrim-mod-dependencies/mod-archive/iphonesimulator/prefix" enb-preset
+      - name: Save display settings evidence
+        if: ${{ always() && inputs.ece_screens && inputs.enb_preset_trial && inputs.title_host_link_only }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: display-color-simulator-evidence
+          path: ${{ runner.temp }}/enb-simulator/evidence
           if-no-files-found: warn
           retention-days: 1

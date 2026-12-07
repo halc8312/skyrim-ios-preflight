@@ -23,7 +23,7 @@ set(SKYRIM_IOS_BINDING_INCLUDE_DIR "${SKYRIM_IOS_ROOT}/ios/private-abi" CACHE PA
 set(SKYRIM_IOS_BINDING_SOURCES "" CACHE STRING "Public dynamic guest-binding source files")
 option(SKYRIM_IOS_BUILD_APP "Link the public iOS application shell" OFF)
 option(SKYRIM_IOS_CLASSIC_SKSE "Include the opt-in Classic Papyrus and SkyUI support" OFF)
-option(SKYRIM_IOS_ENB "Compile the ENB prototype and inspect presets in diagnostic launches" OFF)
+option(SKYRIM_IOS_ENB "Build ENB preset inspection, the effect executor, and the opt-in warm display grade" OFF)
 if(SKYRIM_IOS_ENB AND NOT SKYRIM_IOS_CLASSIC_SKSE)
     message(FATAL_ERROR "ENB preset diagnostics require Classic support")
 endif()
@@ -153,7 +153,7 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
     set(skse_vm_source "${SKYRIM_IOS_ROOT}/experiments/skse-plugin-vm")
     set(ece_sources "${SKYRIM_IOS_ROOT}/experiments/classic-racemenu-apply")
     target_sources(skyrim_ios_runtime PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/mod_requirements.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_features.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mod_requirements.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_features.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_hdt_xml.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_slot.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_profile.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_save_slot.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_editor.m" "${CMAKE_CURRENT_SOURCE_DIR}/mod_ece_preview.m"
@@ -161,11 +161,14 @@ if(SKYRIM_IOS_CLASSIC_SKSE)
         "${CMAKE_CURRENT_SOURCE_DIR}/enb_ini.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_fx.c" "${CMAKE_CURRENT_SOURCE_DIR}/enb_preset.c" "${CMAKE_CURRENT_SOURCE_DIR}/mod_fuz.c"
         "${skse_vm_source}/classic_pex.c")
     target_include_directories(skyrim_ios_runtime PRIVATE "${skse_vm_source}" "${ece_sources}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/mod_hdt_xml.c" APPEND PROPERTY COMPILE_OPTIONS -iwithsysroot /usr/include/libxml2)
+    target_link_libraries(skyrim_ios_runtime PUBLIC xml2)
     set_property(SOURCE "${ece_sources}/ece_stock_part_preview.c" APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
     target_compile_definitions(skyrim_ios_runtime PRIVATE SKYRIM_IOS_CLASSIC_SKSE=1 SKYDREAM_SKSE=1)
     if(SKYRIM_IOS_ENB)
         set(enb_sources
             "${CMAKE_CURRENT_SOURCE_DIR}/enb_exec.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/enb_image.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/enb_runtime.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/enb_shader_compile.cpp")
         target_sources(skyrim_ios_runtime PRIVATE ${enb_sources})

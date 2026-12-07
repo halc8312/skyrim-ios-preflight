@@ -58,10 +58,10 @@ int skyrim_plugin_parse_header(const unsigned char *bytes, size_t length,
     if (flags & TES4_COMPRESSED) return SKYRIM_PLUGIN_HEADER_COMPRESSED;
     out->flags = flags;
     out->version = le16(bytes + 20);
-    /* Collect masters into one buffer; at most the data size in bytes. */
-    size_t data = total - TES4_HEADER_BYTES, used = 0;
-    char *names = malloc(data ? data : 1);
-    if (!names) return SKYRIM_PLUGIN_HEADER_NO_MEMORY;
+    /* Retain only the names; large ONAM records in DLC and patches need
+     * no allocation beyond the caller's input buffer. */
+    size_t used = 0, capacity = 0;
+    char *names = NULL;
     const unsigned char *p = bytes + TES4_HEADER_BYTES, *end = bytes + total;
     uint32_t pending = 0; int has_pending = 0;
     unsigned count = 0;
@@ -83,6 +83,13 @@ int skyrim_plugin_parse_header(const unsigned char *bytes, size_t length,
             const unsigned char *nul = size ? memchr(p, 0, size) : NULL;
             size_t n = nul ? (size_t)(nul - p) : 0;
             if (!nul || !n || n >= SKYRIM_PLUGIN_NAME_MAX) { status = SKYRIM_PLUGIN_HEADER_BAD_MASTER; break; }
+            if (used + n + 1 > capacity) {
+                capacity = capacity ? capacity * 2 : 64;
+                if (capacity < used + n + 1) capacity = used + n + 1;
+                char *grown = realloc(names, capacity);
+                if (!grown) { status = SKYRIM_PLUGIN_HEADER_NO_MEMORY; break; }
+                names = grown;
+            }
             memcpy(names + used, p, n + 1);
             used += n + 1;
             ++count;
@@ -137,23 +144,59 @@ static int is_master(const SkyrimPluginEntry *e) { return e->header && (e->heade
  * first case-insensitive match is the only candidate. */
 static long find_entry(const SkyrimPluginEntry *entries, size_t count, const char *name) {
     for (size_t i = 0; i < count; ++i)
-        if (!strcasecmp(entries[i].name, name)) return (long)i;
+        if (entries[i].name && !strcasecmp(entries[i].name, name)) return (long)i;
     return -1;
+}
+
+typedef struct {
+    size_t first_master;     /* offset into the resolved master indices */
+    unsigned next_master;    /* masters before this are already placed */
+    unsigned char placed;
+} PluginOrderWork;
+
+/* Resolve each header's names once. The packed strings can be traversed in
+ * one pass; repeatedly indexing them also repeatedly scans their prefixes. */
+static size_t *resolve_masters(const SkyrimPluginEntry *entries, size_t count, const SkyrimPluginState *state,
+                               PluginOrderWork *work) {
+    size_t total = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (state[i] != SKYRIM_PLUGIN_LOAD) continue;
+        unsigned masters = entries[i].header->master_count;
+        if (masters > SIZE_MAX / sizeof(size_t) - total) return NULL;
+        work[i].first_master = total;
+        total += masters;
+    }
+    size_t *indices = malloc((total ? total : 1) * sizeof *indices);
+    if (!indices) return NULL;
+    for (size_t i = 0; i < count; ++i) {
+        if (state[i] != SKYRIM_PLUGIN_LOAD) continue;
+        const SkyrimPluginHeader *header = entries[i].header;
+        const char *name = header->masters;
+        for (unsigned m = 0; m < header->master_count; ++m) {
+            size_t index = SIZE_MAX; /* Skyrim.esm and Update.esm are always loaded. */
+            if (!skyrim_plugin_is_base(name)) {
+                long match = find_entry(entries, count, name);
+                index = match < 0 ? count : (size_t)match;
+            }
+            indices[work[i].first_master + m] = index;
+            name += strlen(name) + 1;
+        }
+    }
+    return indices;
 }
 
 /* Mark entries whose masters are not loadable; repeat until stable. */
 static void propagate(const SkyrimPluginEntry *entries, size_t count,
-                      SkyrimPluginState *state, int *problem) {
+                      const PluginOrderWork *work, const size_t *masters, SkyrimPluginState *state, int *problem) {
     for (int changed = 1; changed;) {
         changed = 0;
         for (size_t i = 0; i < count; ++i) {
             if (state[i] != SKYRIM_PLUGIN_LOAD) continue;
             const SkyrimPluginHeader *h = entries[i].header;
             for (unsigned m = 0; m < h->master_count; ++m) {
-                const char *master = skyrim_plugin_master(h, m);
-                if (skyrim_plugin_is_base(master)) continue;
-                long j = find_entry(entries, count, master);
-                if (j < 0 || (size_t)j == i || state[j] != SKYRIM_PLUGIN_LOAD) {
+                size_t j = masters[work[i].first_master + m];
+                if (j == SIZE_MAX) continue;
+                if (j == count || j == i || state[j] != SKYRIM_PLUGIN_LOAD) {
                     state[i] = SKYRIM_PLUGIN_MISSING_MASTER; problem[i] = (int)m; changed = 1; break;
                 }
                 if (is_master(&entries[i]) && !is_master(&entries[j])) {
@@ -166,7 +209,7 @@ static void propagate(const SkyrimPluginEntry *entries, size_t count,
 
 size_t skyrim_plugin_order(const SkyrimPluginEntry *entries, size_t count,
                            size_t *order_out, SkyrimPluginState *state, int *problem) {
-    if (!entries || !state || !problem || !order_out) return 0;
+    if (!count || !entries || !state || !problem || !order_out) return 0;
     for (size_t i = 0; i < count; ++i) {
         problem[i] = -1;
         const SkyrimPluginEntry *e = &entries[i];
@@ -174,50 +217,50 @@ size_t skyrim_plugin_order(const SkyrimPluginEntry *entries, size_t count,
         else if (!skyrim_plugin_name_valid(e->name) || skyrim_plugin_is_base(e->name)) state[i] = SKYRIM_PLUGIN_BAD_NAME;
         else if (e->header_status != SKYRIM_PLUGIN_HEADER_OK || !e->header) state[i] = SKYRIM_PLUGIN_UNREADABLE;
         else state[i] = SKYRIM_PLUGIN_LOAD;
-        if (state[i] != SKYRIM_PLUGIN_BAD_NAME)
+        if (e->name && state[i] != SKYRIM_PLUGIN_BAD_NAME)
             for (size_t j = 0; j < i; ++j)
-                if (!strcasecmp(entries[j].name, e->name)) {
+                if (entries[j].name && !strcasecmp(entries[j].name, e->name)) {
                     if (e->enabled) state[i] = SKYRIM_PLUGIN_DUPLICATE;
                     if (entries[j].enabled) state[j] = SKYRIM_PLUGIN_DUPLICATE;
                 }
     }
-    propagate(entries, count, state, problem);
-
-    unsigned char *placed = calloc(count ? count : 1, 1);
-    if (!placed) {
+    PluginOrderWork *work = calloc(count, sizeof *work);
+    size_t *masters = work ? resolve_masters(entries, count, state, work) : NULL;
+    if (!masters) {
+        free(work);
         for (size_t i = 0; i < count; ++i) if (state[i] == SKYRIM_PLUGIN_LOAD) state[i] = SKYRIM_PLUGIN_LIMIT;
         return 0;
     }
+    propagate(entries, count, work, masters, state, problem);
     size_t loaded = 0;
     for (int group = 1; group >= 0; --group) {     /* masters, then plugins */
         for (;;) {
             long pick = -1;
             int remaining = 0;
             for (size_t i = 0; i < count && pick < 0; ++i) {
-                if (state[i] != SKYRIM_PLUGIN_LOAD || placed[i] || is_master(&entries[i]) != group) continue;
+                if (state[i] != SKYRIM_PLUGIN_LOAD || work[i].placed || is_master(&entries[i]) != group) continue;
                 remaining = 1;
                 const SkyrimPluginHeader *h = entries[i].header;
-                int ready = 1;
-                for (unsigned m = 0; m < h->master_count && ready; ++m) {
-                    const char *master = skyrim_plugin_master(h, m);
-                    if (skyrim_plugin_is_base(master)) continue;
-                    long j = find_entry(entries, count, master);
-                    ready = j >= 0 && placed[j];
+                while (work[i].next_master < h->master_count) {
+                    size_t j = masters[work[i].first_master + work[i].next_master];
+                    if (j != SIZE_MAX && !work[j].placed) break;
+                    ++work[i].next_master;
                 }
-                if (ready) pick = (long)i;
+                if (work[i].next_master == h->master_count) pick = (long)i;
             }
-            if (pick >= 0) { placed[pick] = 1; order_out[loaded++] = (size_t)pick; continue; }
+            if (pick >= 0) { work[pick].placed = 1; order_out[loaded++] = (size_t)pick; continue; }
             if (!remaining) break;
             /* Nothing in this group can be placed: the rest form or follow a
              * cycle. Block them, then re-check everything that needs them. */
             for (size_t i = 0; i < count; ++i)
-                if (state[i] == SKYRIM_PLUGIN_LOAD && !placed[i] && is_master(&entries[i]) == group)
+                if (state[i] == SKYRIM_PLUGIN_LOAD && !work[i].placed && is_master(&entries[i]) == group)
                     state[i] = SKYRIM_PLUGIN_CYCLE;
-            propagate(entries, count, state, problem);
+            propagate(entries, count, work, masters, state, problem);
             break;
         }
     }
-    free(placed);
+    free(masters);
+    free(work);
     /* propagate() after a cycle can only block unplaced entries of the plugin
      * group, which is processed after the masters, so placed entries remain
      * loadable. Apply the engine slot limit in final order: a dependent
@@ -253,6 +296,23 @@ char *skyrim_plugin_list_text(const SkyrimPluginEntry *entries,
 
 int skyrim_plugin_list_is_managed(const char *bytes, size_t length) {
     return bytes && length >= sizeof k_managed - 1 && !memcmp(bytes, k_managed, sizeof k_managed - 1);
+}
+
+int skyrim_plugin_publish_order(const char *profile, const SkyrimPluginEntry *entries, size_t count,
+                                const size_t *order, size_t loaded, unsigned inherited_dlc) {
+    if (loaded > count || (count && !entries) || (loaded && !order)) return EINVAL;
+    if (!loaded) {
+        unsigned excluded = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (!entries[i].enabled) excluded |= skyrim_plugin_dlc_bit(entries[i].name);
+        if (!(excluded & inherited_dlc)) return skyrim_plugin_apply_list(profile, NULL, 0);
+    }
+    size_t bytes = 0;
+    char *text = skyrim_plugin_list_text(entries, order, loaded, &bytes);
+    if (!text) return ENOMEM;
+    int error = skyrim_plugin_apply_list(profile, text, bytes);
+    free(text);
+    return error;
 }
 
 static int child_path(const char *directory, const char *name, char *out, size_t capacity, int strict) {

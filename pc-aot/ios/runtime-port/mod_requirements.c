@@ -1,16 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include "mod_requirements.h"
+#include "mod_hdt_xml.h"
 #include "mod_analyze.h"
 #include "mod_plugins.h"
 #include "classic_pex.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 enum { PATH_MAX_BYTES = 4096, PEX_LIMIT = 8 << 20 };
 
@@ -33,10 +36,12 @@ static int resolve(const char *root, const char *relative, char *out, size_t cap
         memcpy(part, relative, n);
         part[n] = 0;
         char next[PATH_MAX_BYTES];
-        int found = skyrim_plugin_child_path(current, part, next, sizeof next);
+        int found = skyrim_plugin_lookup_child_path(current, part, next, sizeof next);
         if (found < 0) return -1;
         if (!found) return 0;
-        if (lstat(next, &st)) return errno == ENOENT ? 0 : -1;
+        /* An entry disappearing after a successful scan is not evidence
+         * that the lower-priority package supplies this requirement. */
+        if (lstat(next, &st)) return -1;
         relative += n;
         const int last = !*relative;
         if (S_ISLNK(st.st_mode) || (last ? !S_ISREG(st.st_mode) : !S_ISDIR(st.st_mode))) return -1;
@@ -58,15 +63,40 @@ static int winner(const char *const *roots, size_t count, const char *relative, 
 }
 
 static unsigned char *read_file(const char *path, size_t limit, size_t *size) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    unsigned char *bytes = malloc(limit + 1);
-    size_t got = bytes ? fread(bytes, 1, limit + 1, f) : 0;
-    int bad = !bytes || ferror(f) || got > limit;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uintmax_t)st.st_size > limit) {
+        close(fd);
+        return NULL;
+    }
+    FILE *f = fdopen(fd, "rb");
+    if (!f) { close(fd); return NULL; }
+    size_t length = (size_t)st.st_size;
+    unsigned char *bytes = malloc(length ? length : 1);
+    int bad = !bytes || fread(bytes, 1, length, f) != length || fgetc(f) != EOF || ferror(f);
     fclose(f);
     if (bad) { free(bytes); return NULL; }
-    *size = got;
+    *size = length;
     return bytes;
+}
+
+int skyrim_hdt_default_xml_read(const char *const *roots, size_t count, size_t *provider,
+                                unsigned char **bytes, size_t *size) {
+    if ((!roots && count) || !provider || !bytes || !size) return -1;
+    *provider = SIZE_MAX;
+    *bytes = NULL;
+    *size = 0;
+    for (size_t i = count; i-- > 0;) {
+        char path[PATH_MAX_BYTES];
+        int found = resolve(roots[i], "SKSE/Plugins/hdtPhysicsExtensionsDefaultBBP.xml", path, sizeof path);
+        if (!found) continue;
+        if (found < 0) return -1;
+        *provider = i;
+        *bytes = read_file(path, SKYRIM_HDT_XML_LIMIT, size);
+        return *bytes ? 1 : -1;
+    }
+    return 0;
 }
 
 static SkyrimSkyUIRequirement check_skse_script(const char *path) {
@@ -78,12 +108,14 @@ static SkyrimSkyUIRequirement check_skse_script(const char *path) {
     if (natives) {
         SksePexInventory inventory = {.natives = natives, .native_capacity = SKSE_PEX_MAX_ROWS};
         if (skse_pex_inspect(bytes, size, &inventory) == SKSE_PEX_OK) {
-            for (size_t i = 0; i < inventory.native_count; ++i)
-                if (natives[i].global && skse_pex_text_equal(natives[i].script, "skse") &&
-                    skse_pex_text_equal(natives[i].name, "getversionrelease")) {
+            for (size_t i = 0; i < inventory.native_count; ++i) {
+                const SksePexNative *fn = &natives[i];
+                if (fn->global && !fn->state.length && !fn->count && skse_pex_text_equal(fn->result, "int") &&
+                    skse_pex_text_equal(fn->script, "skse") && skse_pex_text_equal(fn->name, "getversionrelease")) {
                     result = SKYRIM_SKYUI_REQ_OK;
                     break;
                 }
+            }
         }
     }
     free(natives);

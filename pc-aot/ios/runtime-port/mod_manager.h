@@ -73,6 +73,7 @@ BOOL skyrim_mods_start_dll_trial(BOOL settingsPublished);
 void skyrim_mods_frame(uint64_t frames);
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 BOOL skyrim_mod_ece_shortcut_available(void);
+UIViewController *skyrim_mod_ece_setup_controller(void);
 UIViewController *skyrim_mod_ece_current_editor(void (^returnToCharacterMenu)(void));
 UIViewController *skyrim_mod_ece_presets_controller(void (^returnToCharacterMenu)(void));
 #endif

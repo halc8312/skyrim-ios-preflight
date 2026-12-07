@@ -102,6 +102,11 @@ int skyrim_plugin_list_is_managed(const char *bytes, size_t length);
 /* Apply a generated list before guest startup. A NULL list restores the
  * profile's previous exact bytes (or absence) if this app managed it. */
 int skyrim_plugin_apply_list(const char *profile, const char *list, size_t length);
+/* Publish the resolved order for an active MOD profile. An empty order
+ * restores the unmanaged list unless that list would reactivate a DLC
+ * explicitly switched off for this run. */
+int skyrim_plugin_publish_order(const char *profile, const SkyrimPluginEntry *entries, size_t count,
+                                const size_t *order, size_t loaded, unsigned inherited_dlc);
 
 /* Resolve a child case-insensitively. If no match can be read, construct the
  * requested path for callers that may need to create it. */

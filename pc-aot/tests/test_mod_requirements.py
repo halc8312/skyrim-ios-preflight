@@ -12,16 +12,16 @@ ROOT = Path(__file__).resolve().parents[1]
 PORT = ROOT / "ios/runtime-port"
 VM = ROOT / "experiments/skse-plugin-vm"
 sys.path.insert(0, str(VM))
-from test_classic_pex import STRINGS, script  # noqa: E402
+from test_classic_pex import STRINGS, function, script  # noqa: E402
 
 OK, NO_SKYUI, BAD_ARCHIVE, NO_SCRIPT, BAD_SCRIPT, UNREADABLE = range(6)
 
 
-def skse_pex(release=True):
+def skse_pex(release=True, *, args=(), result=8, flags=3, state=0):
     names = list(STRINGS)
     names[1] = "SKSE"
     names[3] = "GetVersionRelease" if release else "Other"
-    return script(strings=tuple(names))
+    return script(strings=tuple(names), function_body=function(3, result, args, flags=flags), state=state)
 
 
 def bsa(version=104):
@@ -39,6 +39,8 @@ class RequirementTests(unittest.TestCase):
         cls.addClassCleanup(build.cleanup)
         cls.binary = Path(build.name) / "requirements"
         flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", PORT, "-I", VM]
+        if sys.platform == "linux":
+            flags += ["-DTEST_READDIR_FAILURE", "-Wl,--wrap=readdir"]
         if os.environ.get("SKYRIM_TEST_SANITIZERS") == "1":
             flags += ["-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
         subprocess.run([cc, *flags, ROOT / "tests/native/test_mod_requirements.c", PORT / "mod_requirements.c",
@@ -91,6 +93,23 @@ class RequirementTests(unittest.TestCase):
         broken = self.root("broken", {"Scripts/SKSE.pex": b"bad"})
         self.assertEqual(self.check(skyui, broken, good)[0], OK)
         self.assertEqual(self.check(skyui, good, broken)[0], BAD_SCRIPT)
+
+    def test_skse_release_query_requires_the_callable_classic_signature(self):
+        skyui = self.root("skyui", self.skyui())
+        scripts = self.root("scripts", {"Scripts/SKSE.pex": skse_pex()})
+        for changes in ({"args": ((5, 4),)}, {"result": 4}, {"flags": 2}, {"state": 11}):
+            with self.subTest(changes=changes):
+                (scripts / "Scripts/SKSE.pex").write_bytes(skse_pex(**changes))
+                self.assertEqual(self.check(skyui, scripts)[0], BAD_SCRIPT)
+                self.assertEqual(self.check("--xpmse", scripts)[5], 0)
+
+    def test_owner_classic_skse_script(self):
+        path = os.environ.get("SKYRIM_TEST_CLASSIC_SKSE_PEX")
+        if not path:
+            self.skipTest("Set SKYRIM_TEST_CLASSIC_SKSE_PEX to the owner's Classic 1.7.3 SKSE.pex")
+        check = self.root("profile", self.skyui(**{"Scripts/SKSE.pex": Path(path).read_bytes()}))
+        self.assertEqual(self.check(check)[0], OK)
+        self.assertEqual(self.check("--xpmse", check)[5], 1)
 
     def test_archive_must_be_classic(self):
         for number, content in enumerate((bsa(105), bsa(103), b"BSA", b"XXXX" + bytes(12))):
@@ -165,6 +184,24 @@ class RequirementTests(unittest.TestCase):
     def test_missing_roots_do_not_fail(self):
         skyui = self.root("skyui", self.skyui())
         self.assertEqual(self.check(skyui, str(self.top / "nope"))[0], NO_SCRIPT)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires linker-wrapped readdir")
+    def test_partial_scan_cannot_be_used_to_select_a_requirement(self):
+        lower = self.root("lower", self.skyui(**{
+            "Scripts/SKSE.pex": skse_pex(),
+            "Meshes/animationdatasinglefile.txt": b"authored animation list",
+        }))
+        upper = self.root("upper", {"Scripts/UI.pex": b"sample", "Meshes/unrelated.txt": b"sample"})
+        self.assertEqual(self.check(lower, upper)[0], OK)
+        self.assertEqual(self.check("--xpmse", lower, upper)[3], 1)
+        self.assertEqual(self.check("--fail-scan", upper / "Scripts", lower, upper)[0], UNREADABLE)
+        report = self.check("--fail-scan", upper / "Meshes", "--xpmse", lower, upper)
+        self.assertEqual(report[3], 0)
+        self.assertEqual(report[-1], 5)
+        # Even a match already returned by readdir may still have a case alias
+        # in the unread portion. Do not report the script as verified.
+        (upper / "Scripts/SKSE.pex").write_bytes(skse_pex())
+        self.assertEqual(self.check("--fail-scan", upper / "Scripts", lower, upper)[0], UNREADABLE)
 
 
 if __name__ == "__main__":

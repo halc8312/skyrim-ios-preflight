@@ -303,6 +303,26 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert([[NSData dataWithContentsOfFile:list] isEqualToData:original]);
     launchWithoutMods = NO;
 
+    // An active data-only package can explicitly disable a baseline DLC.
+    // The empty/vanilla setup and safe mode keep its unmanaged list.
+    NSString *dawnguard = [game stringByAppendingPathComponent:@"Data/Dawnguard.esm"];
+    assert([fm copyItemAtPath:[game stringByAppendingPathComponent:@"Data/sKyUI.EsP"] toPath:dawnguard error:NULL]);
+    NSData *dlcList = [@"# original\r\nDawnguard.esm\r\n" dataUsingEncoding:NSUTF8StringEncoding];
+    assert([dlcList writeToFile:list options:0 error:NULL]);
+    launchPlugins = @[@{@"name":@"DAWNGUARD.esm", @"on":@NO}];
+    assert(!skyrim_mods_manages_plugins());
+    launchHasPackages = YES;
+    assert(skyrim_mods_manages_plugins());
+    start(game, 0);
+    assert([[NSString stringWithContentsOfFile:list encoding:NSUTF8StringEncoding error:NULL]
+            hasSuffix:@"\r\nSkyrim.esm\r\nUpdate.esm\r\n"]);
+    launchWithoutMods = YES;
+    start(game, 0);
+    assert([[NSData dataWithContentsOfFile:list] isEqual:dlcList]);
+    launchHasPackages = launchWithoutMods = NO;
+    launchPlugins = @[@{@"name":@"SkyUI.esp", @"on":@YES}];
+    assert([fm removeItemAtPath:dawnguard error:NULL]);
+
     // A previous list or a failed write must never activate the trial.
     assert([fm removeItemAtPath:list error:NULL]);
     assert([fm createDirectoryAtPath:list withIntermediateDirectories:NO attributes:nil error:NULL]);

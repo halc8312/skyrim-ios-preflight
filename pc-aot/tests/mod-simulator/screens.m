@@ -484,6 +484,21 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self findRow:@"00 AuthoredEnb"];
     [self findRow:@"01 AuthoredEnbFolder"];
     [self capture:@"enb-preset-restart"];
+    [self.app terminate];
+    self.app.launchArguments = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US", @"-StartAtDisplayGrade"];
+    [self.app launch];
+    XCUIElement *grade = [self findRow:@"Display colors"];
+    XCTAssertTrue(grade.staticTexts[@"Original"].exists);
+    [grade tap];
+    [self.app.buttons[@"Warm tones"] tap];
+    [self.app terminate];
+    self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-ExpectWarmDisplay"];
+    [self.app launch];
+    grade = [self findRow:@"Display colors"];
+    XCTAssertTrue(grade.staticTexts[@"Warm tones"].exists);
+    [self capture:@"warm-display-after-restart"];
+    [grade tap];
+    [self.app.buttons[@"Original"] tap];
 }
 #endif
 
@@ -528,6 +543,16 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 - (void)checkBundledECEInArabic:(BOOL)arabic {
     NSString *features = arabic ? @"ميزات التعديلات" : @"MODの機能";
     [[self findRow:features] tap];
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+    XCUIElement *physics = self.app.cells[@"mod-hdt-physics-xml"];
+    XCTAssertTrue([physics waitForExistenceWithTimeout:8]);
+    [physics tap];
+    NSString *summary = arabic ? @"الأجسام الصلبة: 1 · القيود: 0" : @"剛体：1 · 拘束：0";
+    NSString *source = arabic ? @"مصدر الإعدادات: Face 1" : @"設定ファイルの提供元：Face 1";
+    XCTAssertTrue([self.app.staticTexts[summary] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(self.app.staticTexts[source].exists);
+    [self goBackFrom:@"HDT Physics Extensions"];
+#endif
     XCUIElement *ece = self.app.cells[@"mod-ece-preview"];
     XCTAssertTrue([ece waitForExistenceWithTimeout:8]);
     [ece tap];
@@ -693,6 +718,38 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         XCTAssertEqual([XCTWaiter waitForExpectations:@[delivered] timeout:6],XCTWaiterResultCompleted);
     }
 }
+- (void)checkJournalSetup:(NSArray<NSString *> *)base {
+    [self.app terminate];
+    self.app.launchArguments=[base arrayByAddingObjectsFromArray:@[@"-ECETrialSource",@"-TestECEJournalSetup"]];
+    [self.app launch];
+    XCUIElement *entry=self.app.buttons[@"ece-game-entry"];
+    XCTAssertTrue([entry waitForExistenceWithTimeout:8] && canHit(entry));
+    XCTAssertEqualObjects(entry.label,@"ECEの設定");
+    XCTAssertFalse(self.app.buttons[@"ece-appearance-options"].exists);
+    [entry tap];
+    NSString *setup=@"Enhanced Character Editの初期設定", *pick=@"ECEで使うセーブを選択";
+    XCTAssertTrue([self.app.alerts[setup] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(self.app.alerts[setup].buttons[pick].exists);
+    [self chooseECEAlert:setup action:@"キャンセル"];
+    [self setMod:@"Face 1" enabled:NO];
+    [[self findRow:setup] tap];
+    XCTAssertTrue([self.app.alerts[setup] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(self.app.alerts[setup].staticTexts[@"MOD一覧で「Face 1」を有効にして、もう一度「Enhanced Character Editの初期設定」を開いてください。"].exists);
+    XCTAssertFalse(self.app.alerts[setup].buttons[pick].exists);
+    [self chooseECEAlert:setup action:@"OK"];
+    [self setMod:@"Face 1" enabled:YES];
+    [[self findRow:@"ECE Test"] tap];
+    [[self findRow:@"標準"] tap];
+    [self goBackFrom:@"プロファイル"];
+    [[self findRow:setup] tap];
+    XCTAssertTrue([self.app.alerts[setup] waitForExistenceWithTimeout:8]);
+    XCTAssertTrue(self.app.alerts[setup].staticTexts[@"次回起動用に別のプロファイルが選ばれています。再起動して切り替えるか、使用中のプロファイルを選んでからECEを設定してください。"].exists);
+    XCTAssertFalse(self.app.alerts[setup].buttons[pick].exists);
+    [self chooseECEAlert:setup action:@"OK"];
+    [[self findRow:@"標準"] tap];
+    [[self findRow:@"ECE Test"] tap];
+    [self goBackFrom:@"プロファイル"];
+}
 - (void)checkJournalEditConfirmation:(NSArray<NSString *> *)base {
     [self.app terminate];
     self.app.launchArguments=[base arrayByAddingObjectsFromArray:@[@"-ECETrialCopy",@"-TestECEJournalShortcut"]];
@@ -840,6 +897,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     NSArray<NSString *> *base = self.app.launchArguments;
     NSString *jaSlot = @"スロット1 · 鼻の高さ -0.250000";
     NSString *jaCreate = @"ECE試験用プロファイルを作成";
+    [self checkJournalSetup:base];
     [self reopenECE:base stage:@"-ECETrialSource" arabic:NO];
     XCTAssertTrue([self.app.staticTexts[jaSlot] waitForExistenceWithTimeout:8]);
     [[self findRow:jaSlot] tap]; /* The ordinary profile opens the preset details. */

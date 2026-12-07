@@ -73,6 +73,31 @@ string(REGEX REPLACE "\\)$" "" _sources "${_sources}")
 separate_arguments(_sources UNIX_COMMAND "${_sources}")
 list(TRANSFORM _sources PREPEND "${_dxvk}/")
 add_library(dxvk_d3d9 STATIC ${_sources})
+if(SKYRIM_IOS_ENB)
+  set(_grade_src "${_root}/experiments/d3d9-present-grade")
+  find_program(_glslang NAMES glslangValidator glslang REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+  find_program(_spirv_val NAMES spirv-val REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+  set(_grade_dir "${CMAKE_CURRENT_BINARY_DIR}/present-grade")
+  # The generator publishes the complete directory by rename. Hash inputs so
+  # both CMake configure passes can reuse it and edits get a fresh directory.
+  set(_grade_inputs "${_grade_src}/prepare.py" "${_grade_src}/warm_grade.glsl"
+                    "${_dxvk}/src/dxvk/dxvk_swapchain_blitter.cpp" "${_glslang}" "${_spirv_val}")
+  set(_grade_hashes "")
+  foreach(_input IN LISTS _grade_inputs)
+    file(SHA256 "${_input}" _hash)
+    string(APPEND _grade_hashes "${_hash}")
+  endforeach()
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_grade_inputs})
+  string(SHA256 _grade_key "${_grade_hashes}")
+  set(_grade_dir "${_grade_dir}/${_grade_key}")
+  if(NOT EXISTS "${_grade_dir}")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${_grade_src}/prepare.py"
+      --dxvk "${_dxvk}" --output "${_grade_dir}" --glslang "${_glslang}" --spirv-val "${_spirv_val}"
+      COMMAND_ERROR_IS_FATAL ANY)
+  endif()
+  include("${_grade_src}/staged_host.cmake")
+  skyrim_trial_present_grade(dxvk_d3d9 "${_dxvk}" "${_grade_dir}")
+endif()
 target_sources(dxvk_d3d9 PRIVATE "${CMAKE_CURRENT_LIST_DIR}/pipeline_cache.cpp")
 target_include_directories(dxvk_d3d9 PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 # Both modes retain shader/serialization/toolchain and runtime OS/GPU checks.

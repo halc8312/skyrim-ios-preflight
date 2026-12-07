@@ -103,7 +103,7 @@ elif sys.argv[4] == "ece-presets":
         required.update({"ece-parameters-japanese", "ece-parameters-arabic",
                          "ece-edited-numbered-copy", "ece-preset-from-save"})
 elif sys.argv[4] == "enb-preset":
-    required = {"enb-preset-archive", "enb-preset-folder", "enb-preset-restart"}
+    required = {"enb-preset-archive", "enb-preset-folder", "enb-preset-restart", "warm-display-after-restart"}
 elif os.environ.get("SKYRIM_IOS_SKSE_DLL_PROBE") == "1":
     required.add("installed-dll-diagnosis")
 if sys.argv[4] == "screens" and os.environ.get("SKYRIM_IOS_CLASSIC_SKSE") == "1":

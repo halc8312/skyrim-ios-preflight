@@ -919,6 +919,40 @@ class ModArchiveTests(unittest.TestCase):
                 for name in ("one.nif", "two.nif"):
                     self.assertEqual((view / "Data/meshes" / name).read_text(), name)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "directory fault injection uses GNU ld --wrap")
+    def test_original_asset_index_is_built_during_the_clone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, mod, view, report = (root / path for path in ("game", "mod", "view", "conflicts.tsv"))
+            original = game / "dAtA/Meshes/Body.NIF"
+            replacement = mod / "meshes/body.nif"
+            for path, contents in ((original, b"original"), (replacement, b"replacement")):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(contents)
+            # A second directory walk of the just-cloned meshes would fail here.
+            env = dict(os.environ, TEST_DEPLOY_DIR_PATH=str(root / "view.building/dAtA/Meshes"),
+                       TEST_DEPLOY_DIR_OPERATION="close")
+            out = self.run_driver("deploy", game, view, report, "profile", mod, env=env)
+            self.assertIn("deploy 0  matches 1", out)
+            self.assertEqual((view / "dAtA/Meshes/Body.NIF").read_bytes(), b"replacement")
+            self.assertIn("Meshes/Body.NIF\t-1\t0", report.read_text().splitlines())
+            self.assertEqual(original.read_bytes(), b"original")
+
+    def test_non_directory_data_root_preserves_previous_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, view, report = (root / path for path in ("game", "view", "conflicts.tsv"))
+            game.mkdir()
+            # A game with no Data gets an empty Data folder for the profile's packages.
+            self.assertIn("deploy 0  matches 1", self.run_driver("deploy", game, view, report, "old"))
+            self.assertTrue((view / "Data").is_dir())
+            previous_report = report.read_bytes()
+            (game / "DATA").write_bytes(b"not a directory")
+            out = self.run_driver("deploy", game, view, report, "new")
+            self.assertIn(f"deploy {errno.ENOTDIR} ", out)
+            self.assertEqual(self.run_driver("matches", view, report, "old").strip(), "matches 1")
+            self.assertEqual(report.read_bytes(), previous_report)
+
     def test_deploy_overlay_priority_protection_and_reuse(self):
         game = self.dir / "game"; (game / "Data/Textures").mkdir(parents=True)
         (game / "Data/Skyrim.esm").write_bytes(b"orig-esm")
