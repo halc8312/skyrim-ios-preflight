@@ -139,6 +139,9 @@ jobs:
           if [[ "$SKYRIM_IOS_SKSE_DLL_PROBE" == 1 ]]; then
             defs+=(-DSKYRIM_IOS_SKSE_DLL_PROBE=1 -I../../experiments/skse-plugin-vm)
           fi
+          if [[ "$SKYRIM_IOS_ENB" == 1 ]]; then
+            defs+=(-DSKYRIM_IOS_ENB=1)
+          fi
           # PapyrusUtil requires MOD hooks and their Skydream CPU headers.
           # build-title-host.sh checks that configuration once those headers are available.
           xcrun --sdk iphoneos clang -isysroot "$sdk" -target arm64-apple-ios18.0 -fobjc-arc -fmodules \

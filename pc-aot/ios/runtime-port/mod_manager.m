@@ -3997,7 +3997,7 @@ static NSString *PapyrusCallStatusText(SkyrimPapyrusCallStatus status) {
 #ifdef SKYRIM_IOS_ENB
 static UIBarButtonItem *EnbColorButton(NSString *packageId, NSString *profileId) {
     NSString *root = [PackageDir(packageId) stringByAppendingPathComponent:@"EnbPreset"];
-    UIDeferredMenuElement *choices = [UIDeferredMenuElement uncachedElementWithProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+    UIDeferredMenuElement *choices = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSMutableArray<NSString *> *files = [NSMutableArray array];
             NSDirectoryEnumerator *walk = [NSFileManager.defaultManager enumeratorAtPath:root];
