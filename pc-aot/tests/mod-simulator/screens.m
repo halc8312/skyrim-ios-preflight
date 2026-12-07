@@ -460,13 +460,15 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     NSString *clean = @"No known format issue found in the files checked.";
     NSPredicate *before = [NSPredicate predicateWithFormat:@"label CONTAINS %@", outdated];
     NSPredicate *after = [NSPredicate predicateWithFormat:@"label CONTAINS %@", clean];
+    NSPredicate *skseWarning = [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"SKSE"];
+    NSPredicate *scriptWarning = [NSPredicate predicateWithFormat:@"label CONTAINS %@", @"scripts contain SKSE references"];
     XCUIElement *old = [self findRow:@"Earlier file check"];
     XCTAssertTrue([old.staticTexts matchingPredicate:before].firstMatch.exists);
-    XCTAssertFalse([old.staticTexts matchingPredicate:[NSPredicate predicateWithFormat:@"label CONTAINS %@", @"SKSE"]].firstMatch.exists);
+    XCTAssertFalse([old.staticTexts matchingPredicate:skseWarning].firstMatch.exists);
     [self openModDetails:@"Earlier file check"];
     XCTAssertTrue([self.app.staticTexts[clean] waitForExistenceWithTimeout:10]);
     XCTAssertFalse(self.app.navigationBars[@"Earlier file check"].buttons[@"Check DLLs"].exists);
-    XCTAssertFalse([self.app.staticTexts matchingPredicate:[NSPredicate predicateWithFormat:@"label CONTAINS %@", @"scripts contain SKSE references"]].firstMatch.exists);
+    XCTAssertFalse([self.app.staticTexts matchingPredicate:scriptWarning].firstMatch.exists);
     [self goBackFrom:@"Earlier file check"];
     old = [self findRow:@"Earlier file check"];
     XCTAssertTrue([old.staticTexts matchingPredicate:after].firstMatch.exists);
