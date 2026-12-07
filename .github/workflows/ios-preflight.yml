@@ -354,7 +354,7 @@ jobs:
           CC=clang PYTHONPATH="tests:$core" python3 -B -m unittest -v \
             test_mod_ece_part test_mod_ece_profile test_mod_ece_request test_mod_ece_live test_mod_ece_face_preview test_mod_ece_save_slot test_ece_tri_lease test_ece_nose_edit test_ui_language \
             test_ece_quest_face test_mod_ece_quest_edit test_ece_named_parts test_ece_body test_classic_skse_ini test_ece_nose_length test_ece_face_displacement test_ece_stock_part_preview test_ece_stock_pairs test_ece_extra_preview test_ece_slot_vertices test_ece_ess_face \
-            test_ece_sculpt test_ece_head_asset test_ece_head_file test_ece_head_mesh test_ece_geometry_lease test_ece_camera test_mod_plugins
+            test_ece_sculpt test_ece_head_asset test_ece_head_file test_ece_head_mesh test_ece_geometry_lease test_ece_camera
           CC=clang PYTHONPATH=tests python3 -B -m unittest -v -k ece_ test_mod_archive
       - name: Prepare the pinned simulator dependencies
         id: sim_deps

@@ -40,11 +40,13 @@ class ModPluginTests(unittest.TestCase):
         pieces = ['''#import <Foundation/Foundation.h>
 #include <assert.h>
 #include <math.h>
+#include <string.h>
 #include "mod_plugins.h"
 #import "ui_language.h"
 @class UITableView;
 static NSMutableDictionary *settings;
-''', function("static NSString *L("), notice, function("static NSDictionary *modRequirementSnapshot("),
+''', function("static NSString *L("), notice, function("static NSDictionary *modRequirementFiles("),
+            function("static NSDictionary *modRequirementSnapshot("),
             function("static NSString *modStateText("),
             "@interface HeaderProbe : NSObject @end\n@implementation HeaderProbe", header, "@end",
             r'''int main(void) { @autoreleasepool {
@@ -57,7 +59,7 @@ static NSMutableDictionary *settings;
         NSDictionary *files = @{@"hearthfires.esm":@{@"state":@(SKYRIM_PLUGIN_OFF)},
                                 @"dragonborn.esm":@{@"state":@(SKYRIM_PLUGIN_MISSING_MASTER)},
                                 @"patch.esp":@{@"state":@(SKYRIM_PLUGIN_LOAD), @"master":@NO}};
-        NSDictionary *reasons = modRequirementSnapshot(&header, files);
+        NSDictionary *reasons = modRequirementSnapshot(&header, files, -1);
         assert([reasons[@"missing"] isEqual:@[@"Dawnguard.esm"]]);
         assert([reasons[@"off"] isEqual:@[@"HearthFires.esm"]]);
         assert([reasons[@"blocked"] isEqual:@[@"Dragonborn.esm"]]);
@@ -66,14 +68,35 @@ static NSMutableDictionary *settings;
         NSDictionary *blocked = @{@"state":@(SKYRIM_PLUGIN_MISSING_MASTER), @"requirements":reasons};
         SkyrimPluginHeader noDlc = {.master_count=6, .masters=names};
         NSArray *allDlc = @[@"Dawnguard.esm", @"HearthFires.esm", @"Dragonborn.esm"];
-        assert([modRequirementSnapshot(&noDlc, @{})[@"missing"] isEqual:allDlc]);
+        assert([modRequirementSnapshot(&noDlc, @{}, -1)[@"missing"] isEqual:allDlc]);
+        NSArray *rows = @[@{@"name":@"HearthFires.esm", @"state":@(SKYRIM_PLUGIN_OFF)},
+                          @{@"name":@"HEARTHFIRES.ESM", @"state":@(SKYRIM_PLUGIN_DUPLICATE)},
+                          @{@"name":@"\u212Ait.esp", @"state":@(SKYRIM_PLUGIN_BAD_NAME)}];
+        NSSet *skipped = [NSSet setWithArray:@[@"dawnguard.esm", @"hearthfires.esm"]];
+        NSDictionary *lookup = modRequirementFiles(rows, skipped);
+        NSDictionary *partial = modRequirementSnapshot(&noDlc, lookup, -1);
+        assert([partial[@"blocked"] isEqual:@[@"Dawnguard.esm"]]);
+        assert([partial[@"off"] isEqual:@[@"HearthFires.esm"]]);
+        assert([partial[@"missing"] isEqual:@[@"Dragonborn.esm"]] && !lookup[@"kit.esp"]);
+        char pluginRef[] = "P.esp", missingRef[] = "Missing.esm";
+        SkyrimPluginHeader a = {.master_count=1, .masters=pluginRef, .flags=1};
+        SkyrimPluginHeader p = {.master_count=1, .masters=missingRef};
+        SkyrimPluginEntry entries[] = {{"A.esm", 1, SKYRIM_PLUGIN_HEADER_OK, &a},
+                                       {"P.esp", 1, SKYRIM_PLUGIN_HEADER_OK, &p}};
+        SkyrimPluginState state[2];
+        int problem[2];
+        size_t order[2];
+        assert(skyrim_plugin_order(entries, 2, order, state, problem) == 0);
+        assert(state[0] == SKYRIM_PLUGIN_MASTER_AFTER && state[1] == SKYRIM_PLUGIN_MISSING_MASTER);
+        NSDictionary *chain = @{@"p.esp":@{@"state":@(state[1]), @"master":@NO}};
+        assert([modRequirementSnapshot(&a, chain, problem[0])[@"wrongType"] isEqual:@[@"P.esp"]]);
         char many[] = "1.esm\0" "2.esm\0" "3.esm\0" "4.esm\0" "5.esm\0" "6.esm\0"
                       "7.esm\0" "8.esm\0" "8.ESM\0" "9.esm\0";
         SkyrimPluginHeader large = {.master_count=9, .masters=many};
-        NSDictionary *eight = modRequirementSnapshot(&large, @{});
+        NSDictionary *eight = modRequirementSnapshot(&large, @{}, -1);
         assert([eight[@"missing"] count] == 8 && ![eight[@"more"] boolValue]);
         ++large.master_count;
-        assert([modRequirementSnapshot(&large, @{})[@"more"] boolValue]);
+        assert([modRequirementSnapshot(&large, @{}, -1)[@"more"] boolValue]);
         assert(modNoticeText() == nil);
         modNotice = (SKModNotice){SKModNoticeBlocked, 3};
         for (NSNumber *selection in @[@0, @1, @0]) {

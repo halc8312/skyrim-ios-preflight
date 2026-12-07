@@ -513,8 +513,25 @@ static int readPluginHeader(NSString *path, SkyrimPluginHeader *header) {
 /* Keep the dependency snapshot independent of the UI language and of edits
  * made after launch. A TES4 MAST field is a byte string, not necessarily
  * UTF-8, and cannot be boxed into an Objective-C collection unconditionally. */
+static NSDictionary *modRequirementFiles(NSArray *rows, NSSet<NSString *> *unavailable) {
+    NSMutableDictionary *files = [NSMutableDictionary dictionaryWithCapacity:rows.count];
+    for (NSDictionary *row in rows) {
+        NSString *name = row[@"name"];
+        if (!skyrim_plugin_name_valid(name.UTF8String)) continue;
+        NSString *key = name.lowercaseString;
+        /* The load order resolver uses the first same-name entry. */
+        if (!files[key]) files[key] = row;
+    }
+    /* Present but unreadable entries only fill names absent from the resolver. */
+    for (NSString *key in unavailable) {
+        if (!files[key]) files[key] = @{@"state":@(SKYRIM_PLUGIN_UNREADABLE)};
+    }
+    return files;
+}
+
 static NSDictionary *modRequirementSnapshot(const SkyrimPluginHeader *header,
-                                           NSDictionary<NSString *, NSDictionary *> *files) {
+                                           NSDictionary<NSString *, NSDictionary *> *files,
+                                           int wrongTypeAt) {
     NSMutableArray *missing = [NSMutableArray array], *off = [NSMutableArray array];
     NSMutableArray *blocked = [NSMutableArray array], *wrongType = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -529,7 +546,10 @@ static NSDictionary *modRequirementSnapshot(const SkyrimPluginHeader *header,
         NSDictionary *file = files[key];
         SkyrimPluginState state = [file[@"state"] intValue];
         NSMutableArray *group = nil;
-        if (!file) group = missing;
+        /* A master initially rejected for depending on an ESP keeps that
+         * reason even when the ESP subsequently fails its own requirements. */
+        if ((int)i == wrongTypeAt) group = wrongType;
+        else if (!file) group = missing;
         else if (state == SKYRIM_PLUGIN_OFF) group = off;
         else if (state != SKYRIM_PLUGIN_LOAD) group = blocked;
         else if ((header->flags & 1) && ![file[@"master"] boolValue]) group = wrongType;
@@ -571,11 +591,17 @@ static int scanModPlugins(BOOL publish, BOOL *skyuiListed) {
         return 1;
     }
     NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableSet<NSString *> *unavailable = nil;
     for (NSString *name in files) {
         NSString *ext = name.pathExtension.lowercaseString;
         if (!([ext isEqualToString:@"esp"] || [ext isEqualToString:@"esm"]) || skyrim_plugin_is_base(name.UTF8String)) continue;
         NSDictionary *attributes = [fm attributesOfItemAtPath:[data stringByAppendingPathComponent:name] error:NULL];
-        if ([attributes[NSFileType] isEqual:NSFileTypeRegular]) [names addObject:name];
+        if ([attributes[NSFileType] isEqual:NSFileTypeRegular]) {
+            [names addObject:name];
+        } else if (skyrim_plugin_name_valid(name.UTF8String)) {
+            if (!unavailable) unavailable = [NSMutableSet set];
+            [unavailable addObject:name.lowercaseString];
+        }
     }
     const size_t count = names.count;
     SkyrimPluginHeader *headers = calloc(count ? count : 1, sizeof *headers);
@@ -661,14 +687,12 @@ static int scanModPlugins(BOOL publish, BOOL *skyuiListed) {
             if (entries[r].enabled && state[r] != SKYRIM_PLUGIN_LOAD) ++blocked;
         }
         if (hasUnmetRequirements) {
-            NSMutableDictionary *filesByName = [NSMutableDictionary dictionaryWithCapacity:snapshot.count];
-            for (NSDictionary *row in snapshot) {
-                NSString *key = [row[@"name"] lowercaseString];
-                filesByName[key] = filesByName[key] ? @{@"state":@(SKYRIM_PLUGIN_DUPLICATE)} : row;
-            }
+            NSDictionary *filesByName = modRequirementFiles(snapshot, unavailable);
             for (NSUInteger r = 0; r < rows.count; ++r) {
-                if (state[r] == SKYRIM_PLUGIN_MISSING_MASTER || state[r] == SKYRIM_PLUGIN_MASTER_AFTER)
-                    snapshot[r][@"requirements"] = modRequirementSnapshot(entries[r].header, filesByName);
+                if (state[r] == SKYRIM_PLUGIN_MISSING_MASTER || state[r] == SKYRIM_PLUGIN_MASTER_AFTER) {
+                    int wrongTypeAt = state[r] == SKYRIM_PLUGIN_MASTER_AFTER ? problem[r] : -1;
+                    snapshot[r][@"requirements"] = modRequirementSnapshot(entries[r].header, filesByName, wrongTypeAt);
+                }
             }
         }
         modPlugins = snapshot;
