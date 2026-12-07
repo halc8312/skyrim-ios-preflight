@@ -718,6 +718,19 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
         XCTAssertEqual([XCTWaiter waitForExpectations:@[delivered] timeout:6],XCTWaiterResultCompleted);
     }
 }
+- (void)openECEHubSetup:(NSString *)title {
+    XCUIElement *alert = self.app.alerts[title];
+    for (NSUInteger attempt = 0; attempt < 2; ++attempt) {
+        XCUIElement *row = [self findRow:title];
+        XCTAssertEqualObjects(row.identifier, @"mod-ece-setup");
+        // Use a point in the visible row's content. An initial tap during
+        // scroll deceleration can stop the table without selecting the row.
+        [[row coordinateWithNormalizedOffset:CGVectorMake(.25, .5)] tap];
+        if ([alert waitForExistenceWithTimeout:4]) return;
+        if (!canHit(self.app.navigationBars[@"MOD"]) || self.app.alerts.count) break;
+    }
+    XCTFail(@"Could not open the ECE setup alert from the MOD hub. %@", self.app.debugDescription);
+}
 - (void)checkJournalSetup:(NSArray<NSString *> *)base {
     [self.app terminate];
     self.app.launchArguments=[base arrayByAddingObjectsFromArray:@[@"-ECETrialSource",@"-TestECEJournalSetup"]];
@@ -732,8 +745,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTAssertTrue(self.app.alerts[setup].buttons[pick].exists);
     [self chooseECEAlert:setup action:@"キャンセル"];
     [self setMod:@"Face 1" enabled:NO];
-    [[self findRow:setup] tap];
-    XCTAssertTrue([self.app.alerts[setup] waitForExistenceWithTimeout:8]);
+    [self openECEHubSetup:setup];
     XCTAssertTrue(self.app.alerts[setup].staticTexts[@"MOD一覧で「Face 1」を有効にして、もう一度「Enhanced Character Editの初期設定」を開いてください。"].exists);
     XCTAssertFalse(self.app.alerts[setup].buttons[pick].exists);
     [self chooseECEAlert:setup action:@"OK"];
@@ -741,8 +753,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [[self findRow:@"ECE Test"] tap];
     [[self findRow:@"標準"] tap];
     [self goBackFrom:@"プロファイル"];
-    [[self findRow:setup] tap];
-    XCTAssertTrue([self.app.alerts[setup] waitForExistenceWithTimeout:8]);
+    [self openECEHubSetup:setup];
     XCTAssertTrue(self.app.alerts[setup].staticTexts[@"次回起動用に別のプロファイルが選ばれています。再起動して切り替えるか、使用中のプロファイルを選んでからECEを設定してください。"].exists);
     XCTAssertFalse(self.app.alerts[setup].buttons[pick].exists);
     [self chooseECEAlert:setup action:@"OK"];
@@ -923,8 +934,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"Enhanced Character Edit"];
     [self goBackFrom:@"MODの機能"];
     NSString *setup=@"Enhanced Character Editの初期設定", *pick=@"ECEで使うセーブを選択";
-    [[self findRow:setup] tap];
-    XCTAssertTrue([self.app.alerts[setup] waitForExistenceWithTimeout:8]);
+    [self openECEHubSetup:setup];
     [self capture:@"ece-trial-create-japanese"];
     [self chooseECEAlert:setup action:pick];
     [[self findRow:@"Authored Face"] tap];
@@ -933,7 +943,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     [self goBackFrom:@"セーブのコピー先"];
     [self goBackFrom:pick];
     XCTAssertTrue([self findRow:@"ECE"].exists);
-    [[self findRow:setup] tap];
+    [self openECEHubSetup:setup];
     XCTAssertTrue(self.app.alerts[setup].staticTexts[@"再起動すると、作成済みの「ECE」に切り替わります。そこで使うセーブを選んでコピーできます。"].exists);
     [self chooseECEAlert:setup action:pick];
     [self goBackFrom:pick]; /* verify-ece requires exactly one trial and just the chosen save */
