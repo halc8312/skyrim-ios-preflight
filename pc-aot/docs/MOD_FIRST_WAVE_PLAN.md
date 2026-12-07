@@ -11,7 +11,7 @@
 | P3　PapyrusUtil・Wearable Lanterns・追加セーブ | JsonUtil 34件、StorageUtil 58件、PapyrusUtil 7件の型付き関数を扱う。操作イベントと対応する追加セーブをプロファイルに結び付ける。 | ランタンの点灯、長押し、MCM、セーブ後の再起動を同じキャラクターで確認する。任意のNPC・Formや残るPapyrusUtil関数は個別に動作を照合する。 |
 | P4　RaceMenu・ECE・NiOverride | RaceMenuは単独ファイル、ZIP、フォルダからプリセットを選べる。通常プロファイルでは鼻の高さ、ECE試験プロファイルではノルド男女の標準顔18項目を反映できる。男女それぞれの原版の頭部とゲームの保存処理を照合した。ECEは現在の顔の編集とプリセット編集に対応し、通常版のジャーナルから初期設定に進める。NiOverrideは提供元・版・重複を表示する。 | RaceMenuの独自変形、18項目の他種族への対応、NiOverride固有の変形には追加実装が必要。手動保存・再ロード後の外見を実機で確認する。 |
 | P5　骨格・体型・PC生成済みデータ・USLEEP | XPMS・XPMSE・RRF、CBBE・UNP、FNIS・BodySlideの生成済みデータはプロファイルの優先順に配置する。依存チェック、別プロファイルの混入防止、元ファイルの保全をPCで確認。 | 体型・アニメーションの見た目を実機で確認する。所有端末に公式DLCが揃っていないため、USLEEPの実プレイは未確認。 |
-| P6　髪・カメラ・ロード・HDT | Precache Killer、Safety Loadの限定経路、High Heelsのプレイヤー三人称補正を扱う。HDT Physics Extensions 14.28の標準XMLで剛体8個・拘束4個を確認した。 | Enhanced Cameraの一人称全体、HDTの揺れ物シミュレーション、High Heelsの他の対象には追加実装が必要。髪の切替、ロード、装備・解除は実機で確認する。 |
+| P6　髪・カメラ・ロード・HDT | Precache Killer、Safety Loadの限定経路、High Heelsのプレイヤー三人称補正を扱う。HDT PEの標準設定が要求する骨8個・拘束4個は、ECE同梱XPMSEの男女の骨格で全て照合できた。 | Enhanced Cameraの一人称全体、HDTの揺れ物シミュレーション、High Heelsの他の対象には追加実装が必要。髪の切替、ロード、装備・解除は実機で確認する。 |
 
 ECEの詳細は[項目P4-3](#p4-3-ece-159)と[開発状況](STATUS.md)を参照。
 
