@@ -68,6 +68,9 @@ typedef struct {
     char name[ENB_FX_NAME];
     char vs_entry[ENB_FX_NAME], vs_profile[16], ps_entry[ENB_FX_NAME], ps_profile[16];
     char render_target[ENB_FX_NAME]; /* the pass's RenderTarget state (a named intermediate image), or empty */
+    /* D3D9 fixed-function values. Defaults: disabled, ONE / ZERO / ADD, RGBA. */
+    unsigned blend_enabled, src_blend, dest_blend, blend_op, color_write;
+    char invalid_state[ENB_FX_NAME];
 } EnbPassProgram;
 typedef struct { char name[ENB_FX_NAME]; unsigned pass_count; EnbPassProgram passes[ENB_FX_MAX_PASSES]; } EnbTechniqueProgram;
 typedef struct {
@@ -84,7 +87,7 @@ typedef struct {
     char textures[ENB_LOWER_MAX_TEXTURES][ENB_FX_NAME], texture_resources[ENB_LOWER_MAX_TEXTURES][ENB_FX_NAME];
     unsigned char invalid_resource_name[ENB_LOWER_MAX_TEXTURES];
     unsigned texture_count;
-    char ignored_states[ENB_LOWER_MAX_STATES][ENB_FX_NAME]; /* pass render states this layer does not apply */
+    char ignored_states[ENB_LOWER_MAX_STATES][ENB_FX_NAME]; /* unsupported pass states; the executor refuses this effect */
     unsigned ignored_state_count;
 } EnbLowered;
 /* 0, EINVAL, EFBIG or ENOMEM. Free with enb_lowered_free. */

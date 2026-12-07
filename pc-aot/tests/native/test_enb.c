@@ -94,7 +94,7 @@ static void check_lowering(void) {
         "V VS(float3 p : POSITION, float2 t : TEXCOORD0) { V v; v.p = float4(p, 1); v.t = t; return v; }\n"
         "float4 PS(V i) : COLOR { return tex2D(S, i.t) * Tint; }\n"
         "technique T <string UIName=\"m\";> { pass P0 { VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 PS();\n"
-        "  RenderTarget = RenderTarget64; AlphaBlendEnable = false; ZEnable = false; AlphaBlendEnable = false; }\n"
+        "  RenderTarget = RenderTarget64; AlphaBlendEnable = false; ZEnable = false; ColorWriteEnable = 0xA; }\n"
         "  pass P1 { PixelShader = compile ps_2_0 PS(); } }\n";
     EnbLowered *low = calloc(1, sizeof *low);
     assert(!enb_fx_lower(fx, sizeof fx - 1, low));
@@ -102,7 +102,8 @@ static void check_lowering(void) {
     const EnbPassProgram *p0 = &low->techniques[0].passes[0], *p1 = &low->techniques[0].passes[1];
     assert(!strcmp(p0->vs_entry, "VS") && !strcmp(p0->vs_profile, "vs_3_0") && !strcmp(p0->ps_entry, "PS"));
     assert(!strcmp(p0->render_target, "RenderTarget64") && !p1->vs_entry[0] && !strcmp(p1->ps_profile, "ps_2_0") && !p1->render_target[0]);
-    assert(low->ignored_state_count == 2 && !strcmp(low->ignored_states[0], "AlphaBlendEnable") && !strcmp(low->ignored_states[1], "ZEnable"));
+    assert(low->ignored_state_count == 0 && !p0->invalid_state[0] && !p0->blend_enabled && p0->color_write == 10);
+    assert(p1->src_blend == 2 && p1->dest_blend == 1 && p1->blend_op == 1 && p1->color_write == 15);
     assert(low->sampler_count == 2 && !strcmp(low->samplers[0].texture, "TextureColor") && !strcmp(low->samplers[0].min_filter, "Linear"));
     assert(!strcmp(low->samplers[0].mag_filter, "Point") && !strcmp(low->samplers[0].address_u, "Wrap") && !low->samplers[1].texture[0]);
     assert(low->texture_count == 1 && !strcmp(low->textures[0], "TextureColor") && !strcmp(low->texture_resources[0], "a.png"));

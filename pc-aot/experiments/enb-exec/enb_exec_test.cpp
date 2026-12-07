@@ -163,6 +163,10 @@ struct GameState {
         TRY(d->SetViewport(&viewport));
         TRY(d->SetTexture(2, texture.get()));
         TRY(d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE));
+        TRY(d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE));
+        TRY(d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE));
+        TRY(d->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_REVSUBTRACT));
+        TRY(d->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, TRUE));
         TRY(d->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE));
         TRY(d->SetRenderState(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_GREEN));
         TRY(d->SetSamplerState(2, D3DSAMP_MINFILTER, D3DTEXF_POINT));
@@ -181,6 +185,10 @@ struct GameState {
         DWORD value = 0;
         TRY(d->GetRenderState(D3DRS_ALPHABLENDENABLE, &value));
         expect(value == TRUE, "blend state restored");
+        TRY(d->GetRenderState(D3DRS_SRCBLEND, &value)); expect(value == D3DBLEND_ONE, "source blend restored");
+        TRY(d->GetRenderState(D3DRS_DESTBLEND, &value)); expect(value == D3DBLEND_ONE, "destination blend restored");
+        TRY(d->GetRenderState(D3DRS_BLENDOP, &value)); expect(value == D3DBLENDOP_REVSUBTRACT, "blend op restored");
+        TRY(d->GetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, &value)); expect(value == TRUE, "alpha mode restored");
         TRY(d->GetRenderState(D3DRS_COLORWRITEENABLE, &value));
         expect(value == D3DCOLORWRITEENABLE_GREEN, "write mask restored");
         TRY(d->GetSamplerState(2, D3DSAMP_MINFILTER, &value));
@@ -189,6 +197,83 @@ struct GameState {
         expect(value == (D3DFVF_XYZ | D3DFVF_DIFFUSE), "FVF restored");
     }
 };
+
+// Independent game draw after the effect. Leave its restored render target,
+// blend factors, operation and colour mask alone; only the green channel changes.
+void checkNextGameDraw(IDirect3DDevice9* d) {
+    Frame result; result.w = 40; result.h = 24;
+    TRY(d->GetRenderTarget(0, result.output.put()));
+    TRY(d->ColorFill(result.output.get(), nullptr, 0xff118033));
+    D3DVIEWPORT9 v = {0, 0, result.w, result.h, 0, 1};
+    TRY(d->SetViewport(&v));
+    TRY(d->SetRenderState(D3DRS_ZENABLE, FALSE));
+    TRY(d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE));
+    TRY(d->SetRenderState(D3DRS_FOGENABLE, FALSE));
+    TRY(d->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE));
+    TRY(d->SetVertexShader(nullptr)); TRY(d->SetPixelShader(nullptr));
+    TRY(d->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE));
+    TRY(d->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1));
+    TRY(d->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE));
+    TRY(d->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1));
+    TRY(d->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE));
+    TRY(d->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE));
+    struct Vertex { float x, y, z, rhw; DWORD color; };
+    const Vertex q[] = {{-0.5f,-0.5f,0,1,0xff002000}, {39.5f,-0.5f,0,1,0xff002000},
+                        {-0.5f,23.5f,0,1,0xff002000}, {39.5f,23.5f,0,1,0xff002000}};
+    TRY(d->BeginScene()); TRY(d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,q,sizeof(Vertex))); TRY(d->EndScene());
+    check(d,result,[](DWORD,int* want){ want[0]=255; want[1]=17; want[2]=96; want[3]=51; },0,"following game draw");
+}
+
+void passRasterChecks(IDirect3DDevice9* d, unsigned& checks) {
+    const std::string prefix =
+        "sampler2D S=sampler_state{Texture=<RenderTarget64>;MinFilter=Point;MagFilter=Point;};\n"
+        "sampler2D Missing=sampler_state{Texture=<TextureBloom>;};\n"
+        "float Cut; float4 Base(float2 uv:TEXCOORD0):COLOR{clip(uv.x-Cut);return float4(.25,.5,.75,1);}\n"
+        "float4 Mix():COLOR{return float4(.75,.25,.5,.5);}\n"
+        "float4 Need(float2 uv:TEXCOORD0):COLOR{return tex2D(Missing,uv);}\n"
+        "float4 Copy(float2 uv:TEXCOORD0):COLOR{return tex2D(S,uv);}\n"
+        "technique T {pass First {RenderTarget=RenderTarget64;PixelShader=compile ps_3_0 Base();}\n";
+    const std::string states =
+        "RenderTarget=RenderTarget64; AlphaBlendEnable=true; SrcBlend=SRCALPHA; DestBlend=D3DBLEND_INVSRCALPHA;"
+        "BlendOp=RevSubtract; SeparateAlphaBlendEnable=false; ColorWriteEnable=D3DCOLORWRITEENABLE_GREEN | Alpha;";
+    for (bool fail : {false, true}) {
+        std::string fx = prefix+"pass Blend {"+states+"PixelShader=compile ps_3_0 "+(fail?"Need();":"Mix();")+
+                         "} pass Last {PixelShader=compile ps_3_0 Copy();} }";
+        Frame f; makeFrame(d,f,32,16);
+        GameState game(d);
+        EnbEffectExec exec; std::string log;
+        expect(lowerAndLoad(d,exec,fx.c_str(),log),"load three-pass composite");
+        float cut = 0;
+        exec.setConstant("Cut", &cut, 1);
+        auto result = exec.run(d,f.scene.get(),f.output.get(),{});
+        if (fail) {
+            expect(result.status==D3DERR_NOTFOUND && !result.produced,"missing input after setting blend state");
+            unchangedDestination(d,f,"failed composite leaves final destination alone");
+        } else {
+            TRY_FRAME(result);
+            check(d,f,[](DWORD,int* want){ want[0]=64; want[1]=64; want[2]=32; want[3]=191; },
+                  1,"two draws to the same target followed by an unmasked copy");
+            cut = 1;
+            exec.setConstant("Cut", &cut, 1);
+            TRY_FRAME(exec.run(d,f.scene.get(),f.output.get(),{}));
+            check(d,f,[](DWORD,int* want){ for (int i=0;i<4;++i) want[i]=0; },
+                  0,"discarded base pixels cannot reuse the previous composite");
+        }
+        game.verify(d);
+        checkNextGameDraw(d);
+        ++checks;
+    }
+    for (const char* bad : {"SrcBlend=Unsupported;", "BlendOp=ADD + 1;", "ColorWriteEnable=16;",
+                            "SeparateAlphaBlendEnable=true;", "ColorWriteEnable=1;", "AlphaBlendEnable[0]=true;",
+                            "RenderTarget=RenderTarget64 + 1;", "RenderTarget=RenderTarget32;ColorWriteEnable=3;",
+                            "RenderTarget=RenderTarget64;ColorWriteEnable=RED | UNSUPPORTED;"}) {
+        EnbEffectExec exec; std::string log;
+        const std::string fx = prefix+"pass Bad {"+bad+"PixelShader=compile ps_3_0 Mix();}}";
+        expect(!lowerAndLoad(d,exec,fx.c_str(),log) && !exec.techniqueCount() && !log.empty(),
+               "unsupported state or unwritten destination must be reported");
+    }
+    ++checks;
+}
 
 void writeFile(const std::string& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary);
@@ -654,6 +739,7 @@ int run() {
     }
 
     // 3. The game's own state survives every run, including a refused one; a scene in progress refuses the pass.
+    passRasterChecks(d, checks);
     {
         EnbEffectExec exec;
         std::string log;

@@ -50,7 +50,7 @@ class EnbExecTests(unittest.TestCase):
         env = dict(os.environ, SDL_VIDEODRIVER=os.environ.get("SDL_VIDEODRIVER", "x11"))
         run = subprocess.run(command, capture_output=True, text=True, timeout=600, env=env)
         self.assertEqual(run.returncode, 0, run.stdout[-2000:] + run.stderr[-2000:])
-        self.assertIn("Verified 37 ENB effect checks", run.stdout)
+        self.assertIn("Verified 40 ENB effect checks", run.stdout)
 
 
 if __name__ == "__main__":

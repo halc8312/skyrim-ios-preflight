@@ -14,6 +14,17 @@ unknown render-target name refused; a missing image reported (not a black frame)
 non-render-target output refused; the game's render target, viewport, texture, blend and write-mask states, sampler and FVF
 restored after every run; a shader that does not compile reported with its message and nothing kept; release and reload.
 
+Passes can composite onto a named target written earlier in the same technique.
+The pixel check writes a base colour, blends a second draw using reverse subtraction
+and a green/alpha write mask, then samples the result in an unmasked output pass.
+A subsequent game draw checks state restoration after success and after a missing sampler input.
+The lowerer accepts literal `AlphaBlendEnable`, `SrcBlend`, `DestBlend`, `BlendOp`
+and RGBA write masks from 0 to 15 or channel names joined with `|`. Blend factors cover ZERO through INVDESTCOLOR
+in the D3D9 enumeration. Unsupported assignments disable that effect with a diagnostic.
+Blending that needs the old destination and partial write masks require the earlier named
+target draw. Its destination is cleared to transparent black before that first draw each run,
+including where the base pixel shader discards. Other targets incur no extra clear.
+
 `EnbRuntime` (`ios/runtime-port/enb_runtime.cpp`) is checked on a preset folder the test writes itself (mixed-case names,
 an `#include`, ini values for UI variables, a bloom stage whose image the main effect samples, a depth-of-field effect that
 joins only when a depth image is given): the quality ladder (bloom at 1/1, 1/4 and dropped with a neutral image), the effect

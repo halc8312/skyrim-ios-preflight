@@ -69,7 +69,7 @@ struct Shader {
     std::vector<Constant> ps_constants, vs_constants;
 };
 
-struct PassObjects { Shader shader; bool hasVs = false; };
+struct PassObjects { Shader shader; bool clearCompositeTarget = false; };
 
 struct SavedState {
     static constexpr unsigned maxTargets = 4;
@@ -272,7 +272,8 @@ struct EnbEffectExec::Impl {
         return D3D_OK;
     }
 
-    HRESULT drawPass(IDirect3DDevice9* d, const PassObjects& pass, IDirect3DBaseTexture9* color, IDirect3DSurface9* target,
+    HRESULT drawPass(IDirect3DDevice9* d, const PassObjects& pass, const EnbPassProgram& program,
+                     IDirect3DBaseTexture9* color, IDirect3DSurface9* target,
                      unsigned w, unsigned h, unsigned targets) {
         HRESULT r = d->SetDepthStencilSurface(nullptr);
         if (FAILED(r)) return r;
@@ -283,11 +284,18 @@ struct EnbEffectExec::Impl {
             return r;
         const struct { D3DRENDERSTATETYPE type; DWORD value; } states[] = {
             {D3DRS_ZENABLE, D3DZB_FALSE}, {D3DRS_ZWRITEENABLE, 0}, {D3DRS_STENCILENABLE, 0}, {D3DRS_ALPHATESTENABLE, 0},
-            {D3DRS_ALPHABLENDENABLE, 0}, {D3DRS_SEPARATEALPHABLENDENABLE, 0}, {D3DRS_FILLMODE, D3DFILL_SOLID},
+            {D3DRS_ALPHABLENDENABLE, program.blend_enabled}, {D3DRS_SEPARATEALPHABLENDENABLE, 0}, {D3DRS_FILLMODE, D3DFILL_SOLID},
             {D3DRS_CULLMODE, D3DCULL_NONE}, {D3DRS_SCISSORTESTENABLE, 0}, {D3DRS_CLIPPING, 1}, {D3DRS_FOGENABLE, 0},
             {D3DRS_LIGHTING, 0}, {D3DRS_CLIPPLANEENABLE, 0}, {D3DRS_SRGBWRITEENABLE, 0}, {D3DRS_MULTISAMPLEMASK, 0xffffffff},
-            {D3DRS_COLORWRITEENABLE, 0xf}};
+            {D3DRS_COLORWRITEENABLE, program.color_write}};
         for (auto s : states) if (FAILED(r = d->SetRenderState(s.type, s.value))) return r;
+        // The base shader can discard or leave part of its target uncovered.
+        // Give this run's composite a defined destination at those pixels.
+        if (pass.clearCompositeTarget && FAILED(r = d->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1, 0))) return r;
+        if (program.blend_enabled &&
+            (FAILED(r = d->SetRenderState(D3DRS_SRCBLEND, program.src_blend)) ||
+             FAILED(r = d->SetRenderState(D3DRS_DESTBLEND, program.dest_blend)) ||
+             FAILED(r = d->SetRenderState(D3DRS_BLENDOP, program.blend_op)))) return r;
         if (pass.shader.vs.get()) {
             if (FAILED(r = ensureGeometry()) || FAILED(r = d->SetVertexDeclaration(declaration.get())) ||
                 FAILED(r = d->SetStreamSource(0, quad.get(), 0, 20)) || FAILED(r = d->SetVertexShader(pass.shader.vs.get())))
@@ -314,11 +322,35 @@ bool EnbEffectExec::load(IDirect3DDevice9* device, const EnbLowered& lowered, co
     release();
     Impl& m = *impl_;
     std::vector<std::vector<PassObjects>> built;
+    if (lowered.ignored_state_count) {
+        log += std::string("unsupported pass state: ") + lowered.ignored_states[0] + "\n";
+        return false;
+    }
     for (unsigned t = 0; t < lowered.technique_count; ++t) {
         built.emplace_back();
         for (unsigned p = 0; p < lowered.techniques[t].pass_count; ++p) {
             const EnbPassProgram& program = lowered.techniques[t].passes[p];
             PassObjects pass;
+            if (program.invalid_state[0]) {
+                log += std::string(lowered.techniques[t].name) + "/" + program.name +
+                       ": unsupported assignment for " + program.invalid_state + "\n";
+                return false;
+            }
+            const bool needsDestination = program.color_write != 15 ||
+                (program.blend_enabled && !(program.src_blend == D3DBLEND_ONE &&
+                  program.dest_blend == D3DBLEND_ZERO && program.blend_op == D3DBLENDOP_ADD));
+            if (needsDestination) {
+                const EnbPassProgram* first = lowered.techniques[t].passes;
+                const auto base = std::find_if(first, first + p, [&](const EnbPassProgram& prior) {
+                    return std::strcmp(prior.render_target, program.render_target) == 0;
+                });
+                if (!program.render_target[0] || base == first + p) {
+                    log += std::string(lowered.techniques[t].name) + "/" + program.name +
+                           ": blending or a write mask requires a named destination already written in this technique\n";
+                    return false;
+                }
+                built.back()[base - first].clearCompositeTarget = true;
+            }
             if (!program.ps_entry[0]) { log += std::string(lowered.techniques[t].name) + ": a pass without a pixel shader\n"; return false; }
             std::vector<DWORD> code;
             std::string text;
@@ -442,7 +474,8 @@ EnbRenderResult EnbEffectExec::run(IDirect3DDevice9* d, IDirect3DTexture9* scene
         Ref<IDirect3DSurface9> surface;
         unsigned w = target.Width, h = target.Height;
         IDirect3DSurface9* destination = output;
-        const char* named = m.lowered.techniques[options.technique].passes[i].render_target;
+        const EnbPassProgram& program = m.lowered.techniques[options.technique].passes[i];
+        const char* named = program.render_target;
         if (named[0]) {   // a named intermediate image: written here, sampled by later passes, the chain colour is unchanged
             IDirect3DTexture9* texture = nullptr;
             unsigned size = target.Width;
@@ -455,7 +488,7 @@ EnbRenderResult EnbEffectExec::run(IDirect3DDevice9* d, IDirect3DTexture9* scene
             texture->GetLevelDesc(0, &desc);
             w = desc.Width;
             h = desc.Height;
-            result = m.drawPass(d, passes[i], color, destination, w, h, state.targetCount);
+            result = m.drawPass(d, passes[i], program, color, destination, w, h, state.targetCount);
             continue;
         }
         if (!last) {
@@ -466,7 +499,7 @@ EnbRenderResult EnbEffectExec::run(IDirect3DDevice9* d, IDirect3DTexture9* scene
             w = small_w;
             h = small_h;
         }
-        result = m.drawPass(d, passes[i], color, destination, w, h, state.targetCount);
+        result = m.drawPass(d, passes[i], program, color, destination, w, h, state.targetCount);
         if (last) produced = SUCCEEDED(result);
         else color = m.scratch[i % 2].get();
     }

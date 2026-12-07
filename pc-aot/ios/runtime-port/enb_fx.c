@@ -333,6 +333,65 @@ static void note_ignored(EnbLowered *low, const char *state) {
     if (low->ignored_state_count < ENB_LOWER_MAX_STATES) copy_name(low->ignored_states[low->ignored_state_count++], ENB_FX_NAME, state);
 }
 
+/* FX literals only. Never lower the first token of an expression as if it
+ * were the value of the whole assignment. The numeric values are D3D9's. */
+static int pass_literal(Token token, const char *const *names, unsigned first, unsigned last,
+                        const char *prefix, unsigned *value) {
+    if (token.kind != 0 || strlen(token.text) == sizeof token.text - 1) return 0;
+    const char *name = token.text;
+    if (names) {
+        if (prefix && !strncasecmp(name, prefix, strlen(prefix))) name += strlen(prefix);
+        for (unsigned i = first; i <= last; ++i)
+            if (!strcasecmp(name, names[i - first])) { *value = i; return 1; }
+    }
+    char *end;
+    unsigned long n = strtoul(token.text, &end, 0);
+    if (end == token.text || *end || n < first || n > last) return 0;
+    *value = (unsigned)n;
+    return 1;
+}
+
+static int pass_raster(EnbPassProgram *p, const char *key, Token first, Cursor *c) {
+    static const char *const booleans[] = {"FALSE", "TRUE"};
+    static const char *const factors[] = {"ZERO", "ONE", "SRCCOLOR", "INVSRCCOLOR", "SRCALPHA", "INVSRCALPHA",
+                                         "DESTALPHA", "INVDESTALPHA", "DESTCOLOR", "INVDESTCOLOR"};
+    static const char *const ops[] = {"ADD", "SUBTRACT", "REVSUBTRACT", "MIN", "MAX"};
+    int ok;
+    Cursor lookahead = *c;
+    if (!strcasecmp(key, "AlphaBlendEnable"))
+        ok = pass_literal(first, booleans, 0, 1, NULL, &p->blend_enabled);
+    else if (!strcasecmp(key, "SrcBlend") || !strcasecmp(key, "DestBlend"))
+        ok = pass_literal(first, factors, 1, 10, "D3DBLEND_",
+                          !strcasecmp(key, "SrcBlend") ? &p->src_blend : &p->dest_blend);
+    else if (!strcasecmp(key, "BlendOp"))
+        ok = pass_literal(first, ops, 1, 5, "D3DBLENDOP_", &p->blend_op);
+    else if (!strcasecmp(key, "ColorWriteEnable")) {
+        static const char *const channels[] = {"RED", "GREEN", "BLUE", "ALPHA"};
+        unsigned mask = 0, value;
+        do {
+            if (pass_literal(first, NULL, 0, 15, NULL, &value)) mask |= value;
+            else if (pass_literal(first, channels, 0, 3, "D3DCOLORWRITEENABLE_", &value)) mask |= 1u << value;
+            else { ok = 0; break; }
+            Token sep = next(&lookahead);
+            if (!is_punct(&sep, '|')) { ok = is_punct(&sep, ';'); break; }
+            first = next(&lookahead);
+        } while (1);
+        if (ok) p->color_write = mask;
+        else if (!p->invalid_state[0]) copy_name(p->invalid_state, sizeof p->invalid_state, key);
+        return 1;
+    }
+    else if (!strcasecmp(key, "ZEnable") || !strcasecmp(key, "ZWriteEnable") ||
+             !strcasecmp(key, "SeparateAlphaBlendEnable")) {
+        unsigned disabled;
+        ok = pass_literal(first, booleans, 0, 0, NULL, &disabled); /* fullscreen baseline */
+    }
+    else return 0;
+    Token end = next(&lookahead);
+    if ((!ok || !is_punct(&end, ';')) && !p->invalid_state[0])
+        copy_name(p->invalid_state, sizeof p->invalid_state, key);
+    return 1;
+}
+
 /* After the technique name and any annotation: parse the passes. */
 static void lower_technique(Cursor *c, EnbLowered *low, Token name) {
     EnbTechniqueProgram *t = low->technique_count < ENB_FX_MAX_TECHNIQUES ? &low->techniques[low->technique_count++] : NULL;
@@ -348,6 +407,7 @@ static void lower_technique(Cursor *c, EnbLowered *low, Token name) {
         if (tok.kind != 0 || strcmp(tok.text, "pass")) continue;
         Token pass = next(c);
         EnbPassProgram *p = t && t->pass_count < ENB_FX_MAX_PASSES ? &t->passes[t->pass_count++] : NULL;
+        if (p) { p->src_blend = 2; p->dest_blend = 1; p->blend_op = 1; p->color_write = 15; }
         if (p && pass.kind == 0) copy_name(p->name, ENB_FX_NAME, pass.text);
         Token open = pass.kind == 0 ? next(c) : pass;
         while (open.kind >= 0 && !is_punct(&open, '{')) {
@@ -359,7 +419,10 @@ static void lower_technique(Cursor *c, EnbLowered *low, Token name) {
             if (key.kind < 0 || is_punct(&key, '}')) break;
             if (key.kind != 0) continue;
             Token eq = next(c);
-            if (!is_punct(&eq, '=')) continue;
+            if (!is_punct(&eq, '=')) {
+                if (p && !p->invalid_state[0]) copy_name(p->invalid_state, sizeof p->invalid_state, key.text);
+                continue;
+            }
             const int shader = !strcasecmp(key.text, "VertexShader") || !strcasecmp(key.text, "PixelShader");
             Token first = next(c);
             if (shader && first.kind == 0 && !strcmp(first.text, "compile")) {
@@ -370,8 +433,14 @@ static void lower_technique(Cursor *c, EnbLowered *low, Token name) {
                     copy_name(vertex ? p->vs_entry : p->ps_entry, ENB_FX_NAME, entry.text);
                 }
             } else if (!shader && !strcasecmp(key.text, "RenderTarget")) {
-                if (p && first.kind == 0) copy_name(p->render_target, ENB_FX_NAME, first.text);
-            } else if (!shader) {
+                if (p) {
+                    Cursor lookahead = *c;
+                    Token end = next(&lookahead);
+                    if (first.kind == 0 && strlen(first.text) < sizeof p->render_target &&
+                        is_punct(&end, ';')) copy_name(p->render_target, sizeof p->render_target, first.text);
+                    else copy_name(p->invalid_state, sizeof p->invalid_state, key.text);
+                }
+            } else if (!shader && (!p || !pass_raster(p, key.text, first, c))) {
                 note_ignored(low, key.text);
             }
             Token skip = first;
