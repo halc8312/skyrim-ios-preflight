@@ -69,7 +69,7 @@ static _Thread_local EceParseProof parsed_tri;
 static _Thread_local struct {
     const struct CPU *owner;
     uint64_t next, ticket;
-    uint32_t stream;
+    uint32_t stream, reference;
     unsigned source;
     SkyrimEcePart part;
     bool nose, witness;
@@ -161,6 +161,15 @@ static uint32_t word(uint32_t address) {
     return value;
 }
 
+/* The stock FaceGen loader passes a borrowed smart-pointer slot to its
+ * parser. The alternate direct TRI notification already supplies its value. */
+static uint32_t referenced_stream(uint32_t slot) {
+    if (slot < FIRST_MAPPED || (slot & 3) || slot > UINT32_MAX - 3) return 0;
+    const uint32_t object = word(slot);
+    return object >= FIRST_MAPPED && !(object & 3) && object != slot &&
+           object <= UINT32_MAX - LOOSE_BACKING_STREAM - 3 ? object : 0;
+}
+
 /* All guest dereferences are synchronous on a stock-owned entry. The
  * cache only records its identity and never owns a guest reference. */
 static uint32_t entry_tri(uint32_t entry) {
@@ -221,10 +230,10 @@ static bool argonian_event(enum SkyrimEceNoseNotice site, uint32_t a, uint32_t b
                 argonian.phase = NoPreview;
                 break;
             }
-            const uint32_t type = b >= FIRST_MAPPED && !(b & 3) && b <= UINT32_MAX - LOOSE_BACKING_STREAM - 3 ?
-                                  word(b) : 0;
+            const uint32_t stream = referenced_stream(b);
+            const uint32_t type = stream ? word(stream) : 0;
             if (type == ARCHIVE_STREAM || type == ARCHIVE_ENTRY_STREAM) argonian.stream = ArchiveParser;
-            else if (type == LOOSE_STREAM && !word(b + LOOSE_BACKING_STREAM)) argonian.stream = LooseParser;
+            else if (type == LOOSE_STREAM && !word(stream + LOOSE_BACKING_STREAM)) argonian.stream = LooseParser;
             else argonian.stream = OtherParser;
         }
         break;
@@ -351,6 +360,8 @@ static uint64_t begin_read(const struct CPU *cpu, uint32_t path, uint32_t stream
     current.witness = false;
     current.ticket = ++current.next;
     if (!current.ticket) current.ticket = ++current.next;
+    current.reference = nose ? stream : 0;
+    if (nose) stream = referenced_stream(stream);
     current.stream = stream;
     current.source = UNKNOWN;
     if (stream >= FIRST_MAPPED && stream <= UINT32_MAX - LOOSE_BACKING_STREAM - 3 && !(stream & 3)) {
@@ -380,8 +391,13 @@ static bool same_file(const struct stat *actual, const struct stat *expected_fil
 
 void skyrim_ece_tri_app_read(const struct CPU *cpu, uint32_t caller, uint32_t handle, int fd, ssize_t bytes) {
     if (!configured || observer_launch != launch || !skyrim_ece_tri_read_pending ||
-        current.owner != cpu || cpu != rt_current_cpu() ||
-        caller != LOOSE_READ_RETURN || bytes <= 0 || fd < 0 ||
+        current.owner != cpu || cpu != rt_current_cpu()) return;
+    if (current.reference && referenced_stream(current.reference) != current.stream) {
+        current.source = UNKNOWN;
+        skyrim_ece_tri_read_pending = false;
+        return;
+    }
+    if (caller != LOOSE_READ_RETURN || bytes <= 0 || fd < 0 ||
         word(current.stream) != LOOSE_STREAM || word(current.stream + LOOSE_BACKING_STREAM) ||
         handle != word(current.stream + LOOSE_FILE_HANDLE)) return;
     const int saved_errno = errno;
@@ -394,10 +410,11 @@ void skyrim_ece_tri_app_read(const struct CPU *cpu, uint32_t caller, uint32_t ha
 static bool finish_read(const struct CPU *cpu, uint64_t ticket, bool nose, unsigned *source) {
     if (!configured || observer_launch != launch || !ticket || current.ticket != ticket || current.nose != nose ||
         cpu != current.owner || cpu != rt_current_cpu()) return false;
-    *source = current.source;
+    *source = !current.reference || referenced_stream(current.reference) == current.stream ? current.source : UNKNOWN;
     current.ticket = 0;
     current.owner = NULL;
     current.stream = 0;
+    current.reference = 0;
     current.source = UNKNOWN;
     skyrim_ece_tri_read_pending = false;
     return true;

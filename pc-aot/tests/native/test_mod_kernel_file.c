@@ -5,7 +5,8 @@
 #include <assert.h>
 
 enum { TEB_ADDRESS = 0x1000, STACK = 0x2000, NAME = 0x3000, BYTES_READ = 0x4000,
-       BUFFER = 0x5000, CHUNK = 65536, ECE_PATH = 0x18000, ECE_STREAM = 0x19000 };
+       BUFFER = 0x5000, CHUNK = 65536, ECE_PATH = 0x18000, ECE_STREAM = 0x19000,
+       ECE_STREAM_SLOT = 0x19100 };
 #ifdef SKYRIM_IOS_MOD_HOOKS
 #include "classic_vm_epoch.h"
 enum { ECE_PLAYER = 0x1B2E8E4 };
@@ -94,7 +95,7 @@ static void check_highheel_read(CPU *cpu) {
 
 static void cache_nose_tri(CPU *cpu, uint32_t path, uint32_t entry, uint32_t handle, bool discard) {
     M32(ECE_STREAM + 0x1C) = handle;
-    const uint64_t ticket = NOSE(Parse, path, ECE_STREAM, 0, 0, 0);
+    const uint64_t ticket = NOSE(Parse, path, ECE_STREAM_SLOT, 0, 0, 0);
     const uint32_t read_args[] = {handle, BUFFER, 32, BYTES_READ, BYTES_READ + 8};
     M32(STACK) = 0xA580E2;
     assert(ticket && invoke(cpu, shim_ReadFile, 5, read_args) == 1 && M32(BYTES_READ) == 32);
@@ -105,6 +106,29 @@ static void cache_nose_tri(CPU *cpu, uint32_t path, uint32_t entry, uint32_t han
 }
 
 static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
+    M32(ECE_STREAM_SLOT) = ECE_STREAM;
+    const uint32_t invalid_slots[] = {0, 1, UINT32_MAX, ECE_STREAM_SLOT + 1, ECE_STREAM};
+    for (size_t i = 0; i < sizeof invalid_slots / sizeof *invalid_slots; ++i) {
+        uint64_t ticket = NOSE(Parse, ECE_PATH, invalid_slots[i], 0, 0, 0);
+        assert(ticket && !skyrim_ece_tri_read_pending && !NOSE(Parsed, 1, 0, 0, 0, ticket));
+    }
+    /* Changing the caller-owned slot before or after a valid file read
+     * must not create a constructor receipt, even for the right file. */
+    for (unsigned phase = 0; phase < 2; ++phase) {
+        M32(ECE_STREAM_SLOT) = ECE_STREAM;
+        M32(ECE_STREAM) = 0x110CD68;
+        M32(ECE_STREAM + 0x1C) = handle;
+        uint64_t ticket = NOSE(Parse, ECE_PATH, ECE_STREAM_SLOT, 0, 0, 0);
+        assert(ticket && skyrim_ece_tri_read_pending);
+        if (phase == 0) M32(ECE_STREAM_SLOT) = 0;
+        M32(STACK) = 0xA580E2;
+        const uint32_t args[] = {handle, BUFFER, 32, BYTES_READ, BYTES_READ + 8};
+        assert(invoke(cpu, shim_ReadFile, 5, args) == 1);
+        assert(!skyrim_ece_tri_read_pending);
+        M32(ECE_STREAM_SLOT) = phase == 0 ? ECE_STREAM : 0;
+        assert(!NOSE(Parsed, 1, 0, 0, 0, ticket));
+    }
+    M32(ECE_STREAM_SLOT) = ECE_STREAM;
     enum { ACTOR = 0x20000, BASE = 0x22000, RACE = 0x24000, MENU = 0x26000, ROWS = 0x28000,
            HEAD = 0x2A000, FACE = 0x2C000, GEOMETRY = 0x2E000, ENTRY = 0x34000, TRI = 0x35000,
            NOSE_NAME = 0x37000, RELATIVE_PATH = 0x38000, OTHER_TRI = 0x35100 };
@@ -192,7 +216,7 @@ static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
             M32(ECE_STREAM) = test == READ_LOOSE || test == WRAPPED_LOOSE ? 0x110CD68 : 0x110CBE4;
             M32(ECE_STREAM + 0x30) = test == WRAPPED_LOOSE ? OTHER_TRI : 0;
             if (test != NO_LOCAL_PARSE && test != NO_ENTRY) {
-                assert(!NOSE(Parse, test == FOREIGN_PARSE ? NOSE_NAME : RELATIVE_PATH, ECE_STREAM, 0, 0, 0));
+                assert(!NOSE(Parse, test == FOREIGN_PARSE ? NOSE_NAME : RELATIVE_PATH, ECE_STREAM_SLOT, 0, 0, 0));
                 assert(!skyrim_ece_tri_read_pending);
             }
             if (test == REENTER) assert(!NOSE(Menu, 0xA5CE2B, MENU, 0, 0, 0));
@@ -239,11 +263,11 @@ static void check_ece_nose(CPU *cpu, uint32_t handle, uint32_t other) {
             M32(ECE_STREAM + 0x1C) = selected;
             const uint64_t legacy = test == 4 ? skyrim_ece_tri_app_begin(cpu, ECE_PATH, ECE_STREAM) : 0;
             assert((legacy != 0) == (test == 4));
-            const uint64_t ticket = NOSE(Parse, RELATIVE_PATH, ECE_STREAM, 0, 0, 0);
+            const uint64_t ticket = NOSE(Parse, RELATIVE_PATH, ECE_STREAM_SLOT, 0, 0, 0);
             assert((ticket != 0) == !legacy && skyrim_ece_tri_read_pending);
             if (test == 3) {
                 assert(!NOSE(Menu, 0xA5CE2B, MENU, 0, 0, 0));
-                assert(!NOSE(Parse, ECE_PATH, ECE_STREAM, 0, 0, 0));
+                assert(!NOSE(Parse, ECE_PATH, ECE_STREAM_SLOT, 0, 0, 0));
             }
             const uint32_t read_args[] = {selected, BUFFER, 32, BYTES_READ, BYTES_READ + 8};
             M32(STACK) = 0xA580E2;

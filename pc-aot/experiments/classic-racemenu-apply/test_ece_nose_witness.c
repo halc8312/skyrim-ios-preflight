@@ -19,7 +19,8 @@ enum {
     DESTROY_TRI = 0x4B000, TRI_TABLE = 0x4C000, NOSE_DOWN_REF = NAME_REF + 4, NOSE_DOWN = NAME + 16,
     HEAD_LIST = 0x4D000, OVERRIDE_LIST = HEAD_LIST + 4, FACE_CHILDREN = 0x4E000, LAYOUT_ARGS = 0x4F000,
     FACE_TABLE = 0x10BEA8C, GEOMETRY_TABLE = 0x1117E6C, TRI_MODEL_TABLE = 0x10A2E08,
-    TRI_RECORD_BYTES = 36, EXTENDED_RECORD_OFFSET = 12
+    TRI_RECORD_BYTES = 36, EXTENDED_RECORD_OFFSET = 12,
+    STREAM_SLOT = 0x50500, READER = 0x50600, COMPARE = 0x50700, OPEN_STREAM = 0x50704
 };
 enum {
     FRESH, CACHED, MALE, STALE_HEAD_PATH, STALE_PARSER_PATH, OTHER_ENTRY, OLD_GEOMETRY, UNVERIFIED_SOURCE,
@@ -38,6 +39,7 @@ static uint16_t geometry_vertices;
 
 void test_original_lookup(CPU *owner);
 void test_original_lookup_only(CPU *owner);
+void test_parser_constructor(CPU *owner);
 
 static uint32_t record_address(uint32_t ordinal) {
     return ordinal < 0xB0 ? RECORD + ordinal * TRI_RECORD_BYTES : TRI_RECORDS;
@@ -47,6 +49,20 @@ void rt_call_ic(CPU *owner, uint32_t target, const FnEntry **cache) {
     (void)cache;
     assert(owner == &cpu);
     const uint32_t sp = owner->r[4];
+    if (target == COMPARE) {
+        assert(M32(sp) == 0xAC696F && M32(sp + 4) == STREAM + 8);
+        const uint32_t was = M32(STREAM + 8);
+        if (was == M32(sp + 12)) M32(STREAM + 8) = M32(sp + 8);
+        owner->r[0] = was;
+        owner->r[4] += 16;
+        return;
+    }
+    if (target == OPEN_STREAM) {
+        assert(M32(sp) == 0xAC697E && owner->r[1] == STREAM && M32(READER + 0x10) == STREAM);
+        owner->r[0] = 0;
+        owner->r[4] += 4;
+        return;
+    }
     if (target == DECREMENT) {
         const uint32_t object = M32(sp + 4);
         if (object == ENTRY) {
@@ -76,7 +92,8 @@ static bool read_word(void *context, uint32_t address, void *out, size_t count) 
 }
 
 static uint64_t begin_source(void *context, const CPU *owner, uint32_t path, uint32_t stream) {
-    assert(context == MEM && owner == &cpu && path == LOADER_PATH && stream == STREAM);
+    assert(context == MEM && owner == &cpu && path == LOADER_PATH && stream == STREAM_SLOT);
+    assert(M32(stream) == STREAM && M32(stream) != M32(STREAM));
     assert(++begin_count == 1);
     return 7;
 }
@@ -95,14 +112,24 @@ static void report(void *context, EceNoseWitnessReport observed) {
 // unchanged except for its observation calls and uses this controlled input.
 void f_59ED30(CPU *c) { c->r[4] += 8; }
 void f_46C7C0(CPU *c) { c->r[4] += 12; }
+void f_46C6E0(CPU *c) { c->r[4] += 16; }
+void f_B2A320(CPU *c) { assert(c->r[1] == READER); c->r[4] += 4; }
+void f_406890(CPU *c) { assert(c->r[1] == STREAM); c->r[4] += 4; }
+void f_AC6FB0(CPU *c) { (void)c; abort(); }
+void f_A47E00(CPU *c) { (void)c; abort(); }
 void f_59EF90(CPU *c) {
-    assert(M32(c->r[4] + 8) == STREAM);
+    assert(M32(c->r[4] + 8) == STREAM_SLOT);
+    CPU caller = *c;
+    test_parser_constructor(c);
+    assert(c->r[0] == READER && M32(READER + 0x10) == STREAM);
+    *c = caller;
     c->r[0] = 1;
     c->r[4] += 12;
 }
 void f_A48D60(CPU *c) {
-    assert(M32(c->r[4] + 4) == 0x30);
-    c->r[0] = ENTRY;
+    uint32_t bytes = M32(c->r[4] + 4);
+    assert(bytes == 0x30 || bytes == 0x20);
+    c->r[0] = bytes == 0x20 ? READER : ENTRY;
     c->r[4] += 16;
 }
 void f_5A0550(CPU *c) {
@@ -143,7 +170,11 @@ static void original_parse(void) {
     cpu = (CPU){0};
     cpu.r[4] = PARSE_STACK;
     cpu.fs_base = FS;
-    M32(PARSE_STACK + 4) = STREAM;
+    M32(STREAM_SLOT) = STREAM;
+    M32(STREAM) = kind == UNVERIFIED_SOURCE ? 0x110CBE4 : 0x110CD68;
+    M32(M32(STREAM) + 4) = OPEN_STREAM;
+    M32(0x106B14C) = COMPARE;
+    M32(PARSE_STACK + 4) = STREAM_SLOT;
     M32(PARSE_STACK + 8) = kind == STALE_PARSER_PATH ? STALE_PATH : LOADER_PATH;
     M32(PARSE_STACK + 12) = NAME_REF;
     M32(PARSE_STACK + 16) = 0;

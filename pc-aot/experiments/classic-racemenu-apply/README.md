@@ -548,6 +548,14 @@ therefore adds no new line. Editing this head stays disabled.
 The existing observer also has a per-launch limit on standard slider
 attempts, so use a fresh launch when starting the comparison.
 
+The two original FaceGen callers pass different values to the host. The
+direct TRI observer passes the resolved stream. The nose loader passes the
+address of the parser's stream slot. For this caller the host unwraps the
+slot once. The loose-file witness checks it again at the synchronous file
+read and before accepting the parse. The owned-input regression runs the
+original loader and the parser up through its complete reader constructor,
+and checks the actual stream passed to virtual Open.
+
 Proving the backing member in a future diagnostic build requires starting
 at resource selection, before compressed Open, and stopping at cache
 construction, rejection or timeout.

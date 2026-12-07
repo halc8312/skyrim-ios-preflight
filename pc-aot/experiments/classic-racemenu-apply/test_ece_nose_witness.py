@@ -105,6 +105,16 @@ class EceNoseWitnessTests(unittest.TestCase):
                 # Leave the menu guards and geometry flow in their full, checked
                 # units. Run the pinned fresh-parse wrapper and morph selector
                 # against the same authored memory/geometry fixture.
+                if name == "exe_66.c":
+                    start, end = function_span(original, "59EF90")
+                    reader = original[start:end]
+                    constructor = b"SPILL(); f_AC6840(c); RELOAD();\n"
+                    self.assertEqual(reader.count(constructor), 1)
+                    prefix = reader[:reader.index(constructor) + len(constructor)]
+                    # Run the original parser up to the return of its stream
+                    # constructor, then hand control back to the test wrapper.
+                    prefix = prefix.replace(b"void f_59EF90(", b"void test_parser_constructor(", 1)
+                    fixture += prefix + b"    SPILL(); return;\nL_59EFD4: __builtin_trap();\n}\n"
                 for function in {"exe_66.c": ("5A0710", "5A0660"), "exe_67.c": ("5A4870",),
                                  "exe_68.c": ("5A7570", "5A75F0")}.get(name, ()):
                     start, end = function_span(staged, function)
@@ -123,6 +133,10 @@ class EceNoseWitnessTests(unittest.TestCase):
                                 b"    RELOAD();\n    goto L_5A5CAD;\n")
                     fixture += staged[release:end]
             selectors = (gen / "exe_285.c").read_bytes()
+            reader_unit = (gen / "exe_279.c").read_bytes()
+            self.assertEqual(hashlib.sha256(reader_unit).hexdigest(),
+                             "1561ca12d97c181391796c3c956088eb8791d7a2c4efd4e0201b895fa5dc4208")
+            fixture += reader_unit[slice(*function_span(reader_unit, "AC6840"))]
             self.assertEqual(hashlib.sha256(selectors).hexdigest(),
                              "d44f89f39fca50b0f56aac0fbdd8bd394c6c75f2489327038acc6bcfb2f1d075")
             for function in ("AEE130", "AEE3D0"):
