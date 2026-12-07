@@ -6,7 +6,6 @@
 #include "classic_vm_epoch.h"
 #include <assert.h>
 #include <pthread.h>
-#include <regex.h>
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -225,10 +224,9 @@ int main(int argc, char **argv) {
     assert(pread(fd, line, sizeof line - 1, 0) > 0);
     close(fd);
     unlink(path);
-    regex_t pattern;
-    assert(!regcomp(&pattern, "^IOS_PAPYRUSUTIL schema=1 published=15 calls=6 refused_stale=5 commits=2 "
-                    "discards=3 errors=3\n$", REG_EXTENDED));
-    assert(!regexec(&pattern, line, 0, NULL, 0));
-    regfree(&pattern);
+    char expected[sizeof line];
+    snprintf(expected, sizeof expected, "IOS_PAPYRUSUTIL schema=1 published=%u calls=6 refused_stale=5 commits=2 "
+             "discards=3 errors=3\n", (unsigned)SKYRIM_PAPYRUSUTIL_FUNCTIONS);
+    assert(!strcmp(expected, line));
     return 0;
 }

@@ -336,8 +336,9 @@ def check_owned_settings_sequence(test, binary, dll, bootstrap, root, scripts, e
     standard, = store.rglob("storageutildata/profile1.json")
     test.assertEqual(json.loads(standard.read_bytes()), {"int": {"brightness": 64}})
     nested, = store.rglob("storageutildata/sample/config/values.json")
+    # PapyrusUtil keeps an empty typed dictionary after removing its last key.
     test.assertEqual(json.loads(nested.read_bytes()), {
-        "float": {"brightness": 1.5}, "string": {"name": "ランタンの明かり"}})
+        "int": {}, "float": {"brightness": 1.5}, "string": {"name": "ランタンの明かり"}})
     paths = list(store.rglob("wearablelanternsdata/profile1.json"))
     test.assertEqual(len(paths), 1)
     test.assertEqual(json.loads(paths[0].read_text(encoding="utf-8")), {

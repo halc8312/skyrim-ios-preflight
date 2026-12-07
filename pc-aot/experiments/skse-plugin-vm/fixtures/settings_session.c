@@ -108,6 +108,30 @@ static void check_standard_settings(SkseSettingsInputs inputs) {
     args[0] = string("sample/config/values");
     args[2] = string("missing");
     assert(!strcmp(call(settings, epoch, SKSE_SETTINGS_GET_STRING, args, 3).text, title));
+    /* Reset one typed value while retaining other types under the same key. */
+    args[1] = string("brightness");
+    args[2] = scalar(3, 12);
+    assert(call(settings, epoch, SKSE_SETTINGS_SET_INT, args, 3).bits == 12);
+    args[2] = string("reset me");
+    assert(!strcmp(call(settings, epoch, SKSE_SETTINGS_SET_STRING, args, 3).text, "reset me"));
+    assert(call(settings, epoch, SKSE_SETTINGS_UNSET_INT, args, 2).bits == 1);
+    assert(call(settings, epoch, SKSE_SETTINGS_UNSET_INT, args, 2).bits == 0);
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_FLOAT, args, 2).bits == 1);
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_STRING, args, 2).bits == 1);
+    assert(call(settings, epoch, SKSE_SETTINGS_UNSET_STRING, args, 2).bits == 1);
+    args[1] = string("temporary");
+    args[2] = scalar(4, 0x3f800000);
+    assert(call(settings, epoch, SKSE_SETTINGS_SET_FLOAT, args, 3).bits == args[2].bits);
+    assert(call(settings, epoch, SKSE_SETTINGS_UNSET_FLOAT, args, 2).bits == 1);
+    save[0] = args[0];
+    assert(call(settings, epoch, SKSE_SETTINGS_SAVE, save, 2).bits == 1);
+    skse_classic_settings_close(settings);
+    settings = open_settings(&inputs);
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_FLOAT, args, 2).bits == 0);
+    args[1] = string("brightness");
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_INT, args, 2).bits == 0);
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_STRING, args, 2).bits == 0);
+    assert(call(settings, epoch, SKSE_SETTINGS_HAS_FLOAT, args, 2).bits == 1);
     args[0] = string("profile1.json");
     args[1] = string("brightness");
     args[2] = scalar(3, 99);
@@ -120,6 +144,11 @@ static void check_standard_settings(SkseSettingsInputs inputs) {
     settings = open_settings(&inputs);
     args[0] = string("profile1");
     assert(call(settings, epoch, SKSE_SETTINGS_GET_INT, args, 3).bits == 99);
+    assert(call(settings, epoch, SKSE_SETTINGS_UNSET_INT, args, 2).bits == 0);
+    skse_classic_settings_close(settings);
+    --inputs.profile[0];
+    settings = open_settings(&inputs);
+    assert(call(settings, epoch, SKSE_SETTINGS_GET_INT, args, 3).bits == 64);
     skse_classic_settings_close(settings);
 }
 
@@ -716,11 +745,13 @@ static void check_startup_compatibility_list(const SkseSettingsInputs *inputs) {
 
     settings = open_settings(inputs);
     assert(call(settings, inputs->epoch, SKSE_SETTINGS_LOAD, list, 1).bits == 1);
+    assert(call(settings, inputs->epoch, SKSE_SETTINGS_INT_LIST_COUNT, list, 2).bits == 7);
     for (uint32_t i = 0; i < sizeof values / sizeof *values; ++i) {
         list[2].bits = i;
         assert(call(settings, inputs->epoch, SKSE_SETTINGS_INT_LIST_GET, list, 3).bits == values[i]);
     }
     assert(call(settings, inputs->epoch, SKSE_SETTINGS_INT_LIST_CLEAR, list, 2).type == 3);
+    assert(call(settings, inputs->epoch, SKSE_SETTINGS_INT_LIST_COUNT, list, 2).bits == 0);
     assert(call(settings, inputs->epoch, SKSE_SETTINGS_INT_LIST_GET, list, 3).bits == 0);
     skse_classic_settings_close(settings);
 }

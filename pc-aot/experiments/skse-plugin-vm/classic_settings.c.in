@@ -65,7 +65,11 @@ static const SettingsSignature settings_signatures[] = {
     [SKSE_SETTINGS_INT_LIST_SET] = {"IntListSet", 3, 4, {2, 2, 3, 3}},
     [SKSE_SETTINGS_HAS_INT] = {"HasIntValue", 5, 2, {2, 2}},
     [SKSE_SETTINGS_HAS_FLOAT] = {"HasFloatValue", 5, 2, {2, 2}},
-    [SKSE_SETTINGS_HAS_STRING] = {"HasStringValue", 5, 2, {2, 2}}
+    [SKSE_SETTINGS_HAS_STRING] = {"HasStringValue", 5, 2, {2, 2}},
+    [SKSE_SETTINGS_UNSET_INT] = {"UnsetIntValue", 5, 2, {2, 2}},
+    [SKSE_SETTINGS_UNSET_FLOAT] = {"UnsetFloatValue", 5, 2, {2, 2}},
+    [SKSE_SETTINGS_UNSET_STRING] = {"UnsetStringValue", 5, 2, {2, 2}},
+    [SKSE_SETTINGS_INT_LIST_COUNT] = {"IntListCount", 3, 2, {2, 2}}
 };
 static const SettingsSignature storage_signatures[SKSE_GLOBAL_METHOD_LIMIT] = {
     [SKSE_GLOBAL_GET_INT] = {"GetIntValue", 3, 3, {SKSE_CLASSIC_CATALOG_FORM, 2, 3}},

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-enum { SKYRIM_PAPYRUSUTIL_FUNCTIONS = 15 };
+enum { SKYRIM_PAPYRUSUTIL_FUNCTIONS = 19 };
 
 /* What the provider needs from the settings scope; production binds
  * skse_classic_settings (SKYRIM_CLASSIC_SETTINGS_BACKEND), tests an authored one.

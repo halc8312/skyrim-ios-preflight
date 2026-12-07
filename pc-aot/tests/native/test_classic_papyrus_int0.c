@@ -679,6 +679,13 @@ void check_settings_util(SkseClassicSettings *settings, uint64_t epoch, bool ena
         assert(run_values(M32(M32(object) + RUN_SLOT * 4), object, REGISTRY, RESULT));
         assert(M32(RESULT) == 5 && M32(RESULT + 4) == (i == SKSE_SETTINGS_HAS_INT));
     }
+    /* Use the actual registered VM objects for reset and list length. */
+    const uint32_t reset = objects[SKSE_SETTINGS_UNSET_INT];
+    assert(run_values(M32(M32(reset) + RUN_SLOT * 4), reset, REGISTRY, RESULT));
+    assert(M32(RESULT) == 5 && M32(RESULT + 4) == 1);
+    const uint32_t count = objects[SKSE_SETTINGS_INT_LIST_COUNT];
+    assert(run_values(M32(M32(count) + RUN_SLOT * 4), count, REGISTRY, RESULT));
+    assert(M32(RESULT) == 3 && M32(RESULT + 4) == 0);
     if (globals) {
         /* A refused target or list length leaves the DLL running. A fault
          * after the DLL changed a value retires it and must be visible. */
