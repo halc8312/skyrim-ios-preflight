@@ -6,7 +6,9 @@ No game names, addresses, paths from the log, or shader contents are emitted.
 """
 import argparse
 from bisect import bisect_right
+from functools import lru_cache
 import heapq
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -445,7 +447,79 @@ def sampled_long_gap_summary(spans, lock_spans, drop_windows=()):
                 without_sampled_host_or_lock_in_drop_window=no_match_with_drops)
 
 
-def summarize(lines):
+@lru_cache(maxsize=1)
+def cpu_parser():
+    # The private receiver also loads this analyzer by filename, with no
+    # scripts/ entry in sys.path. Resolve the sibling against our own path.
+    path = Path(__file__).with_name('analyze-cpu-samples.py')
+    spec = importlib.util.spec_from_file_location('skyrim_frame_cpu_records', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def correlate_cpu_gaps(gaps, images, spans, frames, correlations, scoped, launch_origin):
+    """Join integer recorder identities; a missing partner does not identify a drop."""
+    stall_flags = {}
+    for frame in spans:
+        if frame['kind'] != 'frame_gap' or frame['end'] - frame['start'] <= THRESHOLD:
+            continue
+        key = (frame['start'], frame['end'], frame['thread'])
+        flags = tuple(frame[k] for k in ('estimated_end', 'failed', 'role', 'source', 'result'))
+        if key in stall_flags and stall_flags[key] != flags:
+            stall_flags[key] = None
+        else:
+            stall_flags[key] = flags
+
+    counts = dict(matched=0, partial=0, invalid=0, unverified=0, stall_only=0, cpu_only=0)
+    cpu_rows = {}
+    cpu_only = []
+    cpu_only_by_status = dict(complete=0, partial=0, invalid=0)
+    dropped = 0
+    for row, _ in gaps.reports(images):
+        key = (row['start_ns'], row['end_ns'], row['present_thread'])
+        if row['status'] == 'complete':
+            dropped += row['dropped_gaps']
+        if key not in stall_flags:
+            counts['cpu_only'] += 1
+            cpu_only_by_status[row['status']] += 1
+            cpu_only.append(row)
+            continue
+        flags = stall_flags[key]
+        if not scoped or (launch_origin is not None and key[0] < launch_origin):
+            evidence = dict(status='unverified_launch')
+        elif not key[2]:
+            evidence = dict(status='unknown_present_thread')
+        elif flags is None or flags[0] or flags[1]:
+            evidence = dict(status='unverified_stall')
+        elif row['status'] == 'complete':
+            evidence = dict(status='matched', main_thread=row['main_thread'], main_is_present=row['main_is_present'],
+                            sampler_thread=row['sampler_thread'], eligible=row['eligible'], kept=row['kept'],
+                            received_samples=row['received_samples'], observed=row['observed'])
+        else:
+            evidence = dict(status=row['status'], missing_parts=row.get('missing_parts'))
+        status = evidence['status']
+        counts[status if status in counts else 'unverified'] += 1
+        cpu_rows[key] = evidence
+    counts['stall_only'] = len(stall_flags) - len(cpu_rows)
+    for frame, detail in zip(frames, correlations):
+        key = (frame['start'], frame['end'], frame['thread'])
+        detail.update(start_ns=key[0], end_ns=key[1], present_thread=key[2])
+        detail['main_thread_cpu'] = cpu_rows.get(key, dict(status='stall_only' if key in stall_flags
+                                                           else 'cpu_threshold_not_exceeded'))
+    longest = heapq.nlargest(20, cpu_only, key=lambda r: r['end_ns'] - r['start_ns'])
+    return dict(counts=counts, cpu_only_by_status=cpu_only_by_status, invalid_cpu_records=gaps.invalid_records,
+                cpu_reported_other_dropped_gaps=dropped, longest_cpu_only=longest,
+                scope='Counts use unique gap endpoints and present-thread ordinals. Main-thread samples '
+                      'cover the final 500 ms at most. Recorder drops are aggregate evidence and cannot '
+                      'identify a particular missing partner. Observed thread states do not establish a cause.')
+
+
+def summarize(lines, *, session_scoped=False):
+    gaps = None
+    images = {}
+    image_conflict = False
+    evidence_before_launch = False
     aggregate = {}
     benchmarks = {}
     duplicate_benchmarks = 0
@@ -468,6 +542,25 @@ def summarize(lines):
     last_end = 0
     current_kinds = set()
     for line in lines:
+        cpu_marker = re.search(r'(?<!\w)IOS_CPU_(GAP|IMAGE) ', line) \
+            if 'IOS_CPU_GAP ' in line or 'IOS_CPU_IMAGE ' in line else None
+        if cpu_marker:
+            parser = cpu_parser()
+            payload = line[cpu_marker.end():]
+            if cpu_marker[1] == 'GAP':
+                if gaps is None:
+                    gaps = parser.GapReports()
+                evidence_before_launch |= launch_origin is None
+                gaps.add(payload)
+            else:
+                try:
+                    index, image = parser.parse_image(payload)
+                    if index < 32:
+                        image_conflict |= index in images and images[index] != image
+                        images[index] = image
+                except ValueError:
+                    pass  # Missing image metadata is supported by the CPU parser.
+            continue
         if 'IOS_BENCHMARK ' in line:
             try:
                 result = benchmark(line.split('IOS_BENCHMARK ', 1)[1])
@@ -607,6 +700,8 @@ def summarize(lines):
                 for sample in samples: sample['sampling_record'] = len(sampling_windows)
                 sampling_windows.append(dict(window=window or current_window,
                                              dropped_busy=busy, dropped_full=full))
+                if launch_origin is None and any(s['kind'] == 'frame_gap' for s in samples):
+                    evidence_before_launch = True
                 spans.extend(samples)
                 dropped_busy += busy
                 dropped_full += full
@@ -751,7 +846,7 @@ def summarize(lines):
         a['total_ns'] += row['total_ns']
         a['max_ns'] = max(a['max_ns'], row['max_ns'])
         a['failures'] = a['failures'] + row['failures'] if row['failures_known'] and a['failures'] is not None else None
-    return dict(schema=1, scope='one launch; host wall time; not GPU time or a causal attribution',
+    result = dict(schema=1, scope='one launch; host wall time; not GPU time or a causal attribution',
         benchmark_runs=benchmark_summary(benchmarks.values(), spans), duplicate_benchmark_records=duplicate_benchmarks,
         shader_lead=shader_lead_summary(shader_leads, shader_lead_duplicates, shader_lead_conflicts,
                                         lead_drops, launch_origin, timing_origin),
@@ -792,6 +887,13 @@ def summarize(lines):
                  'gpu_frame_busy and gpu_frame_span group command buffers by the presented callback they completed before, not by the drawable they built. gpu_frame_span includes idle gaps between buffers. Neither is a CPU measurement.',
                  'Older logs have no display or GPU kinds; the display block is then absent, not zero.',
                  'Use a separate log for each launch; anonymous thread ordinals restart per process.'])
+    if gaps is not None:
+        if image_conflict:
+            raise RuntimeError('image table changed within one launch; use one unmodified launch log')
+        scoped = session_scoped or (launch_origin is not None and not evidence_before_launch)
+        result['cpu_gap_correlation'] = correlate_cpu_gaps(
+            gaps, images, spans, frames, correlations, scoped, launch_origin)
+    return result
 
 
 def bounded_lines(path):
@@ -812,7 +914,7 @@ def summarize_input(path, slot):
         return summarize(bounded_lines(path))
     from receive_private_diagnostics import read_diagnostic_session
     session = read_diagnostic_session(path, slot)
-    report = summarize(session['lines'])
+    report = summarize(session['lines'], session_scoped=True)
     report['session'] = dict(slot=slot, build=session['build'], capture=session['capture'])
     return report
 
@@ -839,8 +941,10 @@ def main():
         parser.exit(2, 'Unable to analyze this local log: '+
                     (str(error) if isinstance(error,RuntimeError) else 'file could not be read')+'\n')
     print(json.dumps(result,indent=2,allow_nan=False))
+    cpu_only = result.get('cpu_gap_correlation', {}).get('cpu_only_by_status', {})
     return 0 if result['benchmark_runs'] or result['timing_records'] or result['stall_records'] or result['lock_records'] or \
-        result['shader_lead']['observations'] or result['shader_lead']['drop_records'] else 1
+        result['shader_lead']['observations'] or result['shader_lead']['drop_records'] or \
+        cpu_only.get('complete') or cpu_only.get('partial') else 1
 
 
 if __name__ == '__main__':

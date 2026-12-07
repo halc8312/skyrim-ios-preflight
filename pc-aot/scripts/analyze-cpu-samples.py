@@ -154,11 +154,8 @@ class GapReports:
             if group is not None:
                 group['invalid'] = True
 
-    def summary(self, images, symbols, top):
-        rows = []
-        statuses = dict(complete=0, partial=0, invalid=0)
-        by_present = {relation: dict.fromkeys(GAP_STATES, 0) for relation in ('same', 'different', 'unknown')}
-        rankings = {state: Counter() for state in GAP_STATES}
+    def reports(self, images):
+        """Yield validated observations and their sampled stacks for one launch."""
         for (start, end, present), group in sorted(self.groups.items()):
             header = group['header']
             parts = group['parts']
@@ -173,22 +170,31 @@ class GapReports:
                 missing = [p for p in range(1, header['parts'] + 1) if p not in parts]
                 status = 'partial' if missing else 'complete'
                 main = header['main_thread']
-                relation = 'unknown' if not main or not present else ('same' if main == present else 'different')
                 counts = dict.fromkeys(GAP_STATES, 0)
-                for _, state_id, stack in samples:
-                    state = GAP_STATES[state_id - 1]
-                    counts[state] += 1
-                    if not missing:
-                        by_present[relation][state] += 1
-                        rankings[state][display_name(*stack[0], symbols)] += 1
+                for _, state_id, _ in samples:
+                    counts[GAP_STATES[state_id - 1]] += 1
                 row.update(main_thread=main, sampler_thread=header['sampler_thread'],
                            main_is_present=(main == present) if main and present else None,
                            eligible=header['eligible'], kept=header['kept'],
                            subsampled=header['eligible'] - header['kept'], dropped_gaps=header['dropped'],
                            received_samples=len(samples), missing_parts=missing, observed=counts)
             row['status'] = status
-            statuses[status] += 1
+            yield row, samples
+
+    def summary(self, images, symbols, top):
+        rows = []
+        statuses = dict(complete=0, partial=0, invalid=0)
+        by_present = {relation: dict.fromkeys(GAP_STATES, 0) for relation in ('same', 'different', 'unknown')}
+        rankings = {state: Counter() for state in GAP_STATES}
+        for row, samples in self.reports(images):
+            statuses[row['status']] += 1
             rows.append(row)
+            if row['status'] == 'complete':
+                relation = {None: 'unknown', True: 'same', False: 'different'}[row['main_is_present']]
+                for state, count in row['observed'].items():
+                    by_present[relation][state] += count
+                for _, state_id, stack in samples:
+                    rankings[GAP_STATES[state_id - 1]][display_name(*stack[0], symbols)] += 1
         leaves = {state: [dict(leaf=name, samples=count) for name, count in
                           sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:top]]
                   for state, counts in rankings.items()}

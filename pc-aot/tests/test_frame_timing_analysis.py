@@ -30,6 +30,99 @@ def stalls_v3(items, start, end, busy=0, full=0):
         ' fields=',f' window_start_ns={start} window_end_ns={end} fields=').replace(
         'estimated_end spans=', 'estimated_end,role,source,result spans=')
 
+def cpu_gap(start, end, present, *, main=5, samples='0:1:0@1;2:2:255@0;3:3:0@2', kept=3,
+            part=1, parts=1, dropped=0):
+    return (f'IOS_CPU_GAP schema=1 start_ns={start} end_ns={end} main_thread={main} '
+            f'present_thread={present} sampler_thread={9 if kept else 0} eligible={kept} kept={kept} '
+            f'dropped={dropped} part={part} parts={parts} samples={samples}')
+
+
+class FrameGapCorrelationTests(unittest.TestCase):
+    stage = 'IOS_STAGE sdl-application-entry monotonic=1.000000000'
+    start = (1 << 53) + 11   # Adjacent ticks would collide after conversion to a double.
+    end = start + 120_000_000
+
+    def frame(self, present=5, estimated=0):
+        return stalls([(0, present, self.start, self.end, 0, estimated)])
+
+    def test_exact_integer_identity_keeps_other_present_and_nearby_ticks_separate(self):
+        start, end = self.start, self.end
+        exact = cpu_gap(start, end, 5, main=7, dropped=2)
+        report = analyzer.summarize(iter([self.stage, exact, self.frame(), exact,
+                                         cpu_gap(start, end, 4), cpu_gap(start+1, end, 5),
+                                         cpu_gap(start, end+1, 5), self.frame(3)]))
+        matched, absent = report['longest_sampled_frame_gaps']
+        self.assertEqual((matched['start_ns'], matched['end_ns'], matched['present_thread']), (start, end, 5))
+        self.assertEqual(matched['main_thread_cpu'], dict(status='matched', main_thread=7, main_is_present=False,
+                         sampler_thread=9, eligible=3, kept=3, received_samples=3,
+                         observed={'running':1, 'waiting':1, 'other':1}))
+        self.assertEqual(absent['main_thread_cpu'], {'status':'stall_only'})
+        summary = report['cpu_gap_correlation']
+        self.assertEqual(summary['counts'], dict(matched=1, partial=0, invalid=0, unverified=0, stall_only=1, cpu_only=3))
+        self.assertEqual(len(summary['longest_cpu_only']), 3)
+        self.assertEqual(summary['cpu_reported_other_dropped_gaps'], 2)
+
+    def test_partial_invalid_and_untrusted_records_have_no_attributed_states(self):
+        start, end = self.start, self.end
+        complete = cpu_gap(start, end, 5)
+        partial = cpu_gap(start, end, 5, kept=11, part=2, parts=2, samples='5:2:0@1')
+        image = 'IOS_CPU_IMAGE schema=1 index=0 uuid='+'0'*32+' text_size=2'
+        def evidence(lines):
+            return analyzer.summarize(lines)['longest_sampled_frame_gaps'][0]['main_thread_cpu']
+        for lines, status in [
+            ([self.frame(), complete], 'unverified_launch'),
+            ([self.frame(), self.stage, complete], 'unverified_launch'),
+            ([self.stage, self.frame(0), cpu_gap(start, end, 0)], 'unknown_present_thread'),
+            ([self.stage, self.frame(estimated=1), complete], 'unverified_stall'),
+            ([self.stage, self.frame(), self.frame(estimated=1), complete], 'unverified_stall'),
+            ([self.stage, self.frame(), partial], 'partial'),
+            ([self.stage, self.frame(), complete, complete.replace('main_thread=5','main_thread=6')], 'invalid'),
+            ([self.stage, self.frame(), image, complete], 'invalid')]:
+            with self.subTest(status=status, lines=len(lines)):
+                result = evidence(lines)
+                self.assertEqual(result['status'], status)
+                self.assertNotIn('observed',result)
+        self.assertEqual(evidence([self.stage, self.frame(), partial])['missing_parts'], [1])
+        with self.assertRaisesRegex(RuntimeError, 'multiple launch'):
+            evidence([self.stage, complete, self.stage.replace('1.000','2.000'), self.frame()])
+        with self.assertRaisesRegex(RuntimeError, 'image table changed'):
+            evidence([self.stage, self.frame(), complete, image, image.replace('text_size=2','text_size=3')])
+
+    def test_legacy_output_cpu_only_and_empty_observation(self):
+        plain = analyzer.summarize([self.frame()])
+        self.assertNotIn('main_thread_cpu', plain['longest_sampled_frame_gaps'][0])
+        self.assertNotIn('cpu_gap_correlation', plain)
+        self.assertEqual(plain, analyzer.summarize([self.frame(), 'XIOS_CPU_GAP invalid',
+                        'IOS_CPU_IMAGE schema=1 index=0 uuid='+'a'*32+' text_size=500']))
+        no_samples = cpu_gap(self.start, self.end, 5, samples='', kept=0, dropped=3)
+        out = analyzer.summarize([self.stage, no_samples, stalls([], full=1)])
+        self.assertEqual(out['dropped_full'], 1)
+        self.assertEqual(out['cpu_gap_correlation']['counts']['cpu_only'], 1)
+        out = analyzer.summarize([self.stage, no_samples, self.frame()])
+        self.assertEqual(out['longest_sampled_frame_gaps'][0]['main_thread_cpu']['received_samples'], 0)
+        self.assertEqual(out['cpu_gap_correlation']['cpu_reported_other_dropped_gaps'], 3)
+
+    def test_json_sessions_do_not_supply_each_others_evidence(self):
+        def session(slot, lines):
+            return dict(slot=slot, build=65, lines=lines, excluded_lines=0,
+                        snapshot_bytes=sum(len(line)+1 for line in lines),
+                        capture='live_prefix' if slot=='current' else 'closed')
+        record = cpu_gap(self.start, self.end, 5)
+        bundle = dict(schema=1, app_build=65, report_id='a'*32, sessions=[
+            session('current', [self.frame(), record]), session('previous', [self.frame()])])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'authored.json'
+            path.write_text(json.dumps(bundle))
+            for slot in ('current','previous'):
+                out = subprocess.run([sys.executable,'-B',str(ROOT/'scripts/analyze-frame-timing.py'),
+                                      str(path),'--session',slot], check=True, capture_output=True, text=True)
+                row, = json.loads(out.stdout)['longest_sampled_frame_gaps']
+                if slot == 'current':
+                    self.assertTrue(row['main_thread_cpu']['main_is_present'])
+                else:
+                    self.assertNotIn('main_thread_cpu', row)
+
+
 class FrameTimingAnalysisTests(unittest.TestCase):
     magic_record = ('IOS_BENCHMARK schema=1 run=1 scene=6 status=1 start_ns=1000000000 end_ns=21000000000 '
                     'intervals=1150 total_ns=19990000000 over100=1 max_ns=150000000 p99_ms=24 render=956x440 '
