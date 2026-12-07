@@ -471,3 +471,22 @@ collision or retirement. 13–14 indicate an unconfirmed change or cleanup
 failure. The record contains no filename, character value, guest address,
 profile ID or save data. A successful record does not prove what appeared
 on the display or what a real save restored.
+
+### Original Argonian and Khajiit heads
+
+The owned-input test `test_original_beast_heads_stock_slider_and_save`
+uses `SKYRIM_TEST_SKYRIM_ESM`, its sibling `Skyrim - Meshes.bsa`,
+`SKYRIM_TEST_ECE_DEFAULT_DATA` and `SKYRIM_TEST_OWNED_CLASSIC_LIFT`.
+It resolves the two races' male and female head parts from the master,
+authenticates all eight NIF/TRI files, checks their oriented triangles,
+and matches ECE's 18 signed rows to the original game's key pairs. The
+original slider and vertex functions move vertices for all 36 directions
+on each head using both ordinary and compressed records. From an original
+NPC face of each race and sex, two opposite combinations of 18 coefficients
+also pass the FaceMorphs save/read fixture.
+
+The live trial still refuses these four recipients. Their heads use
+1,219–1,356 vertices and the original game reads the CharGen files from
+the meshes BSA. The installed ECE trial authenticates a loose file opened
+by the guest; the archive stream identity, additional attached face parts,
+and real player save/reload require separate checks.

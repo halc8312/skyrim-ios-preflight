@@ -8,11 +8,16 @@
 #undef f_A511C0
 #undef main
 #include "mod_racemenu_preset.h"
+#ifdef ECE_TEST_BEAST_HEADS
+#include "bsa_classic.h"
+#endif
 
 enum { FIELDS = 18, WORDS = 19 + 4, PAIRS = 0x12593A8, VECTORS = 0x100000,
        ROW_TABLE = 0x180000, STRIDE = 0x134 };
 _Static_assert(FIELDS == (int)SKYRIM_ECE_STOCK_FIELDS, "signed options only");
-_Static_assert(6 * MAX + MAX / 4 < 0x2000, "delta allocation stride");
+enum { DELTA_STRIDE = 0x3000 };
+_Static_assert(6 * MAX + MAX / 4 < DELTA_STRIDE, "delta allocation stride");
+_Static_assert(VECTORS + 2 * FIELDS * DELTA_STRIDE <= ROW_TABLE, "delta storage must not overlap the descriptor array");
 static Morph morph[FIELDS][2];
 static uint32_t key[FIELDS][2], words[WORDS];
 static unsigned field;
@@ -57,7 +62,7 @@ static SkyrimEceStockFace read_part(void) {
             if (!ordinal) continue;
             uint32_t record = RECORDS + 36 * (ordinal - 1);
             assert(!M32(record + 8));
-            load_morph(&morph[i][j], record, VECTORS + 0x2000 * (2 * i + j));
+            load_morph(&morph[i][j], record, VECTORS + DELTA_STRIDE * (2 * i + j));
         }
     }
     /* Let the shared setup read the original vertices with an empty table.
@@ -143,6 +148,27 @@ static unsigned moved(void) {
 }
 
 int main(int argc, char **argv) {
+#ifdef ECE_TEST_BEAST_HEADS
+    if (argc == 4 && !strcmp(argv[1], "--read-original-member")) {
+#ifdef _WIN32
+        assert(_setmode(_fileno(stdout), _O_BINARY) != -1);
+#endif
+        SkyrimBsa *archive = NULL;
+        assert(!skyrim_bsa_open(argv[2], &archive));
+        unsigned matches = 0;
+        for (size_t i = 0; i < skyrim_bsa_count(archive); ++i) {
+            if (strcmp(skyrim_bsa_name(archive, i), argv[3])) continue;
+            uint8_t *bytes;
+            size_t size;
+            assert(!skyrim_bsa_read_limited(archive, i, 2 * 1024 * 1024, &bytes, &size));
+            assert(fwrite(bytes, 1, size, stdout) == size);
+            free(bytes);
+            ++matches;
+        }
+        skyrim_bsa_close(archive);
+        return matches != 1;
+    }
+#endif
     if (argc == 4 && !strcmp(argv[1], "--convert-racemenu")) {
         char json[2048], slot[SKYRIM_ECE_NORD_SLOT_CAPACITY];
         size_t length = fread(json, 1, sizeof json, stdin), slot_size = 0;
