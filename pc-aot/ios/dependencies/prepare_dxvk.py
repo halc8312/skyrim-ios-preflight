@@ -1018,6 +1018,19 @@ def adapt(name: str, text: str) -> str:
         }
         dirty = true;
       }''')
+        text = once(text, '''    if (FVF == 0)
+      return D3D_OK;
+
+    D3D9VertexDecl* decl = nullptr;''', '''    if (FVF == 0)
+      return D3D_OK;
+
+    // Each device interns declarations for nonzero FVF codes; explicit vertex
+    // declarations report zero. Recording still needs to capture a same-value set.
+    const auto current = m_state.vertexDecl.ptr();
+    if (current && current->GetFVF() == FVF && current->GetParent() == this && !ShouldRecord())
+      return D3D_OK;
+
+    D3D9VertexDecl* decl = nullptr;''')
         start = text.index('      // Used args for a given operation.')
         stop = text.index('      D3D9FFShaderKeyFS key;', start)
         text = text[:start] + text[stop:].replace('ArgsMask(', 'd3d9TextureOpArgMask(')

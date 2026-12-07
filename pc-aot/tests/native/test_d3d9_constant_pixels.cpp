@@ -13,6 +13,7 @@ static void require(bool pass, const char* expr, unsigned line) {
 }
 #define EXPECT(x) require((x), #x, __LINE__)
 #define CHECK(x) EXPECT(SUCCEEDED(x))
+#include "d3d9_fvf_pixels.h"
 
 int main() {
     SDL_SetMainReady();
@@ -93,4 +94,5 @@ int main() {
     }
     CHECK(output->UnlockRect());
     std::printf("pixel_checksum=%08x uploads=%lu pixels=%u\n",hash,constantUploads(),w*h);
+    checkFvf(d3d.get(), device.get(), params);
 }

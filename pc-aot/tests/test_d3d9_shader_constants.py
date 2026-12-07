@@ -54,7 +54,11 @@ class ShaderConstantTests(unittest.TestCase):
                          if line.endswith('/src/d3d9/d3d9_device.cpp') and ': /' in line)
         self.assertEqual(Path(built_src).read_text(), source, 'The existing library must use the pinned D3D9 device.')
         old_set = setter(source)
-        new_set = setter(adapter.adapt(source_name, source))
+        staged = adapter.adapt(source_name, source)
+        new_set = setter(staged)
+        def fvf_setter(text):
+            start = text.index('  HRESULT STDMETHODCALLTYPE D3D9DeviceEx::SetFVF(')
+            return text[start:text.index('  HRESULT STDMETHODCALLTYPE D3D9DeviceEx::GetFVF(', start)]
         # Compile the two actual device translation units and share the unchanged objects.
         # Count actual allocSlice/invalidation operations before the upload.
         before = '    constSet.dirty = false;'
@@ -64,12 +68,14 @@ class ShaderConstantTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='d3d9-constants-vk-') as tmp:
             temp = Path(tmp)
             results = []
-            for variant, body in [('pinned', old_set), ('staged', new_set)]:
+            for variant, body, fvf in [('pinned', old_set, fvf_setter(source)), ('staged', new_set, fvf_setter(staged))]:
                 stage = temp / variant
                 stage.mkdir()
                 unit = stage / 'device.cpp'
                 qualified = lambda text: text.replace('HRESULT set(', 'HRESULT D3D9DeviceEx::SetShaderConstants(')
-                unit.write_text(instrumented.replace(qualified(old_set), qualified(body)))
+                fvf = fvf.replace('    auto iter = m_fvfTable.find(FVF);', '    ++fvfTableLookups;\n    auto iter = m_fvfTable.find(FVF);')
+                unit.write_text('static unsigned fvfTableLookups;\nextern "C" unsigned fvfLookups() { return fvfTableLookups; }\n'
+                                + instrumented.replace(qualified(old_set), qualified(body)).replace(fvf_setter(source), fvf))
                 obj = stage / 'device.o'
                 subprocess.run([link[0], *compile_flags, '-c', str(unit), '-o', str(obj)], check=True, cwd=build)
                 command = link[:]
@@ -87,9 +93,14 @@ class ShaderConstantTests(unittest.TestCase):
                 result = next(line for line in output.splitlines() if line.startswith('pixel_checksum='))
                 print(variant, result, flush=True)
                 fields = dict(token.split('=') for token in result.split())
-                results.append((fields['pixel_checksum'], int(fields['uploads'])))
+                fvf_result = next(line for line in output.splitlines() if line.startswith('fvf_lookups='))
+                print(variant, fvf_result, flush=True)
+                fvf_fields = dict(token.split('=') for token in fvf_result.split())
+                self.assertEqual(fvf_fields['fvf_pixels'], '1024')
+                results.append((fields['pixel_checksum'], int(fields['uploads']), int(fvf_fields['fvf_lookups'])))
             self.assertEqual(results[0][0], results[1][0])
             self.assertLess(results[1][1], results[0][1])
+            self.assertEqual((results[0][2], results[1][2]), (64, 8))
 
 
 if __name__ == '__main__':
