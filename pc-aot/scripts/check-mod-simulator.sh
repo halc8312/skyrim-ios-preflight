@@ -99,7 +99,7 @@ elif sys.argv[4] == "dll-probe":
 elif sys.argv[4] == "native-menu":
     required = {"native-menu-compact"}
 elif sys.argv[4] == "racemenu-presets":
-    required = {"racemenu-relative-presets", "racemenu-restart", "racemenu-18-stock-sliders"}
+    required = {"racemenu-relative-presets", "racemenu-restart", "racemenu-18-stock-sliders", "racemenu-nord-male-stock-sliders"}
 elif sys.argv[4] == "ece-presets":
     required = ece | {"ece-bundled-arabic", "ece-bundled-japanese"}
     if os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1":

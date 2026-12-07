@@ -29,11 +29,11 @@ typedef struct {
     uint32_t present, other_rows;
     float value[SKYRIM_ECE_STOCK_FIELDS];
 } SkyrimEceStockFace;
-/* Create a new standard-only slot for an explicitly chosen female Nord.
+/* Create a new standard-only slot for the current Nord recipient.
  * Source values are in TESNPC option order. Only an exact binary32 round trip
  * of all 18 values succeeds. Output is written atomically, excluding NUL. */
 enum { SKYRIM_ECE_NORD_SLOT_CAPACITY = 512 };
-SkyrimEceSlotStatus skyrim_ece_nord_slot_from_stock(const float *values, size_t count,
+SkyrimEceSlotStatus skyrim_ece_nord_slot_from_stock(bool female, const float *values, size_t count,
                                                     char *output, size_t capacity, size_t *length);
 unsigned skyrim_ece_slot_field_id(unsigned index);
 SkyrimEceSlotStatus skyrim_ece_slot_face_preview(const char *slot, size_t length, SkyrimEceStockFace *out);

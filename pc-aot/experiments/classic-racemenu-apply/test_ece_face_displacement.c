@@ -142,6 +142,8 @@ static unsigned moved(void) {
 }
 
 int main(int argc, char **argv) {
+    bool male = argc > 2 && !strcmp(argv[argc - 1], "--male");
+    if (male) --argc;
     const bool report_xyz = argc == 3 && !strcmp(argv[2], "--dense-xyz");
     const bool loaded = argc == 3 && !strcmp(argv[2], "--loaded-face");
     assert(argc == 2 || report_xyz || loaded);
@@ -157,6 +159,11 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < WORDS; ++i) prior[i] = word();
     }
     SkyrimEceStockFace face = read_part();
+    if (male) {
+        M32(MENU + 0xF4) = 0;
+        M32(MENU + 0xC0) = ROWS;
+        M32(MENU + 0xCC) = 0; /* The female array cannot supply any row. */
+    }
     if (!loaded) selected = face.present;
     if (argc == 2) {
         for (unsigned i = 0; i < FIELDS; ++i) {

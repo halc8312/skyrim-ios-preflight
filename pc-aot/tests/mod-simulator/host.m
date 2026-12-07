@@ -17,6 +17,7 @@
 #include "PcGuestModHooksABI.h"
 #include "ece_nose_edit.h"
 #include "mod_ece_request.h"
+#include "mod_ece_profile.h"
 #include "mod_ece_camera.h"
 #ifdef SKYRIM_IOS_ECE_HEAD_EXPORT
 #include "mod_ece_head_export.h"
@@ -260,6 +261,7 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
     BOOL source = [pid isEqual:@"ECED0001-0000-4000-8000-000000000001"];
     BOOL raceStock = eceStage(@"-InspectRaceMenuStock");
     BOOL face = eceStage(@"-ECETrialFace") || raceStock;
+    BOOL female = !raceStock || !eceStage(@"-RaceMenuMale");
     if (!eceStage(@"-ECETrialCopy") && !face) {
         if (!source || skyrim_ece_request_snapshot().enabled)
             [NSException raise:NSInternalInconsistencyException format:@"Expected the ordinary ECE fixture profile"];
@@ -283,7 +285,8 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
         [NSException raise:NSInternalInconsistencyException format:@"Cannot bind fixture profile"];
     SkyrimEceView current = skyrim_ece_request_snapshot();
     SkyrimEceOwner owner;
-    if (!eceStage(@"-TestECEJournalShortcut") && !skyrim_ece_request_open(&current.scope, (const struct CPU *)&token, 0x10000, 0x20000, 0x30000, face, &owner))
+    if (!eceStage(@"-TestECEJournalShortcut") && !skyrim_ece_request_open_race(&current.scope, (const struct CPU *)&token, 0x10000, 0x20000, 0x30000,
+                                                               face, 0x13746, female, &owner))
         [NSException raise:NSInternalInconsistencyException format:@"Cannot open fixture menu"];
     __weak UIWindow *weakWindow = window;
     [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
@@ -299,9 +302,11 @@ static void eceFixture(UIWindow *window, NSURL *fixtures, NSString *active, NSSt
             NSData *copy = [NSData dataWithContentsOfFile:[active stringByAppendingPathComponent:name]];
             uint8_t digest[CC_SHA256_DIGEST_LENGTH];
             SkyrimEceStockFace stored = {0};
-            if (!v.stock_face || v.choice.kind != SKYRIM_ECE_IMPORTED || v.choice.index != 1 ||
+            if (!v.stock_face || v.player_female != female || v.choice.kind != SKYRIM_ECE_IMPORTED ||
+                v.choice.index != (female ? 1u : 2u) ||
                 !copy.length || copy.length > SKYRIM_ECE_NORD_SLOT_CAPACITY ||
                 !CC_SHA256(copy.bytes, (CC_LONG)copy.length, digest) || memcmp(digest,v.choice.digest,sizeof digest) ||
+                skyrim_ece_reference(copy.bytes, copy.length, 0).stock_head != (female ? 0x51623u : 0x5162fu) ||
                 skyrim_ece_slot_face_preview(copy.bytes,copy.length,&stored) != SKYRIM_ECE_SLOT_OK ||
                 stored.present != 0x3ffff || memcmp(&stored, &v.choice.face, sizeof stored) ||
                 stored.value[0] != 0.25f || stored.value[1] != 0.75f || stored.value[17] != -0.5f)

@@ -121,7 +121,7 @@ deployed bytes before offering the bounded standard slider value to the menu.
 Game/save persistence and visual results require an iPhone check.
 
 In an ECE test profile with the face commit enabled, open character creation
-as a female Nord, open the enabled preset package from Settings → MOD and
+as a Nord (male or female), open the enabled preset package from Settings → MOD and
 choose its `.jslot` row. This creates a new numbered ECE slot in that
 profile. Confirm **Apply face settings** and close Settings so the game can
 process the request. The original package stays intact. Cancelling leaves
@@ -131,12 +131,22 @@ The adapter transfers all 18 signed standard sliders exactly or refuses the
 copy. The nineteenth option, the four discrete selectors, head parts, tint,
 body, sculpt and custom shapes stay outside this action. The preset does not
 establish the source character's race or sex. The user explicitly chooses
-the female Nord recipient. The source must win in both the selected and
+the active Nord recipient. A fresh slot records that character’s sex, and the
+commit rejects a slot for a different sex. On the stock male head, the negative
+jaw-depth key (JawBack) has no TRI record. LE saves its value without moving
+vertices on that head for this direction. The source must win in both the selected and
 running profiles and match the deployed copy. The live ECE coordinator checks
 the current profile, menu generation, player and slot digest again before
 applying. In the ordinary profile the single Nose Height action remains
 available. Verify the visible change and reload a separate manual save on the
 iPhone before reporting a device result.
+
+For the offline Nord male check, set `SKYRIM_TEST_ECE_NORD_MALE_NIF` to the
+original `meshes/actors/character/character assets/malehead.nif` from
+`Skyrim - Meshes.bsa`. The test checks its digest and triangle topology
+against the authenticated ECE head, exercises both signs of every slider
+through the original game functions, and reads copied male Nord saves from
+`SKYRIM_TEST_ECE_ESS_LIST`.
 
 The native tests cover direct staging, ZIP discovery, same-named files in
 different folders, collision precedence, disabled overrides and unsafe paths.

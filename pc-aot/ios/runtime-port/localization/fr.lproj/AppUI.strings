@@ -1060,8 +1060,8 @@
 "This XML format is outside the HDT PE 14.28 default-system check." = "La vérification du système par défaut de HDT PE 14.28 ne couvre pas ce format XML.";
 "The XML or its physics object references could not be verified." = "Impossible de vérifier le XML ou ses références aux objets physiques.";
 "A later enabled MOD supplies this preset. Open that MOD to select its copy." = "Un autre mod activé, placé plus bas, fournit ce préréglage. Ouvrez ce mod pour sélectionner sa copie.";
-"Copy 18 standard sliders for a female Nord" = "Copier 18 réglages standard pour une Nordique";
-"Open character creation with a female Nord in the running ECE test profile." = "Ouvrez la création de personnage avec une Nordique dans le profil de test ECE actif.";
+"Copy 18 standard sliders for the current Nord" = "Copier les 18 réglages standard pour le personnage nordique actuel";
+"Open character creation with a Nord in the running ECE test profile." = "Ouvrez la création de personnage avec un personnage nordique dans le profil de test ECE actif.";
 "Restart to load this preset in the ECE test profile." = "Redémarrez l’application pour charger ce préréglage dans le profil de test ECE.";
 "This preset's 18 standard sliders cannot all be copied exactly." = "Impossible de copier exactement les 18 réglages standard de ce préréglage.";
 "Could not create a new ECE slot in this profile." = "Impossible de créer un nouvel emplacement ECE dans ce profil.";

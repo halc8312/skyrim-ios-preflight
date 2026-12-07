@@ -186,7 +186,7 @@ static void check_wire(bool edit) {
     SkyrimRaceMenuPreset selected;
     SkyrimEceStockFace face;
     assert(skyrim_racemenu_preset_parse(json, length, &selected) == SKYRIM_RACEMENU_PRESET_OK);
-    assert(skyrim_ece_nord_slot_from_stock(selected.morphs, SKYRIM_ECE_STOCK_FIELDS,
+    assert(skyrim_ece_nord_slot_from_stock(true, selected.morphs, SKYRIM_ECE_STOCK_FIELDS,
                                            slot, sizeof slot, &slot_length) == SKYRIM_ECE_SLOT_OK);
     assert(skyrim_ece_slot_face_preview(slot, slot_length, &face) == SKYRIM_ECE_SLOT_OK);
     for (unsigned i = 0; i < SKYRIM_ECE_STOCK_FIELDS; ++i) {

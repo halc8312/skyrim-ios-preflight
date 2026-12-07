@@ -787,7 +787,7 @@ static void try_face(const uint8_t digest[32]) {
     assert(batch.fields == (unsigned)__builtin_popcount(choice.face.present));
     uint32_t before[SKYRIM_ECE_STOCK_FIELDS + 5];
     memcpy(before, MEM + MORPHS, sizeof before);
-    if (testing("face_tamper") || !strncmp(test,"face_race_wrong_",16)) {
+    if (testing("face_tamper") || testing("face_racemenu_mismatch_male") || !strncmp(test,"face_race_wrong_",16)) {
         assert(!notify(SkyrimEceCommitDispatch) && !stock && !marked());
         assert(skyrim_ece_request_snapshot().status == SKYRIM_ECE_REFUSED);
         return;
@@ -818,14 +818,15 @@ static void try_face(const uint8_t digest[32]) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && !strcmp(argv[1], "--copy-jslot")) {
+    if (argc == 2 && (!strcmp(argv[1], "--copy-jslot") || !strcmp(argv[1], "--copy-male-jslot"))) {
         char json[4096], copy[SKYRIM_ECE_NORD_SLOT_CAPACITY];
         size_t size = fread(json, 1, sizeof json, stdin), length;
         assert(feof(stdin) && size);
         SkyrimRaceMenuPreset selected;
         assert(skyrim_racemenu_preset_parse(json, size, &selected) == SKYRIM_RACEMENU_PRESET_OK);
-        assert(skyrim_ece_nord_slot_from_stock(selected.morphs, SKYRIM_ECE_STOCK_FIELDS,
-                                            copy, sizeof copy, &length) == SKYRIM_ECE_SLOT_OK);
+        bool female = strcmp(argv[1], "--copy-male-jslot") != 0;
+        assert(skyrim_ece_nord_slot_from_stock(female, selected.morphs, SKYRIM_ECE_STOCK_FIELDS,
+                                               copy, sizeof copy, &length) == SKYRIM_ECE_SLOT_OK);
         FILE *staged = fopen("fixture-stage", "wbx");
         assert(staged && fwrite(copy, 1, length, staged) == length && !fclose(staged));
         int directory = open("profile", O_RDONLY | O_DIRECTORY);
@@ -870,7 +871,8 @@ int main(int argc, char **argv) {
         strcpy((char *)MEM+PATH,"actors/character/character assets/maleheadcustomizations.tri");
         strcpy((char *)MEM+PATH+128,"Actors/Character/Character Assets/MaleHead.nif");
     }
-    if (!strncmp(test, "face_race_", 10) || !strncmp(test,"world_named",11)) {
+    if (!strncmp(test, "face_race_", 10) || !strncmp(test,"world_named",11) ||
+        testing("face_racemenu_copy_male") || testing("face_racemenu_mismatch_male")) {
         put(RACE+0xc, (uint32_t)strtoul(argv[5], NULL, 10));
         put(PART+0xc, (uint32_t)strtoul(argv[6], NULL, 10));
         uint32_t index = get(RACE+0xc)>>24;

@@ -3638,7 +3638,7 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
         c.textLabel.text = T(@"Apply Nose Height on next launch", @"次回起動時に鼻の高さを反映");
 #if defined(SKYRIM_IOS_ECE_PRESET_EDIT) && (defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI))
         if (self.raceMenuStockCopy)
-            c.textLabel.text = T(@"Copy 18 standard sliders for a female Nord", @"ノルド女性用の標準スライダー18項目をコピー");
+            c.textLabel.text = T(@"Copy 18 standard sliders for the current Nord", @"現在のノルド用に標準スライダー18項目をコピー");
 #endif
         NSString *file = self.raceMenuFiles[row - self.lines.count];
         c.textLabel.text = [c.textLabel.text stringByAppendingFormat:@"\n%@", file];
@@ -4087,9 +4087,9 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
     if (!identity || memcmp(uuid, seen.scope.profile, sizeof uuid) || ![pid isEqual:activeProfile] || ![pid isEqual:SelectedProfile()[@"id"]] || !EceTrialUsable(profile) ||
         !(pc_guest_mod_hooks_selected() & PC_GUEST_MOD_HOOK_ECE_NOSE_COMMIT) ||
         !seen.enabled || !seen.stock_face || !seen.menu_open || seen.quarantined || EceFaceAwaitingGame(&seen) ||
-        seen.player_race != 0x13746 || !seen.player_female) {
-        Notice(T(@"Open character creation with a female Nord in the running ECE test profile.",
-                 @"起動中のECE試験用プロファイルで、ノルド女性のキャラクター作成画面を開いてください。"));
+        seen.player_race != 0x13746) {
+        Notice(T(@"Open character creation with a Nord in the running ECE test profile.",
+                 @"起動中のECE試験用プロファイルで、ノルドのキャラクター作成画面を開いてください。"));
         return;
     }
     if (![RaceMenuWinningPreset(package, launchPackageIds, file, NULL) isEqual:data] ||
@@ -4100,7 +4100,7 @@ static void CopyRaceMenuStock(SKListController *screen, NSDictionary *profile, N
     char bytes[SKYRIM_ECE_NORD_SLOT_CAPACITY];
     size_t size;
     _Static_assert(SKYRIM_ECE_STOCK_FIELDS + 1 == SKYRIM_RACEMENU_MORPHS, "stock face orders");
-    if (skyrim_ece_nord_slot_from_stock(preset->morphs, SKYRIM_ECE_STOCK_FIELDS, bytes, sizeof bytes, &size)
+    if (skyrim_ece_nord_slot_from_stock(seen.player_female, preset->morphs, SKYRIM_ECE_STOCK_FIELDS, bytes, sizeof bytes, &size)
             != SKYRIM_ECE_SLOT_OK) {
         Notice(T(@"This preset's 18 standard sliders cannot all be copied exactly.", @"このプリセットの標準スライダー18項目をすべて正確にコピーできません。"));
         return;

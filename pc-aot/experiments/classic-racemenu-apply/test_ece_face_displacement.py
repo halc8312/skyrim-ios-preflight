@@ -1,4 +1,4 @@
-"""Offline stock slider displacement on the six pinned ECE 1.59 female parts.
+"""Offline stock slider displacement on pinned ECE 1.59 female parts and the Nord male head.
 
 SKYRIM_TEST_ECE_DEFAULT_DATA enables the full TRI scan. Also set
 SKYRIM_TEST_OWNED_CLASSIC_LIFT to exercise original LE functions. No game
@@ -22,7 +22,7 @@ from test_ece_nose_vertices import ASSETS, PARTS, ROOT, HERE, PORT, fixture_sour
 from test_mod_archive import ECE_PRESETS
 from test_mod_ece_face_preview import IDS
 from test_mod_ece_profile import MARKERS, SLIDERS
-from ece_ess_face import read_save
+from ece_ess_face import Cursor, read_save
 
 # Bit i denotes signed FaceMorphs option i. Columns are minus, plus.
 # Part order is head, eyes, mouth, brows, left mask, right mask.
@@ -280,6 +280,72 @@ class FaceDisplacementTests(unittest.TestCase):
                     active = masks(list(zip(counts[0:36:2], counts[1:36:2])))
                     self.assertEqual(active, (PACKED_MOVES if packed else PRESENT)[part - 1])
                     self.assertEqual(counts[-1], NORD_MOVED[packed][part - 1])
+
+    def test_owned_nord_male_head_stock_slider_and_save(self):
+        owned = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")
+        model = os.environ.get("SKYRIM_TEST_ECE_NORD_MALE_NIF")
+        saved = os.environ.get("SKYRIM_TEST_ECE_ESS_LIST")
+        if not (owned and model and saved):
+            self.skipTest("Requires original Classic lift, malehead.nif from the vanilla meshes BSA and Nord male saves")
+        from test_ece_head_mesh import shape_source
+        root, pairs = self.inputs()
+        nif = Path(model).read_bytes()
+        self.assertEqual(hashlib.sha256(nif).hexdigest(), "9e41ab7d699aa7bfe8cff273f5c9aa0264b2a626d7f7c77c424f77b1defa49da")
+        name, n, triangles, xyz, indices = shape_source(nif)
+        self.assertEqual((name, n, triangles), (b"MaleHeadIMF", 898, 1694))
+        blob = pinned(root, ASSETS / "maleheadcustomizations.tri", 783120,
+                      "8b33d232b12268921eea35a4abd9a283e2c757e4f52ed02ba652a9ffd77774c1")
+        _, records = scan(blob, n, 134)
+        tri_indices = struct.unpack_from(f"<{3 * triangles}I", blob, 64 + n * 12)
+        for i in range(0, len(indices), 3):
+            a, b, c = indices[i:i + 3]
+            self.assertIn(tri_indices[i:i + 3], ((a, b, c), (b, c, a), (c, a, b)))
+        signs = [[lookup(records, k) for k in pair] for pair in pairs]
+        self.assertEqual(masks(signs), (0x3ffef, 0x3ffff))
+        self.assertEqual(pairs[4][0], b"JawBack")
+        preset = (b"# CharacterMakingExtender face data\n# version: 2.0\n# 'uniqueID, value' pair\n"
+                  b"# SkyrimIOS race: NordRace\n# SkyrimIOS sex: 0\n")
+        for i, field in enumerate(IDS):
+            value = ((i % 5) + 1) / 8 * (-1 if i % 2 else 1)
+            preset += f"{field}, {value}\n".encode()
+        stock = Path(owned).resolve()
+        shape = (0, n, 134, struct.pack(f"<{len(xyz)}f", *xyz), signs)
+        data = self.stream(shape, preset, self.addresses(stock, pairs))
+        exe = self.build(stock)
+        for packed, expected_moved in ((0, 898), (1, 649)):
+            result = subprocess.run([exe, str(packed), "--male"], input=data, capture_output=True,
+                                    check=True, cwd=exe.parent, timeout=30)
+            counts = [int(v) for v in result.stdout.split()]
+            self.assertEqual(len(counts), 37)
+            self.assertEqual(masks(tuple(zip(counts[:36:2], counts[1:36:2]))), (0x3ffef, 0x3ffff))
+            self.assertEqual(counts[-1], expected_moved)
+
+        # Track only this player's recorded Nord male identity. Other saves
+        # can coexist in the owner's list. Never write their bytes.
+        starts = set()
+        for save in Path(saved).read_text(encoding="utf-8").splitlines():
+            with open(save, "rb") as f:
+                self.assertEqual(f.read(13), b"TESV_SAVEGAME")
+                size, = struct.unpack("<I", f.read(4))
+                self.assertLessEqual(size, 4096)
+                header = Cursor(f.read(size))
+            self.assertEqual(header.n(4), 9)
+            header.n(4)
+            header.field()
+            header.n(4)
+            header.field()
+            header.field()
+            if bytes(header.field()) != b"NordRace" or header.n(2) != 0:
+                continue
+            face = read_save(save)
+            if face.status == "present":
+                starts.add(struct.pack("<23I", *face.morph, *face.preset))
+        self.assertTrue(starts, "Requires a recorded Nord male player face")
+        for prior in starts:
+            for mask in (0x3ffff, 0x15555):
+                subprocess.run([exe, "1", "--loaded-face", "--male"],
+                               input=struct.pack("<I", mask) + prior + data,
+                               check=True, stdout=subprocess.PIPE, cwd=exe.parent, timeout=30)
 
     def test_owned_existing_face_full_and_sparse_round_trip(self):
         owned = os.environ.get("SKYRIM_TEST_OWNED_CLASSIC_LIFT")

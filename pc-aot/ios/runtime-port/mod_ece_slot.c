@@ -310,12 +310,15 @@ SkyrimEceSlotStatus skyrim_ece_slot_edit(const char *slot, size_t length, const 
     return SKYRIM_ECE_SLOT_OK;
 }
 
-SkyrimEceSlotStatus skyrim_ece_nord_slot_from_stock(const float *values, size_t count,
+SkyrimEceSlotStatus skyrim_ece_nord_slot_from_stock(bool female, const float *values, size_t count,
                                                     char *output, size_t capacity, size_t *length) {
     char slot[SKYRIM_ECE_NORD_SLOT_CAPACITY] =
         "# CharacterMakingExtender face data\n# version: 2.0\n# 'uniqueID, value' pair\n"
-        "# SkyrimIOS race: NordRace\n# SkyrimIOS sex: 1\n";
+        "# SkyrimIOS race: NordRace\n";
     size_t used = strlen(slot);
+    const char *sex = female ? "# SkyrimIOS sex: 1\n" : "# SkyrimIOS sex: 0\n";
+    memcpy(slot + used, sex, strlen(sex));
+    used += strlen(sex);
     if (!values || count != SKYRIM_ECE_STOCK_FIELDS || !output || !length ||
         overlaps(values, count * sizeof *values, output, capacity) ||
         overlaps(values, count * sizeof *values, length, sizeof *length) ||

@@ -182,17 +182,21 @@ class EceLiveTests(unittest.TestCase):
                         dest = root / "Data" / COMMON / source.name
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(source, dest)
-                if case == "face_racemenu_copy":
+                if case in ("face_racemenu_copy", "face_racemenu_copy_male", "face_racemenu_mismatch_male"):
+                    if case.endswith("_male"):
+                        race_id, head_id = 0x13746, 0x5162f
                     values = [(i + 1) / 32 for i in range(18)]
                     document = {"morphs": {"default": {"morphs": values + [0.875], "presets": [2, 1, 0, 3]},
                                            "custom": [{"unused": 99}]}, "headParts": [{"formId": 123}]}
                     source = (root / "Authored.jslot")
                     original = json.dumps(document).encode()
                     source.write_bytes(original)
-                    subprocess.run([self.driver, "--copy-jslot"], input=source.read_bytes(), cwd=tmp,
+                    copy_command = "--copy-male-jslot" if case == "face_racemenu_copy_male" else "--copy-jslot"
+                    subprocess.run([self.driver, copy_command], input=source.read_bytes(), cwd=tmp,
                                    check=True, timeout=10)
                     self.assertEqual(source.read_bytes(), original)
                     preset = imported.read_bytes()
+                    self.assertIn(b"# SkyrimIOS sex: " + (b"0" if copy_command == "--copy-male-jslot" else b"1"), preset.splitlines())
                     rows = [r.split(b",") for r in preset.splitlines() if not r.startswith(b"#")]
                     self.assertEqual([(int(i), float(x)) for i, x in rows], list(zip(IDS, values)))
                 else:
@@ -234,7 +238,7 @@ class EceLiveTests(unittest.TestCase):
                        "post_npc post_shown post_pointer marker")
 
     def test_apply_existing_face_and_preserve_omitted_fields(self):
-        self.run_cases("success", "face_all face_sparse face_draft face_racemenu_copy")
+        self.run_cases("success", "face_all face_sparse face_draft face_racemenu_copy face_racemenu_copy_male")
 
     def test_apply_only_the_matching_live_race_and_head(self):
         self.run_cases("success", "face_race_breton face_race_imperial face_race_redguard face_race_nordvampire "
@@ -253,7 +257,7 @@ class EceLiveTests(unittest.TestCase):
         self.run_cases("before", "face_race_wrong_plugin face_race_wrong_winner")
 
     def test_face_requires_the_same_load_and_unambiguous_live_rows(self):
-        self.run_cases("before", "face_other_save face_missing_slider face_duplicate face_tamper")
+        self.run_cases("before", "face_other_save face_missing_slider face_duplicate face_tamper face_racemenu_mismatch_male")
 
     def test_world_fresh_fod_lifetime(self):
         self.run_cases("world","world")

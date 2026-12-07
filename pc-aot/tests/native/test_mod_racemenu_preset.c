@@ -25,11 +25,11 @@ int main(int argc, char **argv) {
         memset(slot, 0x5a, sizeof slot);
         memcpy(original, slot, sizeof slot);
         size_t length = 777;
-        assert(skyrim_ece_nord_slot_from_stock(out.morphs, 19, slot, sizeof slot, &length) == SKYRIM_ECE_SLOT_BAD_EDIT);
+        assert(skyrim_ece_nord_slot_from_stock(true, out.morphs, 19, slot, sizeof slot, &length) == SKYRIM_ECE_SLOT_BAD_EDIT);
         assert(length == 777 && !memcmp(slot, original, sizeof slot));
-        SkyrimEceSlotStatus result = skyrim_ece_nord_slot_from_stock(out.morphs, 18, slot, 1, &length);
+        SkyrimEceSlotStatus result = skyrim_ece_nord_slot_from_stock(true, out.morphs, 18, slot, 1, &length);
         assert(result != SKYRIM_ECE_SLOT_OK && length == 777 && !memcmp(slot, original, sizeof slot));
-        result = skyrim_ece_nord_slot_from_stock(out.morphs, 18, slot, sizeof slot, &length);
+        result = skyrim_ece_nord_slot_from_stock(true, out.morphs, 18, slot, sizeof slot, &length);
         if (result != SKYRIM_ECE_SLOT_OK) {
             assert(length == 777 && !memcmp(slot, original, sizeof slot));
             free(buf);
