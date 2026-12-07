@@ -1059,3 +1059,4 @@
 "Rigid bodies: %u · Constraints: %u" = "Corps rigides : %u · Contraintes : %u";
 "This XML format is outside the HDT PE 14.28 default-system check." = "La vérification du système par défaut de HDT PE 14.28 ne couvre pas ce format XML.";
 "The XML or its physics object references could not be verified." = "Impossible de vérifier le XML ou ses références aux objets physiques.";
+"A later enabled MOD supplies this preset. Open that MOD to select its copy." = "Un autre mod activé, placé plus bas, fournit ce préréglage. Ouvrez ce mod pour sélectionner sa copie.";

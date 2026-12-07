@@ -67,6 +67,11 @@ ssize_t __wrap_read(int fd, void *buf, size_t size) {
 }
 #endif
 
+static void print_preset(const char *relative, void *ctx) {
+    (void)ctx;
+    puts(relative);
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
 #ifdef TEST_DEPLOY_DIR_ERRORS
@@ -74,6 +79,26 @@ int main(int argc, char **argv) {
     fault_path = getenv("TEST_DEPLOY_DIR_PATH");
     if (fault_operation && !fault_path) return 2;
 #endif
+    if (!strcmp(argv[1], "presets") || !strcmp(argv[1], "read-preset")) {
+        int dir = open(argv[2], O_RDONLY | O_DIRECTORY);
+        if (dir < 0) return 2;
+        int error = 0;
+        if (argc == 3) error = skyrim_mod_list_racemenu_presets(dir, print_preset, NULL);
+        else {
+            int fd = skyrim_mod_open_racemenu_preset(dir, argv[3]);
+            if (fd < 0) error = errno;
+            else {
+                char buf[4096];
+                ssize_t n;
+                while ((n = read(fd, buf, sizeof buf)) > 0) fwrite(buf, 1, n, stdout);
+                if (n < 0) error = errno;
+                close(fd);
+            }
+        }
+        close(dir);
+        if (error) printf("error %d\n", error);
+        return 0;
+    }
     if (!strcmp(argv[1], "signature") && argc == 3) {
         uint64_t signature = 0;
         int error = skyrim_tree_signature(argv[2], &signature);

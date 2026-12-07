@@ -83,6 +83,49 @@ class ModArchiveTests(unittest.TestCase):
         # Existing files are never replaced.
         self.assertIn("extract CoolMod.esp write", self.run_driver("extract", z, dest))
 
+    def test_nested_racemenu_presets_from_zip_folder_and_deployed_winner(self):
+        with tempfile.TemporaryDirectory(dir=self.dir) as temp:
+            root = Path(temp)
+            game, one, two = (root / name for name in ("game", "one", "two"))
+            (game / "Data").mkdir(parents=True)
+            one.mkdir()
+            prefix = "skse/plugins/CharGen/Presets"
+            z = self.make_zip("nested-racemenu.zip", {
+                f"Bundle/Data/{prefix}/Nord/Shared.jslot": b"nord",
+                f"Bundle/Data/{prefix}/Elf/Shared.jslot": b"elf",
+                f"Bundle/Data/{prefix}/ignored.txt": b"other",
+                "Bundle/Data/elsewhere.jslot": b"wrong root",
+            })
+            before = z.read_bytes()
+            self.run_driver("extract", z, one)
+            self.assertEqual(set(self.run_driver("presets", one).splitlines()), {"Nord/Shared.jslot", "Elf/Shared.jslot"})
+            upper = two / prefix / "eLf" / "Shared.JSLOT"
+            upper.parent.mkdir(parents=True)
+            upper.write_text("later")
+            view = root / "view"
+            for key, pkgs, expected in [("both", (one, two), "later"), ("disabled", (one,), "elf")]:
+                self.assertIn("deploy 0", self.run_driver("deploy", game, view, root / "conflicts", key, *pkgs))
+                self.assertEqual(self.run_driver("read-preset", view / "Data", "ELF/shared.jslot"), expected)
+                self.assertEqual(self.run_driver("read-preset", view / "Data", "nord/shared.jslot"), "nord")
+            self.assertEqual(z.read_bytes(), before)
+            self.assertEqual(list((game / "Data").iterdir()), [])
+
+    def test_racemenu_rejects_alias_links_and_invalid_relative_names(self):
+        with tempfile.TemporaryDirectory(dir=self.dir) as temp:
+            root = Path(temp)
+            presets = root / "Skse/Plugins/Chargen/Presets"
+            presets.mkdir(parents=True)
+            (presets / "Face.jslot").write_bytes(b"ok")
+            (presets / "jump").symlink_to(root, target_is_directory=True)
+            (presets / "alias.jslot").symlink_to(presets / "Face.jslot")
+            self.assertEqual(self.run_driver("presets", root).splitlines(), ["Face.jslot"])
+            for name in ["jump/child.jslot", "alias.jslot", "../Face.jslot", "./Face.jslot",
+                         "/Face.jslot", "nested\\\\Face.jslot", "Face.jslot/../Face.jslot", ".jslot"]:
+                self.assertTrue(self.run_driver("read-preset", root, name).startswith("error "), name)
+            if not (presets / "FACE.JSLOT").exists():
+                (presets / "FACE.JSLOT").write_bytes(b"different")
+                self.assertEqual(self.run_driver("read-preset", root, "Face.jslot"), f"error {errno.EEXIST}\n")
+
     def test_bare_enb_is_staged_outside_the_game_data_with_no_binaries(self):
         archive = self.make_zip("bare-preset.zip", {
             "Preset/EnbSeries.INI": b"[EFFECT]\nEnableEffect=true\n",

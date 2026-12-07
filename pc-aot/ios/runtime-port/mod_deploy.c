@@ -307,6 +307,106 @@ static int ece_scan(int dir, const char *name, char *found, EceInventory *invent
     return error;
 }
 
+static int preset_child(int dir, const char *name, int directory) {
+    char found[NAME_MAX + 1];
+    int error = ece_scan(dir, name, found, NULL, 65536);
+    if (error || !found[0]) { errno = error ? error : ENOENT; return -1; }
+    struct stat before, after;
+    if (fstatat(dir, found, &before, AT_SYMLINK_NOFOLLOW)) return -1;
+    if (directory ? !S_ISDIR(before.st_mode) : !S_ISREG(before.st_mode)) { errno = EINVAL; return -1; }
+    int fd = openat(dir, found, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (directory ? O_DIRECTORY : 0));
+    if (fd < 0) return -1;
+    if (fstat(fd, &after)) error = errno;
+    else if (before.st_dev != after.st_dev || before.st_ino != after.st_ino) error = ESTALE;
+    if (error) { close(fd); errno = error; return -1; }
+    return fd;
+}
+
+static int preset_root(int data) {
+    static const char *const parts[] = {"SKSE", "Plugins", "CharGen", "Presets"};
+    int dir = openat(data, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    for (size_t i = 0; dir >= 0 && i < sizeof parts / sizeof parts[0]; ++i) {
+        int next = preset_child(dir, parts[i], 1);
+        int error = errno;
+        close(dir);
+        dir = next;
+        errno = error;
+    }
+    return dir;
+}
+
+static int preset_filename(const char *name) {
+    size_t n = strlen(name);
+    return n > 6 && !strcasecmp(name + n - 6, ".jslot");
+}
+
+int skyrim_mod_open_racemenu_preset(int data, const char *relative) {
+    char path[4096];
+    const size_t n = relative ? strnlen(relative, sizeof path) : 0;
+    if (!n || n >= sizeof path || skyrim_zip_normalize(relative, n, 1, path, sizeof path) != 1 ||
+        strcmp(path, relative) || !preset_filename(strrchr(path, '/') ? strrchr(path, '/') + 1 : path)) {
+        errno = EINVAL;
+        return -1;
+    }
+    int dir = preset_root(data);
+    char *name = path;
+    while (dir >= 0) {
+        char *slash = strchr(name, '/');
+        if (slash) *slash = 0;
+        int next = preset_child(dir, name, slash != NULL);
+        int error = errno;
+        close(dir);
+        errno = error;
+        if (!slash) return next;
+        dir = next;
+        name = slash + 1;
+    }
+    return -1;
+}
+
+static int list_presets(int fd, char *path, size_t prefix, unsigned depth, unsigned *budget,
+                        SkyrimModPresetVisitor visit, void *context) {
+    DIR *stream = fdopendir(fd);
+    if (!stream) { int error = errno; close(fd); return error; }
+    int error = 0;
+    while (!error) {
+        errno = 0;
+        struct dirent *entry = readdir(stream);
+        if (!entry) { error = errno; break; }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!*budget) { error = EOVERFLOW; break; }
+        --*budget;
+        size_t n = strlen(name);
+        if (prefix + n >= 4095) { error = ENAMETOOLONG; break; }
+        memcpy(path + prefix, name, n + 1);
+        struct stat st;
+        if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW)) { error = errno; break; }
+        if (S_ISDIR(st.st_mode)) {
+            if (depth >= 64) { error = EOVERFLOW; break; }
+            int child = openat(fd, name, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+            if (child < 0) { error = errno; break; }
+            path[prefix + n] = '/';
+            error = list_presets(child, path, prefix + n + 1, depth + 1, budget, visit, context);
+        } else if (S_ISREG(st.st_mode) && preset_filename(name)) {
+            char normalized[4096];
+            if (skyrim_zip_normalize(path, prefix + n, 1, normalized, sizeof normalized) == 1 &&
+                !strcmp(path, normalized)) visit(path, context);
+        }
+    }
+    if (closedir(stream) && !error) error = errno;
+    return error;
+}
+
+int skyrim_mod_list_racemenu_presets(int data, SkyrimModPresetVisitor visit, void *context) {
+    if (!visit) return EINVAL;
+    int dir = preset_root(data);
+    if (dir < 0) return errno;
+    char path[4096];
+    unsigned budget = 65536;
+    return list_presets(dir, path, 0, 0, &budget, visit, context);
+}
+
 static int ece_open_directory(int root, EceLocation location, EceReadPath *read_path) {
     if (!read_path && location != ECE_PROFILE) { errno = EINVAL; return -1; }
     const int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;

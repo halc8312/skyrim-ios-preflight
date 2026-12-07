@@ -201,6 +201,14 @@ def fixtures(directory):
                 metadata["files"] += 2
                 metadata["bytes"] += len(xml) + len(b"fixture")
                 plugins.append({"name": plugin.name, "on": True})
+            if os.environ.get("SKYRIM_TEST_RACEMENU_UI") == "1":
+                for kind, height in ([("Elf", -0.375), ("Nord", 0.125)] if i == 1 else [("nord", 0.75)]):
+                    file = package / "Data/SKSE/Plugins/CharGen/Presets" / kind / "Shared.jslot"
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(json.dumps({"morphs": {"default": {
+                        "morphs": [0.0, height] + [0.0] * 17, "presets": [1, 2, 3, 4]}}}))
+                    metadata["files"] += 1
+                    metadata["bytes"] += file.stat().st_size
             (package / "package.json").write_text(json.dumps(metadata), encoding="utf-8")
             packages.append({"id": mid, "on": True})
         state["profiles"].append({"id": pid, "name": "ECE Test", "dir": f"Profiles/{pid}",
@@ -318,6 +326,11 @@ def project(work, sdl_prefix, archive_prefix):
         app_sources.extend(("mod_requirements.c", "mod_features.c", "mod_hdt_xml.c", "mod_ece_slot.c", "mod_ece_profile.c", "mod_ece_save_slot.c",
                             "mod_ece_editor.m", "mod_ece_preview.m"))
         app_sources.extend(ECE_SOURCE / name for name in ("ece_stock_part_preview.c", "ece_tri_file.c", "ece_slot_vertices.c", "ece_sculpt.c"))
+    racemenu_enabled = os.environ.get("SKYRIM_TEST_RACEMENU_UI") == "1"
+    if racemenu_enabled:
+        if not classic_enabled:
+            raise SystemExit("The RaceMenu UIKit fixture requires Classic support")
+        app_sources.append("mod_racemenu_preset.c")
     # UIKit-only capability. The app uses the real menu request and
     # trial code, without a game framework or runtime hook selection.
     ece_enabled = os.environ.get("SKYRIM_TEST_ECE_TRIAL_UI") == "1"
@@ -371,6 +384,8 @@ def project(work, sdl_prefix, archive_prefix):
         "GCC_C_LANGUAGE_STANDARD":"gnu11", "ONLY_ACTIVE_ARCH":"YES", "CODE_SIGN_STYLE":"Automatic"})
     frameworks = ["Foundation","UIKit","QuartzCore","UniformTypeIdentifiers","WebKit","SwiftUI","Translation"]
     classic_defines = ["SKYRIM_IOS_CLASSIC_SKSE=1"] if classic_enabled else []
+    if racemenu_enabled:
+        classic_defines.append("SKYRIM_TEST_RACEMENU_UI=1")
     if ece_enabled:
         classic_defines.extend(("SKYRIM_IOS_ECE_PRESET_EDIT=1", "SKYRIM_IOS_ECE_HEAD_EXPORT=1"))
     dll_defines = ["SKYRIM_IOS_SKSE_DLL_PROBE=1"] if dll_enabled else []

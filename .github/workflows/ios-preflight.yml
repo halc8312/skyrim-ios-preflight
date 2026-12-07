@@ -394,3 +394,17 @@ jobs:
           path: ${{ runner.temp }}/enb-simulator/evidence
           if-no-files-found: warn
           retention-days: 1
+      - name: Exercise bundled RaceMenu presets
+        if: ${{ inputs.ece_screens && inputs.first_wave_trial && inputs.title_host_link_only }}
+        working-directory: pc-aot
+        run: |
+          bash scripts/check-mod-simulator.sh "$RUNNER_TEMP/racemenu-simulator" "$RUNNER_TEMP/skyrim-sdl-headers" \
+            "$RUNNER_TEMP/skyrim-mod-dependencies/mod-archive/iphonesimulator/prefix" racemenu-presets
+      - name: Save RaceMenu evidence
+        if: ${{ always() && inputs.ece_screens && inputs.first_wave_trial && inputs.title_host_link_only }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: racemenu-simulator-evidence
+          path: ${{ runner.temp }}/racemenu-simulator/evidence
+          if-no-files-found: warn
+          retention-days: 1

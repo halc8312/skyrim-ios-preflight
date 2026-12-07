@@ -483,7 +483,11 @@ static UIViewController *sculptEditorFixture(void) {
     if (inspectEnb)
         [NSUserDefaults.standardUserDefaults setObject:@{@"verbose":@1} forKey:@"mobile-settings-v1"];
 #endif
-    if (!reimport && !inspectEnb) {
+    BOOL inspectRaceMenu = NO;
+#ifdef SKYRIM_TEST_RACEMENU_UI
+    inspectRaceMenu = [NSProcessInfo.processInfo.arguments containsObject:@"-InspectRaceMenuRequest"];
+#endif
+    if (!reimport && !inspectEnb && !inspectRaceMenu) {
         copyFixture([fixtures URLByAppendingPathComponent:@"Imports"], inputs);
         copyFixture([inputs URLByAppendingPathComponent:@"AuthoredZip.zip"],
             [docs URLByAppendingPathComponent:@"MOD Inbox/AuthoredZip.zip"]);
@@ -510,6 +514,38 @@ static UIViewController *sculptEditorFixture(void) {
         NSURL *exported = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:filename];
         copyFixture(exported, [inputs URLByAppendingPathComponent:filename]);
     }
+#ifdef SKYRIM_TEST_RACEMENU_UI
+    BOOL disabledRaceMenu = [NSProcessInfo.processInfo.arguments containsObject:@"-DisableRaceMenuSource"];
+    BOOL changedRaceMenu = [NSProcessInfo.processInfo.arguments containsObject:@"-ReplaceRaceMenuFile"];
+    if (inspectRaceMenu && (disabledRaceMenu || changedRaceMenu)) {
+        NSURL *base = profile.URLByDeletingLastPathComponent;
+        NSURL *url = [base URLByAppendingPathComponent:@"mods-state.json"];
+        NSError *err = nil;
+        NSMutableDictionary *fixtureState = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:url]
+            options:NSJSONReadingMutableContainers error:&err];
+        NSMutableDictionary *selected = nil;
+        for (NSMutableDictionary *item in fixtureState[@"profiles"])
+            if ([item[@"id"] isEqual:fixtureState[@"next"]]) selected = item;
+        NSDictionary *pending = selected[@"pendingPreset"];
+        if (![pending[@"file"] isEqual:@"Elf/Shared.jslot"])
+            [NSException raise:NSInternalInconsistencyException format:@"Missing persisted per-file selection"];
+        if (changedRaceMenu) {
+            NSURL *file = [base URLByAppendingPathComponent:[NSString stringWithFormat:
+                @"Mods/%@/Data/SKSE/Plugins/CharGen/Presets/Elf/Shared.jslot", pending[@"package"]]];
+            NSMutableData *replacement = [[NSData dataWithContentsOfURL:file] mutableCopy];
+            [replacement appendBytes:" " length:1]; /* Same valid slider value, different digest. */
+            if (![replacement writeToURL:file options:NSDataWritingAtomic error:&err])
+                [NSException raise:NSInternalInconsistencyException format:@"Cannot replace authored preset: %@", err];
+        }
+        if (disabledRaceMenu) {
+            for (NSMutableDictionary *row in selected[@"packages"])
+                if ([row[@"id"] isEqual:pending[@"package"]]) row[@"on"] = @NO;
+            NSData *encoded = [NSJSONSerialization dataWithJSONObject:fixtureState options:0 error:&err];
+            if (![encoded writeToURL:url options:NSDataWritingAtomic error:&err])
+                [NSException raise:NSInternalInconsistencyException format:@"Cannot disable authored preset: %@", err];
+        }
+    }
+#endif
     NSString *active = skyrim_mods_select_profile(profile.path);
     if (!active) [NSException raise:NSInternalInconsistencyException format:@"Simulator profile selection failed"];
     skyrim_mobile_initialize(active.fileSystemRepresentation);
@@ -537,7 +573,16 @@ static UIViewController *sculptEditorFixture(void) {
     if (acquisition != ENOENT || hasInputs)
         [NSException raise:NSInternalInconsistencyException format:@"An ordinary launch obtained Papyrus settings inputs"];
 #endif
-    BOOL usesView = reimport || bundledEce;
+#ifdef SKYRIM_TEST_RACEMENU_UI
+    if (inspectRaceMenu) {
+        extern BOOL skyrim_test_take_profile_nose(float *);
+        float height = 0.0f;
+        BOOL applied = skyrim_test_take_profile_nose(&height);
+        if ((disabledRaceMenu || changedRaceMenu) ? applied : (!applied || height != -0.375f))
+            [NSException raise:NSInternalInconsistencyException format:@"Expected the selected Elf preset on fresh launch"];
+    }
+#endif
+    BOOL usesView = reimport || bundledEce || inspectRaceMenu;
     if ((!usesView && (![view isEqual:game.path] || ![active isEqual:profile.path])) ||
         (usesView && ([view isEqual:game.path] || [active isEqual:profile.path])) ||
         ![[NSData dataWithContentsOfURL:plugins] isEqual:[NSData dataWithContentsOfURL:baseline]]) {

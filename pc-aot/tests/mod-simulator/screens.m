@@ -999,6 +999,40 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 #endif
 
+#ifdef SKYRIM_TEST_RACEMENU_UI
+- (void)testRaceMenuPackagedPresets {
+    self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-InspectBundledECE"];
+    [self.app launch];
+    [self openHub];
+    [self openModDetails:@"Face 1"];
+    XCUIElement *elf = self.app.cells[@"mod-racemenu-apply-Elf/Shared.jslot"];
+    XCUIElement *nord = self.app.cells[@"mod-racemenu-apply-Nord/Shared.jslot"];
+    XCTAssertTrue([elf waitForExistenceWithTimeout:6]);
+    [elf tap];
+    // The later package wins Nord/Shared.jslot. This tap must leave Elf pending.
+    [nord tap];
+    [self capture:@"racemenu-relative-presets"];
+    [self.app terminate];
+    self.app.launchArguments = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US", @"-InspectRaceMenuRequest"];
+    [self.app launch];
+    // The host validates the persisted request through the real startup reader.
+    XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:12]);
+    [self capture:@"racemenu-restart"];
+    NSArray<NSString *> *restartArgs = self.app.launchArguments;
+    for (NSString *stage in @[@"-DisableRaceMenuSource", @"-ReplaceRaceMenuFile"]) {
+        // For a second independent negative case, re-enable the source in UIKit.
+        if ([stage isEqual:@"-ReplaceRaceMenuFile"]) {
+            [self openHub];
+            [self setMod:@"Face 1" enabled:YES];
+        }
+        [self.app terminate];
+        self.app.launchArguments = [restartArgs arrayByAddingObject:stage];
+        [self.app launch];
+        XCTAssertTrue([self.app.tables[@"mod-translation-bridge-checked"] waitForExistenceWithTimeout:12]);
+    }
+}
+#endif
+
 - (void)testECEPresets {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-InspectBundledECE"];
     [self.app launch];

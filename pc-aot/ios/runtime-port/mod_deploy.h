@@ -44,6 +44,10 @@ int skyrim_clone_file(const char *source, const char *destination);
 /* Copy a selected .jslot into the CharGen preset directory of a fresh staged
  * package Data folder, leaving both source and existing files intact. */
 int skyrim_mod_stage_racemenu_preset(const char *source, const char *name, const char *data_dir);
+/* Lookups under SKSE/Plugins/CharGen/Presets. Returned fd belongs to the caller. */
+typedef void (*SkyrimModPresetVisitor)(const char *relative, void *context);
+int skyrim_mod_list_racemenu_presets(int data, SkyrimModPresetVisitor visit, void *context);
+int skyrim_mod_open_racemenu_preset(int data, const char *relative);
 /* Publish an app-owned Inbox snapshot of an ECE 1–40 .slot to an open profile
  * root on the same volume. No overwrite. The caller removes its Inbox snapshot
  * after the attempt. The original file chosen by the user is never linked.

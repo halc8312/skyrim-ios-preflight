@@ -58,6 +58,9 @@
 #include "mod_ece_trial.h"
 #include "ece_nose_edit.h"
 #endif
+#ifdef SKYRIM_TEST_RACEMENU_UI
+#include "mod_racemenu_preset.h"
+#endif
 #ifdef SKYRIM_IOS_MOD_HOOKS
 #include "PcGuestModHooksABI.h"
 #include "classic_vm_epoch.h"
@@ -309,8 +312,10 @@ static NSMutableDictionary *CreateProfileFrom(NSDictionary *source, NSString *na
     return profile;
 }
 
-#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
+#if defined(SKYRIM_IOS_ECE_PRESET_EDIT) || defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
 static int OpenEceProfileDirectory(NSString *directory);
+#endif
+#ifdef SKYRIM_IOS_ECE_PRESET_EDIT
 static BOOL EceTrialProfile(NSDictionary *p) {
     return ValidId(p[@"id"]) && [p[@"eceTrialId"] isEqual:p[@"id"]];
 }
@@ -580,19 +585,11 @@ int skyrim_mods_feature_enabled(unsigned feature) {
     return feature < SKYRIM_FEATURE_COUNT && (__atomic_load_n(&launchFeatureMask, __ATOMIC_RELAXED) >> feature & 1u);
 }
 
-#ifdef SKYRIM_IOS_MOD_HOOKS
+#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
 static NSString *HexDigest(NSData *data);
 static NSArray<NSString *> *EnabledPackageIds(NSDictionary *profile);
 
-static NSData *ReadBoundedRegularFile(NSString *path, size_t limit) {
-    if (!path) return nil;
-    int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
-#ifdef O_NOFOLLOW_ANY
-    flags |= O_NOFOLLOW_ANY;
-#else
-    flags |= O_NOFOLLOW;
-#endif
-    int fd = open(path.fileSystemRepresentation, flags);
+static NSData *ReadBoundedDescriptor(int fd, size_t limit) {
     if (fd < 0) return nil;
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > limit) {
@@ -614,6 +611,18 @@ static NSData *ReadBoundedRegularFile(NSString *path, size_t limit) {
     return offset == data.length && extra == 0 && data.length ? data : nil;
 }
 
+#ifdef SKYRIM_IOS_MOD_HOOKS
+static NSData *ReadBoundedRegularFile(NSString *path, size_t limit) {
+    if (!path) return nil;
+    int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+#ifdef O_NOFOLLOW_ANY
+    flags |= O_NOFOLLOW_ANY;
+#else
+    flags |= O_NOFOLLOW;
+#endif
+    return ReadBoundedDescriptor(open(path.fileSystemRepresentation, flags), limit);
+}
+
 static BOOL VerifiedViewDLL(NSDictionary *profile, int (*find)(const char *, char *, size_t),
                             size_t size, NSString *sha256) {
     NSString *profileID = profile[@"id"];
@@ -630,7 +639,18 @@ static BOOL VerifiedViewDLL(NSDictionary *profile, int (*find)(const char *, cha
 
 static bool SkipChargenPrecache(void) { return true; }  /* Only selected for the verified LE DLL. */
 
+#endif
+
+static BOOL RaceMenuSliderAvailable(void) {
+#ifdef SKYRIM_IOS_MOD_HOOKS
+    return (pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_CHARGEN_SLIDER) != 0;
+#else
+    return YES; /* Authored UIKit test supplies only the character-menu boundary. */
+#endif
+}
+
 static NSString *RaceMenuPresetLeaf(NSDictionary *package) {
+    if (package[@"dataPrefix"]) return nil; /* Archive/folder import, even if its directory name ends in .jslot. */
     id name = package[@"archive"];
     if (![name isKindOfClass:NSString.class] || ![[name pathExtension].lowercaseString isEqualToString:@"jslot"])
         return nil;
@@ -643,18 +663,60 @@ static NSString *RaceMenuPresetLeaf(NSDictionary *package) {
     return [NSString stringWithUTF8String:normalized];
 }
 
-/* An app-owned package is immutable, but read and hash the same bounded
- * descriptor so a stale or manually replaced import cannot be selected. */
-static BOOL ReadRaceMenuPreset(NSDictionary *package, SkyrimRaceMenuPreset *preset) {
-    NSString *leaf = RaceMenuPresetLeaf(package);
-    NSString *directory = PackageDir(package[@"id"]);
-    id digest = package[@"sha256"];
-    if (!leaf || !directory || ![digest isKindOfClass:NSString.class] || [digest length] != 64) return NO;
-    NSString *path = CanonicalSupportPath([[directory stringByAppendingPathComponent:@"Data/SKSE/Plugins/CharGen/Presets"]
-                                           stringByAppendingPathComponent:leaf]);
-    NSData *data = ReadBoundedRegularFile(path, SKYRIM_RACEMENU_PRESET_LIMIT);
-    return data && [HexDigest(data) isEqual:digest] &&
-        skyrim_racemenu_preset_parse(data.bytes, data.length, preset) == SKYRIM_RACEMENU_PRESET_OK;
+static int RaceMenuDataDirectory(NSString *packageID) {
+    NSString *path = [PackageDir(packageID) stringByAppendingPathComponent:@"Data"];
+    return OpenEceProfileDirectory(CanonicalSupportPath(path));
+}
+
+static void CollectRaceMenuPreset(const char *relative, void *context) {
+    NSString *name = [NSString stringWithUTF8String:relative];
+    if (name) [(__bridge NSMutableArray *)context addObject:name];
+}
+
+static NSArray<NSString *> *RaceMenuPresetFiles(NSDictionary *package) {
+    int fd = RaceMenuDataDirectory(package[@"id"]);
+    if (fd < 0) return @[];
+    NSMutableArray *names = [NSMutableArray array];
+    int error = skyrim_mod_list_racemenu_presets(fd, CollectRaceMenuPreset, (__bridge void *)names);
+    close(fd);
+    if (error) return @[];
+    return [names sortedArrayUsingSelector:@selector(compare:)];
+}
+
+/* Only ask for the winning enabled package. Re-resolve the same relative
+ * path and digest during startup, after the profile view has been built. */
+static NSData *RaceMenuWinningPreset(NSDictionary *package, NSArray<NSString *> *enabled, NSString *file, BOOL *shadowed) {
+    if (shadowed) *shadowed = NO;
+    NSString *pid = package[@"id"];
+    if (!ValidId(pid) || ![file isKindOfClass:NSString.class]) return nil;
+    const char *relative = file.UTF8String;
+    if (!relative || strlen(relative) != [file lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) return nil;
+    NSUInteger index = [enabled indexOfObject:pid];
+    if (!enabled || index == NSNotFound) return nil;
+    for (NSUInteger i = enabled.count; i > index; --i) {
+        int dir = RaceMenuDataDirectory(enabled[i - 1]);
+        if (dir < 0) {
+            if (errno == ENOENT && i - 1 > index) continue;
+            return nil;
+        }
+        int fd = skyrim_mod_open_racemenu_preset(dir, relative);
+        int error = errno;
+        close(dir);
+        if (fd < 0) {
+            if (error == ENOENT && i - 1 > index) continue;
+            return nil;
+        }
+        if (i - 1 != index) {
+            if (shadowed) *shadowed = YES;
+            close(fd);
+            return nil;
+        }
+        NSData *data = ReadBoundedDescriptor(fd, SKYRIM_RACEMENU_PRESET_LIMIT);
+        NSString *leaf = RaceMenuPresetLeaf(package);
+        if (!data || (leaf && (![leaf isEqual:file] || ![HexDigest(data) isEqual:package[@"sha256"]]))) return nil;
+        return data;
+    }
+    return nil;
 }
 
 /* Read once on the startup thread. Guest menu callbacks only touch the
@@ -668,14 +730,25 @@ static NSString *launchRaceMenuProfile;
 
 static BOOL PrepareRaceMenuPreset(NSDictionary *profile) {
     if (launchWithoutMods || launchPluginListFailed ||
-        !(pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_CHARGEN_SLIDER)) return NO;
+        !RaceMenuSliderAvailable()) return NO;
     id selection = profile[@"pendingPreset"];
     if (![selection isKindOfClass:NSDictionary.class] || !ValidId(selection[@"request"]) ||
         !ValidId(selection[@"package"]) || ![launchPackageIds containsObject:selection[@"package"]]) return NO;
     NSDictionary *package = LoadPackage(selection[@"package"]);
     SkyrimRaceMenuPreset preset;
-    if (![selection[@"file"] isEqual:RaceMenuPresetLeaf(package)] ||
-        ![selection[@"sha256"] isEqual:package[@"sha256"]] || !ReadRaceMenuPreset(package, &preset)) return NO;
+    NSString *file = selection[@"file"];
+    NSData *data = RaceMenuWinningPreset(package, launchPackageIds, file, NULL);
+    if (!data || ![selection[@"sha256"] isEqual:HexDigest(data)] ||
+        skyrim_racemenu_preset_parse(data.bytes, data.length, &preset) != SKYRIM_RACEMENU_PRESET_OK) return NO;
+    NSString *view = CanonicalSupportPath([[Base() stringByAppendingPathComponent:@"Views"]
+                                          stringByAppendingPathComponent:profile[@"id"]]);
+    char viewData[4096];
+    if (!view || skyrim_plugin_child_path(view.fileSystemRepresentation, "Data", viewData, sizeof viewData) != 1) return NO;
+    int viewFD = OpenEceProfileDirectory(@(viewData));
+    if (viewFD < 0) return NO;
+    int presetFD = skyrim_mod_open_racemenu_preset(viewFD, file.UTF8String);
+    close(viewFD);
+    if (![ReadBoundedDescriptor(presetFD, SKYRIM_RACEMENU_PRESET_LIMIT) isEqual:data]) return NO;
     launchRaceMenuProfile = [profile[@"id"] copy];
     launchRaceMenuSelection = [selection copy];
     raceMenuNose = preset.morphs[SKYRIM_RACEMENU_NOSE_HEIGHT];
@@ -697,6 +770,15 @@ static bool TakeRaceMenuNoseHeight(uint32_t menu, uint32_t actor, uint32_t base,
     return true;
 }
 
+#ifdef SKYRIM_TEST_RACEMENU_UI
+BOOL skyrim_test_take_profile_nose(float *height) {
+    return PrepareRaceMenuPreset(ProfileById(activeProfile)) &&
+           TakeRaceMenuNoseHeight(1, 2, 3, -1.0f, 1.0f, height) &&
+           !TakeRaceMenuNoseHeight(1, 2, 3, -1.0f, 1.0f, height);
+}
+#endif
+
+#ifdef SKYRIM_IOS_MOD_HOOKS
 static void RaceMenuDidApply(void) {
     unsigned expected = RaceMenuTaken;
     if (!atomic_compare_exchange_strong_explicit(&raceMenuState, &expected, RaceMenuApplied,
@@ -710,6 +792,7 @@ static void RaceMenuDidApply(void) {
                                     @"鼻の高さを設定しました。変更を残すにはゲーム内で保存してください。"));
     });
 }
+#endif
 #endif
 
 #ifdef SKYRIM_IOS_MOD_HOOKS
@@ -3355,9 +3438,10 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 @property(nonatomic, copy) void (^eceReturnToCharacterMenu)(void);
 @property(nonatomic) NSUInteger eceLoadGeneration;
 #endif
-#ifdef SKYRIM_IOS_MOD_HOOKS
+#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
 @property(nonatomic, copy) NSString *raceMenuPackage;
 @property(nonatomic, copy) NSString *raceMenuProfile;
+@property(nonatomic, copy) NSArray<NSString *> *raceMenuFiles;
 #endif
 @end
 @implementation SKListController
@@ -3459,8 +3543,8 @@ static UITableViewCell *ReusableCell(UITableView *t) {
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
     if (self.callsPackage) ++count;
 #endif
-#ifdef SKYRIM_IOS_MOD_HOOKS
-    if (self.raceMenuPackage) ++count;
+#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
+    count += (NSInteger)self.raceMenuFiles.count;
 #endif
     return count;
 }
@@ -3478,25 +3562,33 @@ static UITableViewCell *ReusableCell(UITableView *t) {
     if (ece) { ece(); return; }
     void (^details)(void)=self.eceDetails[@(row)];
     if (details) { details(); return; }
-#ifdef SKYRIM_IOS_MOD_HOOKS
-    if (!self.raceMenuPackage || row != self.lines.count) return;
+#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
+    if (row < self.lines.count || row - self.lines.count >= self.raceMenuFiles.count) return;
     NSMutableDictionary *profile = ProfileById(self.raceMenuProfile);
     NSDictionary *package = LoadPackage(self.raceMenuPackage);
-    NSString *leaf = RaceMenuPresetLeaf(package);
-    if (!leaf || ![EnabledPackageIds(profile) containsObject:self.raceMenuPackage]) {
+    NSString *file = self.raceMenuFiles[row - self.lines.count];
+    NSArray *enabled = EnabledPackageIds(profile);
+    if (!profile || ![enabled containsObject:self.raceMenuPackage]) {
         skyrim_mobile_show_notice(T(@"Enable this preset package in the profile first.",
                                     @"先にこのプロファイルでプリセットのMODを有効にしてください。"));
         return;
     }
     SkyrimRaceMenuPreset preset;
-    if (!ReadRaceMenuPreset(package, &preset)) {
+    BOOL shadowed = NO;
+    NSData *data = RaceMenuWinningPreset(package, enabled, file, &shadowed);
+    if (shadowed) {
+        skyrim_mobile_show_notice(T(@"A later enabled MOD supplies this preset. Open that MOD to select its copy.",
+                                    @"後のMODのプリセットが優先されます。そのMODを開いて選択してください。"));
+        return;
+    }
+    if (!data || skyrim_racemenu_preset_parse(data.bytes, data.length, &preset) != SKYRIM_RACEMENU_PRESET_OK) {
         skyrim_mobile_show_notice(T(@"This file is not a readable RaceMenu LE preset.",
                                     @"読み取れるRaceMenu LEプリセットではありません。"));
         return;
     }
     id previous = profile[@"pendingPreset"];
     profile[@"pendingPreset"] = @{@"request":NSUUID.UUID.UUIDString, @"package":self.raceMenuPackage,
-                                   @"file":leaf, @"sha256":package[@"sha256"]};
+                                   @"file":file, @"sha256":HexDigest(data)};
     if (!SaveState()) {
         profile[@"pendingPreset"] = previous;
         skyrim_mobile_show_notice(T(@"Could not save the pending preset.", @"プリセットの適用設定を保存できませんでした。"));
@@ -3524,9 +3616,12 @@ static UITableViewCell *ReusableCell(UITableView *t) {
         --row;
     }
 #endif
-#ifdef SKYRIM_IOS_MOD_HOOKS
-    if (self.raceMenuPackage && row == self.lines.count) {
+#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
+    if (row >= self.lines.count && row - self.lines.count < self.raceMenuFiles.count) {
         c.textLabel.text = T(@"Apply Nose Height on next launch", @"次回起動時に鼻の高さを反映");
+        NSString *file = self.raceMenuFiles[row - self.lines.count];
+        c.textLabel.text = [c.textLabel.text stringByAppendingFormat:@"\n%@", file];
+        c.accessibilityIdentifier = [@"mod-racemenu-apply-" stringByAppendingString:file];
         c.textLabel.numberOfLines = 0;
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return c;
@@ -6191,8 +6286,9 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 #ifdef SKYRIM_IOS_CLASSIC_PAPYRUSUTIL
         if (ValidId(pkg[@"id"]) && !IsEnbPresetPackage(pkg)) detail.callsPackage = pkg[@"id"];
 #endif
-#ifdef SKYRIM_IOS_MOD_HOOKS
-        if ((pc_guest_mod_hooks_compiled() & PC_GUEST_MOD_HOOK_CHARGEN_SLIDER) && RaceMenuPresetLeaf(pkg)) {
+#if defined(SKYRIM_IOS_MOD_HOOKS) || defined(SKYRIM_TEST_RACEMENU_UI)
+        if (RaceMenuSliderAvailable()) {
+            detail.raceMenuFiles = RaceMenuPresetFiles(pkg);
             detail.raceMenuPackage = pkg[@"id"];
             detail.raceMenuProfile = SelectedProfile()[@"id"];
         }
