@@ -289,34 +289,36 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     XCTFail(@"Files could not locate %@ at stage %lu. %@", name, (unsigned long)stage, self.app.debugDescription);
     return nil;
 }
-- (void)pick:(NSString *)name folder:(BOOL)folder {
+- (void)pick:(NSString *)name folder:(BOOL)folder importedPackage:(NSString *)package {
     XCUICoordinate *fallback = nil;
     XCUIElement *item = [self locateFile:name fallback:&fallback];
     [self capture:[@"picker-" stringByAppendingString:name]];
     if (fallback) [fallback tap]; else [item tap];
     XCUIElement *picker = self.app.navigationBars[@"FullDocumentManagerViewControllerNavigationBar"];
     XCUIElement *files = self.app.collectionViews[@"File View"];
-    // Files can either confirm a selection or dismiss immediately.
-    NSArray *labels = folder ? @[@"Open", @"Choose"] : @[@"Open", @"Choose", @"Copy", @"Import"];
-    NSPredicate *confirmLabels = [NSPredicate predicateWithFormat:@"label IN %@", labels];
-    XCUIElementQuery *choices = [self.app.buttons matchingPredicate:confirmLabels];
-    NSDate *confirmUntil = [NSDate dateWithTimeIntervalSinceNow:6];
-    while ((picker.exists || files.exists) && confirmUntil.timeIntervalSinceNow > 0) {
-        XCUIElement *ready = nil;
-        for (XCUIElement *confirm in choices.allElementsBoundByIndex) {
-            if (canHit(confirm) && confirm.enabled) { ready = confirm; break; }
+    XCUIElement *result = package ? self.app.tables[@"mod-hub"].staticTexts[package] : nil;
+    // A file tap can import immediately. Allow the remote Files view to
+    // dismiss before querying a confirmation button from that process.
+    NSPredicate *closed = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *bindings) {
+        (void)obj; (void)bindings;
+        return !picker.exists && !files.exists;
+    }];
+    if (!result || ![result waitForExistenceWithTimeout:4]) {
+        XCTNSPredicateExpectation *automatic = [[XCTNSPredicateExpectation alloc] initWithPredicate:closed object:self.app];
+        if ([XCTWaiter waitForExpectations:@[automatic] timeout:3] != XCTWaiterResultCompleted) {
+            NSArray *labels = folder ? @[@"Open", @"Choose"] : @[@"Open", @"Choose", @"Copy", @"Import"];
+            NSPredicate *action = [NSPredicate predicateWithFormat:@"label IN %@ AND enabled == YES", labels];
+            XCUIElement *confirm = [self.app.buttons matchingPredicate:action].firstMatch;
+            if ([confirm waitForExistenceWithTimeout:6] && confirm.hittable) [confirm tap];
         }
-        if (ready) { [ready tap]; break; }
-        [NSThread sleepForTimeInterval:.15];
     }
-    // Returning straight from Open/Choose can resolve MOD's table while
-    // the remote Files accessibility subtree is being dismissed.
-    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:18];
-    do {
-        if (!picker.exists && !files.exists) return;
-        [NSThread sleepForTimeInterval:.15];
-    } while (until.timeIntervalSinceNow > 0);
-    XCTFail(@"Files did not close after selecting %@.", name);
+    XCTNSPredicateExpectation *dismissed = [[XCTNSPredicateExpectation alloc] initWithPredicate:closed object:self.app];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[dismissed] timeout:18], XCTWaiterResultCompleted,
+                   @"Files did not close after selecting %@", name);
+    if (package) XCTAssertTrue([result waitForExistenceWithTimeout:12], @"Missing imported package %@", package);
+}
+- (void)pick:(NSString *)name folder:(BOOL)folder {
+    [self pick:name folder:folder importedPackage:nil];
 }
 - (void)recordNexusResult:(NSString *)result detail:(NSString *)detail {
     [self capture:[@"nexus-live-" stringByAppendingString:result]];
@@ -466,14 +468,14 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     self.app.launchArguments = [self.app.launchArguments arrayByAddingObject:@"-StartAtEnbModSection"];
     [self launchEnbHub];
     [[self findRow:@"Add an archive or character preset"] tap];
-    [self pick:@"00 AuthoredEnb.zip" folder:NO];
+    [self pick:@"00 AuthoredEnb.zip" folder:NO importedPackage:@"00 AuthoredEnb"];
     [self openModDetails:@"00 AuthoredEnb"];
     [self findRow:@"ENB presets are available for diagnostics. Rendering is unavailable."];
     [self capture:@"enb-preset-archive"];
     [self goBackFrom:@"00 AuthoredEnb"];
 
     [[self findRow:@"Add a folder"] tap];
-    [self pick:@"01 AuthoredEnbFolder" folder:YES];
+    [self pick:@"01 AuthoredEnbFolder" folder:YES importedPackage:@"01 AuthoredEnbFolder"];
     [self openModDetails:@"01 AuthoredEnbFolder"];
     [self findRow:@"ENB presets are available for diagnostics. Rendering is unavailable."];
     [self capture:@"enb-preset-folder"];
@@ -503,6 +505,36 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 #endif
 
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
+- (void)openHubFeatures:(NSString *)features fromHub:(NSString *)hubTitle {
+    XCUIElement *bar = self.app.navigationBars[hubTitle];
+    XCTAssertTrue([bar waitForExistenceWithTimeout:10]);
+    XCUIElement *table = self.app.tables[@"mod-hub"];
+    XCTAssertTrue([table waitForExistenceWithTimeout:10]);
+    XCUIElement *row = table.cells[@"mod-hub-features"];
+    CGFloat top = CGRectGetMaxY(bar.frame) + 4, bottom = CGRectGetMaxY(table.frame) - 8;
+    for (NSUInteger attempt = 0; attempt < 24; ++attempt) {
+        // UIKit may not expose an offscreen row until scrolling creates its cell.
+        // Sweep down first, then back up if the hub originally opened below it.
+        BOOL later = attempt < 12;
+        CGRect frame = elementFrame(row);
+        if (!CGRectIsNull(frame)) {
+            CGFloat y = CGRectGetMidY(frame);
+            if (y > top && y < bottom && row.hittable) {
+                XCTAssertTrue(row.staticTexts[features].exists, @"Expected the visible row to show %@", features);
+                [[row coordinateWithNormalizedOffset:CGVectorMake(.5, .5)] tap];
+                XCTAssertTrue([self.app.navigationBars[features] waitForExistenceWithTimeout:10]);
+                return;
+            }
+            later = y >= bottom;
+        }
+        CGFloat start = later ? .8 : .34, end = later ? .34 : .8;
+        XCUICoordinate *from = [table coordinateWithNormalizedOffset:CGVectorMake(.5, start)];
+        XCUICoordinate *to = [table coordinateWithNormalizedOffset:CGVectorMake(.5, end)];
+        [from pressForDuration:.08 thenDragToCoordinate:to withVelocity:400 thenHoldForDuration:.2];
+    }
+    XCTFail(@"Could not reach %@ in the %@ table", features, hubTitle);
+}
+
 - (void)chooseECELanguage:(NSString *)choice fromRow:(NSString *)title {
     XCUIElement *button = self.app.buttons[choice];
     // While the table settles after restoring its scroll position, a touch
@@ -521,7 +553,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 
 - (void)checkECEPresetsInArabic:(BOOL)arabic {
     NSString *features = arabic ? @"ميزات التعديلات" : @"MODの機能";
-    [[self findRow:features] tap];
+    [self openHubFeatures:features fromHub:arabic ? @"التعديلات" : @"MOD"];
     XCUIElement *ece = self.app.cells[@"mod-ece-preview"];
     XCTAssertTrue([ece waitForExistenceWithTimeout:8]);
     XCTAssertEqual(ece.switches.count, 0u);
@@ -542,7 +574,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 
 - (void)checkBundledECEInArabic:(BOOL)arabic {
     NSString *features = arabic ? @"ميزات التعديلات" : @"MODの機能";
-    [[self findRow:features] tap];
+    [self openHubFeatures:features fromHub:arabic ? @"التعديلات" : @"MOD"];
 #ifdef SKYRIM_IOS_ECE_PRESET_EDIT
     XCUIElement *physics = self.app.cells[@"mod-hdt-physics-xml"];
     XCTAssertTrue([physics waitForExistenceWithTimeout:8]);
@@ -637,7 +669,7 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
 }
 - (void)openTrialPresetsInArabic:(BOOL)arabic {
     [[self findRow:arabic ? @"إدارة التعديلات" : @"MODの管理"] tap];
-    [[self findRow:arabic ? @"ميزات التعديلات" : @"MODの機能"] tap];
+    [self openHubFeatures:arabic ? @"ميزات التعديلات" : @"MODの機能" fromHub:arabic ? @"التعديلات" : @"MOD"];
     XCUIElement *feature = self.app.cells[@"mod-ece-preview"];
     XCTAssertTrue([feature waitForExistenceWithTimeout:8]);
     NSString *subtitle = arabic
@@ -1022,6 +1054,8 @@ typedef NS_ENUM(NSUInteger, SKPickerLocation) {
     // The later package wins Nord/Shared.jslot. This tap must leave Elf pending.
     [nord tap];
     [self capture:@"racemenu-relative-presets"];
+    [self goBackFrom:@"Face 1"];
+    [self openHubFeatures:@"MOD features" fromHub:@"MOD"];
     [self.app terminate];
     self.app.launchArguments = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US", @"-InspectRaceMenuRequest"];
     [self.app launch];

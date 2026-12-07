@@ -5669,6 +5669,7 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 #endif
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = T(@"MOD", @"MOD");
+    self.tableView.accessibilityIdentifier = @"mod-hub";
     (void)ModInboxURL();
     self.tableView.estimatedRowHeight = 60; self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:T(@"Reorder", @"並べ替え") style:UIBarButtonItemStylePlain target:self action:@selector(toggleReorder)];
@@ -5879,6 +5880,7 @@ static BOOL PackageProvidesEce(NSDictionary *package) {
 #endif
 #ifdef SKYRIM_IOS_CLASSIC_SKSE
         if (p.row == HubFeaturesRow) {
+            c.accessibilityIdentifier = @"mod-hub-features";
             c.textLabel.text = T(@"MOD features", @"MODの機能");
             c.imageView.image = [UIImage systemImageNamed:@"slider.horizontal.3"];
             c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
